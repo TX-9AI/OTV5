@@ -1,5 +1,21 @@
 """
-main.py  v5.41
+main.py  v5.42
+v5.42  2026-11-28  OTV5 r164 (RUN.12; CTL-0014 X1, live only) — ON A LIVE BOX RUNAWAY'S ONE-PER-SESSION CAP ALSO COUNTS AN
+      ADOPTED FILL AND A FILL WHOSE BOOKING RAISED. CTL-0014 (PRO-0018 F1/F2): count_today counts rows by strategy name,
+      so a Runaway fill that reached the book as "ADOPTED" (order_guard give-up, or a restart between the fill and
+      log_entry) was outside the cap; and a log_entry that raised after a confirmed live fill left no row at all, so the
+      next tick fired again (one live fill per tick while the write fault held). Now, on a LIVE box only
+      (state.paper_trading False, noted each tick by attempt_new_entry in _X1["live"]): (1) _one_per_session_used
+      ("RunawayContinuation") also counts today's ADOPTED rows on this box (count_today("ADOPTED"); on QQQ Runaway is the
+      only live opening setup, so an adopted position today is its slot; an adopted hand trade fails closed); (2) _x1_arm
+      wraps the live EntryEngine's _book_fill (the one place a confirmed entry fill becomes a row: enter() and
+      order_guard's booking closure both call it) so the (strategy, ET date) latch _LIVE_FILLED is set BEFORE the
+      booking runs, and _one_per_session_used reads it first; (3) a booking that raises pages once ("BOOKING FAILED
+      AFTER A LIVE FILL", order_guard._page: never raises, spools on failure) and halts every new entry for the ET
+      session in this process (attempt_new_entry returns after its own resets; management, exits, the reconcile and
+      the EOD flatten are untouched; a restart lifts the halt, and the boot reconcile then adopts the position as
+      ADOPTED, which (1) counts). The paper wall's engine and every paper box are never wrapped and never read the
+      latch or ADOPTED: a paper box runs byte-identical. Gate tests/check_runaway_cap_adopted.py.
 v5.41  2026-11-26  OTV5 r161 (LANE.1) — PAPER ORDERS AND LIVE ORDERS ARE ROUTED IN ONE PLACE, AND PARK CAN BE PAPER-WALLED
       ON A LIVE BOX. The operator, 2026-11-25: "I want park paperwalled until we enable it on the cash side, which is
       potentially January, if ever"; "There should be a clean routing map between paper orders & live orders that is
@@ -4168,6 +4184,13 @@ def attempt_new_entry(ctx: dict, ms: MarketState, state: BotState):
     session  = get_session_guard()
     risk_mgr = get_risk_manager()
     entry_eng = get_entry_engine(state.paper_trading)
+    # r164 (RUN.12; CTL-0014 X1) — live only: the session cap reads this; a booking that raised after a live fill halts
+    # every new entry for the session (management already ran; nothing is asked, no order).
+    _X1["live"] = getattr(state, "paper_trading", True) is False
+    if _X1["live"] and _X1["halt"].get(_x1_day()):
+        logger.warning("Entry blocked: [x1] a live fill's booking failed this session (%s) - no new entries until a "
+                       "restart (the reconcile adopts the position)", _X1["halt"][_x1_day()])
+        return
 
     # ── Session gate ──────────────────────────────────────────────────────────
     # Daily catastrophic loss cap: while the day's REALIZED net P&L is down by
@@ -4995,13 +5018,79 @@ def _paper_wall_close_pass(state, hc_ctx=None) -> None:
         logger.warning("[paper-wall] hard-close pass failed (%s: %s) - retried next tick", type(exc).__name__, exc)
 
 
+# r164 (RUN.12; CTL-0014 X1) — LIVE ONLY. _X1["live"] is this tick's state.paper_trading is False (attempt_new_entry);
+# _LIVE_FILLED holds (strategy, ET date) for every confirmed live entry fill, set BEFORE its booking runs; _X1["halt"]
+# maps an ET date to the booking failure that halted new entries. In memory: a restart clears both, and the boot
+# reconcile adopts an unbooked fill as ADOPTED, which the Runaway cap counts. A paper box never sets or reads them.
+_X1 = {"live": False, "halt": {}}                # plain assignments: tests/check_dispatch binds module names by Assign
+_LIVE_FILLED = set()
+_X1_ADOPTED_COUNTS = ("RunawayContinuation",)    # QQQ's only live opening setup: an adopted position today is its slot
+
+
+def _x1_day() -> str:
+    return now_et().strftime("%Y-%m-%d")
+
+
+def _x1_booking_failed(strategy: str, exc: Exception) -> None:
+    """A confirmed LIVE entry fill whose booking raised: halt new entries for the session in this process, page once.
+    Never raises."""
+    try:
+        day = _x1_day()
+        first = day not in _X1["halt"]
+        _X1["halt"][day] = "%s: %s: %s" % (strategy or "?", type(exc).__name__, exc)
+        logger.critical("[x1] BOOKING FAILED AFTER A LIVE FILL (%s) - no new entry of any setup this session; the "
+                        "position is at the broker and the reconcile adopts it", _X1["halt"][day])
+        if first:
+            from execution.order_guard import _page as _x1_page
+            _x1_page(f"\U0001F6A8 {os.environ.get('OT_INSTRUMENT', INSTRUMENT)} BOOKING FAILED AFTER A LIVE FILL "
+                     f"({strategy}): {type(exc).__name__}: {exc}. The fill is at the broker with no trades.db row. "
+                     f"NO NEW ENTRY OF ANY SETUP this session (this process); the reconcile adopts and manages the "
+                     f"position. Check tastytrade shows ONE position. {fmt_et_short()}")
+    except Exception as exc2:                                   # noqa: BLE001
+        logger.error("[x1] booking-failure handling failed: %s", exc2)
+
+
+def _x1_arm(eng) -> None:
+    """Wrap a LIVE EntryEngine's _book_fill once: latch (strategy, ET date) before the booking, page + halt if it
+    raises (the error still propagates as before). Paper engines and the paper wall's engine are left alone."""
+    if getattr(eng, "paper_trading", True) is not False or _router.is_wall(eng):     # r161: the router reads the wall
+        return
+    if getattr(eng, "_x1_armed", False) is True:
+        return
+    _orig = eng._book_fill
+
+    def _book_fill(signal, *a, **k):
+        strat = str(getattr(signal, "strategy_name", "") or "")
+        _LIVE_FILLED.add((strat, _x1_day()))
+        try:
+            return _orig(signal, *a, **k)
+        except Exception as exc:                                # noqa: BLE001
+            _x1_booking_failed(strat, exc)
+            raise
+    eng._book_fill = _book_fill
+    eng._x1_armed = True
+
+
 def _one_per_session_used(strategy: str) -> bool:
     """r179 — the durable session cap. True when this strategy has already
     entered a trade this ET session on this box (open OR closed), read from
-    trades.db so five restarts cannot re-arm it. Fails closed."""
+    trades.db so five restarts cannot re-arm it. Fails closed.
+    r164 (RUN.12): on a LIVE box also True when this process confirmed a live fill of it today (the latch, even if its
+    booking raised) and, for Runaway, when today holds an ADOPTED row on this box."""
+    _live = _X1.get("live") is True
+    if _live and (strategy, _x1_day()) in _LIVE_FILLED:
+        logger.warning("one-per-session: %s already FILLED live this session (latched before booking)", strategy)
+        return True
     try:
         from database.trade_logger import get_trade_logger
-        return get_trade_logger().count_today(strategy) >= 1
+        _tl = get_trade_logger()
+        if _tl.count_today(strategy) >= 1:
+            return True
+        if _live and strategy in _X1_ADOPTED_COUNTS and _tl.count_today("ADOPTED") >= 1:
+            logger.warning("one-per-session: an ADOPTED position was taken on this box today - it is %s's slot",
+                           strategy)
+            return True
+        return False
     except Exception as exc:                                    # noqa: BLE001
         logger.warning("one-per-session check failed CLOSED for %s: %s",
                        strategy, exc)
@@ -5367,6 +5456,7 @@ def _execute_entry_signal(signal, ctx, ms, state, _sigj=None, *, additive: bool 
         return
     _walled = _route == _router.PAPER and getattr(state, "paper_trading", True) is not True
     entry_eng = _paper_wall.entry_engine() if _walled else get_entry_engine(state.paper_trading)
+    _x1_arm(entry_eng)                                          # r164 (RUN.12): live engine only; paper untouched
     if not signal.is_valid:
         logger.warning(f"Invalid signal from {signal.strategy_name}")
         if _sigj is not None:
