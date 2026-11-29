@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """
-tests/check_runaway_cap_adopted.py  v5.0
+tests/check_runaway_cap_adopted.py  v5.1
+v5.1  2026-11-29  OTV5 r165 (PARK-LIVE.1; live only) — C5: PARK JOINS THE ADOPTED COUNT (QQQ's PARK goes live; the operator,
+      2026-11-29: "Yes"). C5 drives the REAL main._attempt_park at 11:01 ET on a LIVE box (the signal call intercepted,
+      the gate's plan skip recorded): an ADOPTED row entered this session on this box refuses PARK at the one-per-session
+      gate ("one per session" at tries_per_session, the signal is never asked); with no row, or yesterday's ADOPTED row,
+      PARK is asked; on a PAPER box today's ADOPTED row leaves PARK asked (paper never reads ADOPTED). Born red on r164
+      (X1 alone: _X1_ADOPTED_COUNTS is Runaway only). Revert mutant M7 (PARK dropped from _X1_ADOPTED_COUNTS) -> C5.
 v5.0  2026-11-28  OTV5 r164 (RUN.12; CTL-0014 X1, live only) — new. ON A LIVE BOX RUNAWAY'S ONE-PER-SESSION CAP COUNTS AN
       ADOPTED FILL AND A FILL WHOSE BOOKING RAISED; A PAPER BOX IS UNCHANGED. CTL-0014 (PRO-0018 F1 + F2): count_today
       counts rows by strategy name, so a Runaway fill that reached trades.db as "ADOPTED" (order_guard give-up, a restart
@@ -22,6 +28,9 @@ v5.0  2026-11-28  OTV5 r164 (RUN.12; CTL-0014 X1, live only) — new. ON A LIVE 
       enter() every 30 minutes on a pinned day, with an ADOPTED row today in trades.db AND the latch pre-loaded for every
       setup, produce PAPER_DIGEST, the digest r163 1006468 produces (no latch, the same row); a paper engine and the
       paper wall's engine are never wrapped by _x1_arm
+  C5  (v5.1, r165 PARK-LIVE.1) LIVE, the real _attempt_park at 11:01 ET: an ADOPTED row today refuses PARK at the
+      one-per-session gate (not asked); no row, or yesterday's ADOPTED row, leaves it asked; a PAPER box with today's
+      ADOPTED row asks PARK (unchanged)
   C4  (d) THE FIRST LIVE RUNAWAY IS UNCHANGED: live, empty book, no latch: Runaway is asked; a live enter() places once
       and books one RunawayContinuation row (paper_trade 0) exactly as r163 does
 Born red on r163 (1006468) at C1 C2 C2b (C3 C4 are invariance checks, green on both trees by design; mutants M4 and M5
@@ -397,6 +406,58 @@ def main():
         d4 = f"{type(exc).__name__}: {exc}"
     check("C4 (d) LIVE, FIRST RUNAWAY: asked on an empty book, places once, books one RunawayContinuation row "
           "(paper_trade 0), exactly as r163", ok4, d4)
+
+    # ── C5 (v5.1, r165 PARK-LIVE.1) an ADOPTED row today refuses PARK on a live box ──
+    ok5, d5 = False, ""
+    try:
+        def park_drive(dt, live):
+            """the REAL _attempt_park at dt, its signal call intercepted; returns (asked, skips, err)."""
+            asked, skips = [], []
+            saved = {n: getattr(MN, n) for n in ("_safe_strategy", "_plan_skip", "_execute_entry_signal",
+                                                 "get_chain_fetcher")}
+            MN._safe_strategy = lambda name, fn, ctx=None: (asked.append(name), None)[1]
+            MN._plan_skip = lambda name, reason, gate="": skips.append((name, gate, reason))
+            MN._execute_entry_signal = lambda *a, **k: asked.append("EXECUTED")
+
+            def _no_fetch():
+                raise AssertionError("a chain fetch (broker data call)")
+            MN.get_chain_fetcher = _no_fetch
+            st = MN.BotState()
+            st.paper_trading = not live
+            MN._X1["live"] = live
+            err = ""
+            pin.set(dt)
+            try:
+                MN._attempt_park({"price": 600.0, "chain": _Ch(), "macro": {}, "symbol": "QQQ"}, _MS(), st,
+                                 chain=_Ch())
+            except Exception as e:                              # noqa: BLE001
+                err = f"{type(e).__name__}: {e}"
+            finally:
+                pin.unset()
+                MN._X1["live"] = False
+                for n, v in saved.items():
+                    setattr(MN, n, v)
+            return asked, skips, err
+
+        def park_refused(skips):
+            return any(n == "PARK" and g == "tries_per_session" and "one per session" in r for (n, g, r) in skips)
+
+        _reset_x1(MN)
+        _clear_rows()
+        p0, q0, f0 = park_drive(at(11, 1), live=True)
+        _ins("ADOPTED", yday_utc, "adopt-yday")
+        py, qy, fy = park_drive(at(11, 1, 15), live=True)
+        _ins("ADOPTED", today_utc, "adopt-today")
+        p1, q1, f1 = park_drive(at(11, 1, 30), live=True)
+        pp, qp, fp = park_drive(at(11, 1, 45), live=False)
+        ok5 = (not (f0 or fy or f1 or fp) and p0 == ["PARK"] and py == ["PARK"] and p1 == [] and park_refused(q1)
+               and not park_refused(q0) and not park_refused(qy) and pp == ["PARK"] and not park_refused(qp))
+        d5 = (f"empty asked={p0} err={f0}; yesterday asked={py} err={fy}; today asked={p1} refused={park_refused(q1)} "
+              f"err={f1}; paper today asked={pp} err={fp}")
+    except Exception as exc:                                    # noqa: BLE001
+        d5 = f"{type(exc).__name__}: {exc}"
+    check("C5 (r165 PARK-LIVE.1) LIVE: an ADOPTED row entered this session refuses PARK at the one-per-session gate; no "
+          "row, or yesterday's ADOPTED row, leaves it asked; a PAPER box still asks it", ok5, d5)
 
     logging.getLogger().removeHandler(cap)
     _reset_x1(MN)

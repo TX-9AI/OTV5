@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """
-tests/check_park_paper_wall.py  v5.0
+tests/check_park_paper_wall.py  v5.1
+v5.1  2026-11-29  OTV5 r165 (PARK-LIVE.1) — W11 RE-POINTED: QQQ's PARK GOES LIVE (the operator, 2026-11-29: "Yes" to QQQ
+      PARK LIVE for Monday's first cash session; "I'm aware about losing money during a few park sessions. It's edge
+      comes from winners being able to absorb the losers over a number of sessions"). The real deploy/box_flags/QQQ
+      has no park line now (a `park = on` line restates the default and check_box_flags F6 refuses it), so W11 reads
+      QQQ park = on with nothing refused and the router routes PARK LIVE on a live box; SPX still has no file
+      (defaults). W1-W10 build their own paper_only fixtures and are unchanged: the wall stays tested for the next
+      setup walled on a live box.
 v5.0  2026-11-26  OTV5 r161 (LANE.1) — new. ON A LIVE BOX `park = paper_only` PAPER-TRADES PARK BEHIND THE PAPER WALL, WITH
       ZERO BROKER CALLS, AND THE CASH PATH DOES NOT MOVE. The operator, 2026-11-25: "I want park paperwalled until we
       enable it on the cash side, which is potentially January, if ever"; "The cap on a live box is for live trades only.
@@ -52,7 +59,8 @@ v5.0  2026-11-26  OTV5 r161 (LANE.1) — new. ON A LIVE BOX `park = paper_only` 
       levels of attributes) is the fake account or session; paper_wall.py and order_router.py import no broker client;
       main_loop runs _paper_wall_pass after its last attempt_new_entry and _paper_wall_close_pass after
       handle_hard_close, main() runs paper_wall.recover after _recover_open_position
-  W11 THE REAL FILE: deploy/box_flags/QQQ reads park = paper_only with nothing refused; SPX has no file (defaults)
+  W11 THE REAL FILE: deploy/box_flags/QQQ reads park = on (v5.1: no park line, the default; PARK routes LIVE on a
+      live box) with nothing refused; SPX has no file (defaults)
 Born red on r160 (2a8c5da): paper_only is refused (reads off) there, so W1, W2, W4, W7 and W9 fail and W11 reads off.
 Revert mutants (each wall removed in turn) red: see the land spec (LANE.1).
 NOT RUN (exit 2), never FAIL, when the imports cannot load (e.g. a bare python3, no pandas).
@@ -1038,8 +1046,10 @@ def main():
     # ── W11 the real QQQ file ───────────────────────────────────────────────
     real_q = BF.load("QQQ")
     real_s = BF.load("SPX")
-    check("W11 the real QQQ box file reads park = paper_only, nothing refused; SPX runs on the defaults (park on)",
-          real_q.values.get("park") == "paper_only" and not real_q.problems and real_q.status == "ok"
+    check("W11 the real QQQ box file reads park = on (r165 PARK-LIVE.1: PARK routes LIVE on the live box), nothing "
+          "refused; SPX runs on the defaults (park on)",
+          real_q.values.get("park") == "on" and not real_q.problems and real_q.status == "ok"
+          and RT is not None and RT.route("PARK", False, real_q.values.get("park")) == RT.LIVE
           and real_s.status == "missing" and real_s.values.get("park") == "on",
           f"QQQ={real_q.values} {real_q.problems} SPX={real_s.status} {real_s.values}")
 

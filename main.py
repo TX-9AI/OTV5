@@ -1,5 +1,15 @@
 """
-main.py  v5.42
+main.py  v5.43
+v5.43  2026-11-29  OTV5 r165 (PARK-LIVE.1; live only) — PARK JOINS X1's ADOPTED COUNT: QQQ's PARK GOES LIVE (the operator,
+      2026-11-29: "Yes" to QQQ PARK LIVE for Monday's first cash session; "I'm aware about losing money during a few park
+      sessions. It's edge comes from winners being able to absorb the losers over a number of sessions"; the flag line
+      leaves deploy/box_flags/QQQ in the same land). _X1_ADOPTED_COUNTS = ("RunawayContinuation", "PARK"): on a LIVE box
+      _one_per_session_used("PARK") also reads True when today holds an ADOPTED row on this box, so a restart between a
+      confirmed live PARK fill and its booking (the boot reconcile adopts the fill as ADOPTED; the r164 latch is gone
+      with the process) cannot let PARK fire a second time inside 11:01-11:03. It FAILS CLOSED: an ADOPTED row is not
+      attributed to a setup, so ANY adopted position today (a Runaway fill adopted after a restart, a hand trade) also
+      takes PARK's day, as it already took Runaway's. Paper boxes and the paper wall never read ADOPTED (unchanged).
+      Gate tests/check_runaway_cap_adopted.py v5.1 C5.
 v5.42  2026-11-28  OTV5 r164 (RUN.12; CTL-0014 X1, live only) — ON A LIVE BOX RUNAWAY'S ONE-PER-SESSION CAP ALSO COUNTS AN
       ADOPTED FILL AND A FILL WHOSE BOOKING RAISED. CTL-0014 (PRO-0018 F1/F2): count_today counts rows by strategy name,
       so a Runaway fill that reached the book as "ADOPTED" (order_guard give-up, or a restart between the fill and
@@ -5024,7 +5034,8 @@ def _paper_wall_close_pass(state, hc_ctx=None) -> None:
 # reconcile adopts an unbooked fill as ADOPTED, which the Runaway cap counts. A paper box never sets or reads them.
 _X1 = {"live": False, "halt": {}}                # plain assignments: tests/check_dispatch binds module names by Assign
 _LIVE_FILLED = set()
-_X1_ADOPTED_COUNTS = ("RunawayContinuation",)    # QQQ's only live opening setup: an adopted position today is its slot
+_X1_ADOPTED_COUNTS = ("RunawayContinuation", "PARK")   # r165 (PARK-LIVE.1): QQQ's live opening setups; an ADOPTED
+                                                       # position today takes the slot of each (fails closed)
 
 
 def _x1_day() -> str:
@@ -5076,7 +5087,7 @@ def _one_per_session_used(strategy: str) -> bool:
     entered a trade this ET session on this box (open OR closed), read from
     trades.db so five restarts cannot re-arm it. Fails closed.
     r164 (RUN.12): on a LIVE box also True when this process confirmed a live fill of it today (the latch, even if its
-    booking raised) and, for Runaway, when today holds an ADOPTED row on this box."""
+    booking raised) and, for Runaway and (r165 PARK-LIVE.1) PARK, when today holds an ADOPTED row on this box."""
     _live = _X1.get("live") is True
     if _live and (strategy, _x1_day()) in _LIVE_FILLED:
         logger.warning("one-per-session: %s already FILLED live this session (latched before booking)", strategy)
