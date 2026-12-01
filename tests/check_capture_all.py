@@ -1,6 +1,20 @@
 #!/usr/bin/env python3
 """
-tests/check_capture_all.py  v5.9
+tests/check_capture_all.py  v5.10
+v5.10 2026-11-27  OTV5 r167 (CAP.12) — a run the takedown stops says how far it got, and the next one starts there; the
+      spool race; IGV. P1 a REAL kill (SIGKILL, in a child process, inside the 1m series' second chunk) leaves the run's one
+      manifest "partial" with chunks_done / planned, the finished series and the contracts still owed per (series, day)
+      exactly as the state file on disk records them; P2 the next run asks only what is owed (the 1m contracts already
+      written are never asked again; 5m..1d whole), ends "complete", and a third run asks nothing; P3 a cut run resumed the
+      next night with a new day owed asks the old remainder and the new day together, since = the earliest day still
+      owing; P4 a non-session error ends the record "partial" with the error named and is still raised; P5 a state file
+      without "part" (r166's shape) plans exactly as r166 did; P6 the spool race: a spool file removed by another
+      process before spool_put's own remove (and in flush_spool) is not an error, 400 puts against a concurrent flush
+      with no age guard do not crash, the temp name carries the pid and another writer's temp is never touched; P7
+      flush_spool leaves a file younger than FLUSH_MIN_AGE_S, takes an older one; P8 one manifest key per run, status
+      started -> partial ... -> complete, "series" and "contracts_served" kept for older readers; P9 IGV in CONTEXT (the
+      SPX box's metrics / events / candles-recent symbols and its 1m stream), not in FEED_1M. S1 re-pointed: flush re-puts
+      a file older than FLUSH_MIN_AGE_S.
 v5.9  2026-11-20  OTV5 r134 (CAP.9) — the CONTEXT symbols' 1m bars every night: M1 on the SPX box candles-recent opens the
       four RECENT streams exactly as before and then ONE 1m RTH stream, 5 days back, for CONTEXT minus FEED_1M (SPY in it;
       VIX, QQQ, SPX and the futures not); M2 it writes raw/candles_full/interval=1m/sym=SPY/pulled=<day>_recent.csv.gz and
@@ -66,6 +80,7 @@ v5.0  2026-11-08  OTV5 r94 (CAP.1) — new. tools/capture_all.py records everyth
   W1  on the SPX box candles-recent adds CONTEXT and the front futures (looked up in the same loop); elsewhere only its own
   O1-O8  option-candles (v5.6): see the v5.6 line above
   M1-M6  candles-recent 1m for CONTEXT (v5.9): see the v5.9 line above
+  P1-P9  option-candles progress, the spool race and IGV (v5.10): see the v5.10 line above
   R1  retention_purge: spool files older than 3 days are counted (dry) / removed (apply); fresh files and dirs untouched
 """
 from __future__ import annotations
@@ -151,8 +166,11 @@ def main() -> int:
     r2 = ca.spool_put("raw/x/b.json.gz", b"abc", False)
     left2 = os.listdir(ca.SPOOL)
     fake.client = lambda *_a, **_k: OK()
+    age = getattr(ca, "FLUSH_MIN_AGE_S", 300)              # (getattr: this gate also reads r166's tree, red, not a crash)
+    for f in os.listdir(ca.SPOOL):                          # v5.10: flush takes a file older than FLUSH_MIN_AGE_S
+        os.utime(os.path.join(ca.SPOOL, f), (time.time() - age - 5,) * 2)
     n = ca.flush_spool(False)
-    check("S1 PUT ok deletes; PUT fail keeps (KEPT); flush re-puts and empties",
+    check("S1 PUT ok deletes; PUT fail keeps (KEPT); flush re-puts (older than FLUSH_MIN_AGE_S) and empties",
           r1 == "PUT" and left1 == [] and r2 == "KEPT" and len(left2) == 1 and n == 1
           and os.listdir(ca.SPOOL) == [] and puts == ["raw/x/a.json.gz", "raw/x/b.json.gz"], f"{r1} {r2} {n} {puts}")
     puts.clear()
@@ -658,6 +676,299 @@ def main() -> int:
     check("O9 a session-limit refusal (nested in an ExceptionGroup) is retried with a growing wait and the pull completes;"
           " any other error is raised at once",
           ".X1" in got9 and naps == [ca.OPT_RETRY_S, 2 * ca.OPT_RETRY_S] and other_raised, f"naps={naps}")
+
+    # ── P1-P9 (v5.10): progress record, resume inside a series, the spool race, IGV ──
+    union = sorted({s for d in (d1, d2) for s in ca.front_chain(d, cdir)[1]})
+    chain_d = {d: set(ca.front_chain(d, cdir)[1]) for d in (d1, d2)}
+    first60 = set(union[:60])
+
+    def mans(st_store):
+        return sorted(k for k in st_store if k.startswith("raw/option_candles_runs/"))
+
+    # P1 — a REAL kill: a child process SIGKILLs itself inside the 14th stream (the 1m series' 2nd chunk)
+    kdir = os.path.join(tmp, "p1")
+    os.makedirs(os.path.join(kdir, "s3"))
+    kstate = os.path.join(kdir, "state.json")
+    driver = os.path.join(kdir, "driver.py")
+    with open(driver, "w") as fh:
+        fh.write(f"""
+import asyncio, os, signal, sys, types
+sys.path.insert(0, {ROOT!r})
+S3 = {os.path.join(kdir, "s3")!r}
+b3 = types.ModuleType("boto3")
+class C:
+    def put_object(self, Bucket=None, Key=None, Body=None):
+        open(os.path.join(S3, Key.replace("/", "__")), "wb").write(Body)
+b3.client = lambda *a, **k: C()
+sys.modules["boto3"] = b3
+import tools.capture_all as ca
+ca.SPOOL = {os.path.join(kdir, "spool")!r}
+ca.CHAIN_DIR, ca.OPT_STATE = {cdir!r}, {kstate!r}
+ca.streams_active = lambda: False
+ca._load_service_env = lambda: 0
+sess = types.ModuleType("data.tasty_client")
+sess.get_session = lambda: None
+sys.modules["data.tasty_client"] = sess
+LOG = os.path.join(S3, "..", "asked.txt")
+n = [0]
+async def fake(_s, symbols, interval, since, idle_s=20.0, max_s=600.0, eth=False):
+    n[0] += 1
+    open(LOG, "a").write(interval + "\\t" + ",".join(symbols) + "\\n")
+    if n[0] == int(os.environ.get("KILL_AT", "0")):
+        os.kill(os.getpid(), signal.SIGKILL)
+    return {{sym: {{1793836800000: {{k: (sym if k == "event_symbol" else 1793836800000 if k == "time" else 1.0)
+                                  for k in ca.CANDLE_FIELDS}}}} for sym in symbols}}
+ca._candles = fake
+sys.exit(ca.main(["option-candles"]))
+""")
+
+    def drive(kill_at):
+        env = dict(os.environ, KILL_AT=str(kill_at), OT_INSTRUMENT="UNH")
+        return subprocess.run([sys.executable, driver], env=env, capture_output=True, text=True, timeout=120)
+
+    def s3_objs():
+        d = os.path.join(kdir, "s3")
+        return {f.replace("__", "/"): open(os.path.join(d, f), "rb").read() for f in os.listdir(d)}
+
+    def asked():
+        try:
+            return [ln.rstrip("\n").split("\t") for ln in open(os.path.join(kdir, "asked.txt"))]
+        except OSError:
+            return []
+
+    r1 = drive(14)
+    o1 = s3_objs()
+    m1 = mans(o1)
+    rec1 = json.loads(gzip.decompress(o1[m1[-1]])) if m1 else {}
+    st1k = json.load(open(kstate)) if os.path.exists(kstate) else {}
+    want_owed = sorted([{"label": "1m", "day": d, "contracts": len(chain_d[d] - first60)} for d in (d1, d2)]
+                       + [{"label": lab, "day": d, "contracts": len(chain_d[d])} for lab in ("5m", "1h", "1d")
+                          for d in (d1, d2)], key=lambda x: (x["label"], x["day"]))
+    got_owed = sorted(rec1.get("owed", []), key=lambda x: (x["label"], x["day"]))
+    part_ok = all(set(st1k.get("part", {}).get(d, {}).get("1m", [])) == (chain_d[d] & first60) for d in (d1, d2)
+                  if chain_d[d] & first60) and all(sorted(st1k.get("done", {}).get(d, [])) == ["1m_ask", "1m_bid",
+                                                                                               "1m_mark"]
+                                                   for d in (d1, d2))
+    p1 = (r1.returncode == -9 and len(m1) == 1 and rec1.get("status") == "partial" and rec1.get("chunks_done") == 13
+          and rec1.get("chunks_planned") == 28 and [x["label"] for x in rec1.get("series", [])]
+          == ["1m_bid", "1m_ask", "1m_mark"] and got_owed == want_owed and part_ok
+          and rec1.get("resumes", "").startswith("the next close"))
+    check("P1 a REAL kill (SIGKILL inside the 1m series' 2nd chunk) leaves the run's one manifest 'partial': 13 of 28 "
+          "chunks, bid/ask/mark finished, the contracts still owed per (series, day) as the state file records them",
+          p1, f"rc={r1.returncode} mans={m1} rec={ {k: rec1.get(k) for k in ('status', 'chunks_done', 'chunks_planned')} } "
+              f"owed={got_owed[:2]} want={want_owed[:2]} part_ok={part_ok} err={r1.stderr[-300:]}")
+
+    # P2 — the next run asks only what is owed, ends complete; a third asks nothing
+    open(os.path.join(kdir, "asked.txt"), "w").close()
+    time.sleep(1.1)                                        # the resumed run's own HHMMSS key
+    r2 = drive(0)
+    a2 = asked()
+    one_m = [s for iv, syms in a2 if iv == "1m" for s in syms.split(",")]
+    o2 = s3_objs()
+    m2 = mans(o2)
+    rec2 = [json.loads(gzip.decompress(o2[k])) for k in m2 if k not in m1]
+    st2k = json.load(open(kstate))
+    open(os.path.join(kdir, "asked.txt"), "w").close()
+    time.sleep(1.1)                                        # a new HHMMSS key for the third run
+    r3 = drive(0)
+    a3 = asked()
+    p2 = (r2.returncode == 0 and sorted(one_m) == sorted(set(union) - first60) and not (set(one_m) & first60)
+          and [iv for iv, _ in a2] == ["1m"] * 3 + ["5m"] * 4 + ["1h"] * 4 + ["1d"] * 4
+          and len(rec2) == 1 and rec2[0].get("status") == "complete"
+          and rec2[0].get("chunks_done") == rec2[0].get("chunks_planned") == 15 and rec2[0].get("owed") == [] and all(len(st2k["done"].get(d, [])) == 7 for d in (d1, d2))
+          and st2k.get("part") == {} and r3.returncode == 0 and a3 == [])
+    check("P2 resume: the next run asks the 166 owed 1m contracts (none of the 60 written) and 5m..1d whole, ends "
+          "'complete' 15/15 with nothing owed and no part left; a third run asks nothing",
+          p2, f"rc={r2.returncode} n1m={len(one_m)} overlap={len(set(one_m) & first60)} ivs={[iv for iv, _ in a2]} "
+              f"rec2={[(r.get('status'), r.get('chunks_done'), r.get('chunks_planned')) for r in rec2]} m1={m1} m2={m2} third={a3[:2]} err={r2.stderr[-300:]}")
+
+    # P3 — cut, then resumed the next night with a new day owed: old remainder + new day together
+    p3_state = os.path.join(tmp, "p3.json")
+    tomorrow = today_o + _dt.timedelta(days=1)
+    d3 = str(tomorrow)
+    e3 = str(tomorrow + _dt.timedelta(days=1))
+    snap(d3, e3, 100.0, [95, 100, 105])
+    kill_at, oplog = "1m", []
+    calls3 = {"n": 0}
+
+    async def cut_second(_s, symbols, interval, since, idle_s=20.0, max_s=600.0, eth=False):
+        calls3["n"] += 1
+        oplog.append((interval, list(symbols), since.date()))
+        if interval == "1m" and calls3["n"] > 13:
+            raise RuntimeError("takedown")
+        return {sym: {1: {k: (sym if k == "event_symbol" else 1 if k == "time" else 1.0) for k in ca.CANDLE_FIELDS}}
+                for sym in symbols}
+    ca._candles = cut_second
+    try:
+        ca.do_option_candles(None, False, today=today_o, chain_dir=cdir, state_path=p3_state)
+        cut3 = False
+    except RuntimeError:
+        cut3 = True
+    oplog.clear()
+    calls3["n"] = -10 ** 6
+    ca.do_option_candles(None, False, today=tomorrow, chain_dir=cdir, state_path=p3_state)
+    new3 = set(ca.front_chain(d3, cdir)[1])
+    m3 = [(syms, since) for iv, syms, since in oplog if iv == "1m"]
+    asked3 = {s for syms, _ in m3 for s in syms}
+    b3 = [(syms, since) for iv, syms, since in oplog if iv == "1m,price=bid"]
+    p3 = (cut3 and asked3 == (set(union) - first60) | new3 and all(since == _dt.date.fromisoformat(d1)
+                                                                  for _s, since in m3)
+          and {s for syms, _ in b3 for s in syms} == new3 and all(since == tomorrow for _s, since in b3))
+    check("P3 a cut run resumed the next night: 1m asks the old remainder and the new day together from the earliest "
+          "day still owing; bid (done for the old days) asks only the new day, from the new day",
+          p3, f"cut={cut3} n1m={len(asked3)} want={len((set(union) - first60) | new3)} bid={len(b3)}")
+    import shutil as _sh
+    _sh.rmtree(os.path.join(cdir, d3), ignore_errors=True)
+
+    # P4 — any other error ends the record partial with the error named, and is still raised
+    store.clear()
+    p4_state = os.path.join(tmp, "p4.json")
+
+    async def boom(_s, symbols, interval, since, idle_s=20.0, max_s=600.0, eth=False):
+        if interval == "1m,price=ask":
+            raise ValueError("bad symbol")
+        return {sym: {1: {k: 1 for k in ca.CANDLE_FIELDS}} for sym in symbols}
+    ca._candles = boom
+    try:
+        ca.do_option_candles(None, False, today=today_o, chain_dir=cdir, state_path=p4_state)
+        raised4 = False
+    except ValueError:
+        raised4 = True
+    m4 = mans(store)
+    rec4 = json.loads(gzip.decompress(store[m4[-1]])) if m4 else {}
+    check("P4 a non-session error ends the record 'partial' with the error named, and is still raised",
+          raised4 and len(m4) == 1 and rec4.get("status") == "partial" and rec4.get("chunks_done") == 4
+          and "ValueError: bad symbol" in rec4.get("error", ""), f"raised={raised4} rec={rec4.get('status')} "
+                                                                  f"{rec4.get('chunks_done')} {rec4.get('error')}")
+
+    # P5 — r166's state shape (done only) plans exactly as r166 did
+    old = {"done": {d1: ["1m_bid"], d2: ["1m_bid", "1m_ask"]}}
+    json.dump(old, open(os.path.join(tmp, "p5.json"), "w"))
+    st5 = ca._opt_state(os.path.join(tmp, "p5.json"))
+    plan5 = ca.option_plan(today_o, st5, cdir)
+    chains5 = {d: ca.front_chain(d, cdir)[1] for d in (d1, d2)}
+    want5 = []
+    for interval, label in ca.OPT_SERIES:
+        owed = [d for d in sorted(chains5) if label not in old["done"].get(d, [])]
+        if owed:
+            want5.append((label, interval, owed[0], sorted({s for d in owed for s in chains5[d]}), owed))
+    check("P5 a state file without 'part' (r166's shape) loads and plans exactly as r166 did",
+          st5.get("part") == {} and [e[:5] for e in plan5] == want5, f"{[e[:3] for e in plan5]}")
+
+    # P6 — the spool race
+    sp6 = os.path.join(tmp, "spool6")
+    ca.SPOOL = sp6
+
+    class Stealer:                                   # another process's flush PUTs and removes the file first
+        def put_object(self, Key=None, **kw):
+            for f in os.listdir(sp6):
+                if not f.endswith(".tmp"):
+                    os.remove(os.path.join(sp6, f))
+    fake.client = lambda *_a, **_k: Stealer()
+    try:
+        r6a = ca.spool_put("raw/x/race.json.gz", b"abc", False)
+        err6a = ""
+    except FileNotFoundError as e:
+        r6a, err6a = "CRASH", str(e)
+    os.makedirs(sp6, exist_ok=True)
+    old6 = os.path.join(sp6, "raw__x__old.json.gz")
+    open(old6, "wb").write(b"x")
+    os.utime(old6, (time.time() - 3600,) * 2)
+    try:
+        n6 = ca.flush_spool(False)
+        flush_ok = True
+    except Exception:                                                   # noqa: BLE001
+        flush_ok, n6 = False, -1
+    foreign = os.path.join(sp6, "raw__x__race.json.gz.999999.tmp")
+    open(foreign, "wb").write(b"theirs")
+    os.utime(foreign, (time.time() - 3600,) * 2)
+    fake.client = lambda *_a, **_k: OK()
+    ca.spool_put("raw/x/race.json.gz", b"mine", False)
+    ca.flush_spool(False)
+    foreign_ok = os.path.exists(foreign) and open(foreign, "rb").read() == b"theirs"
+    os.remove(foreign)
+    import threading
+    errs = []
+    real_age = getattr(ca, "FLUSH_MIN_AGE_S", None)
+    ca.FLUSH_MIN_AGE_S = 0                                       # the r166 flush: no age guard, the race wide open
+    stop = threading.Event()
+
+    def flusher():
+        while not stop.is_set():
+            try:
+                ca.flush_spool(False)
+            except Exception as e:                                       # noqa: BLE001
+                errs.append(repr(e))
+
+    th = threading.Thread(target=flusher)
+    th.start()
+    for i in range(400):
+        try:
+            ca.spool_put(f"raw/x/k{i % 7}.json.gz", b"z" * 64, False)
+        except Exception as e:                                           # noqa: BLE001
+            errs.append(repr(e))
+    stop.set()
+    th.join()
+    ca.FLUSH_MIN_AGE_S = real_age
+    moved = []
+    real_replace = os.replace
+
+    def rec_replace(src, dst):
+        moved.append((os.path.basename(src), os.path.basename(dst)))
+        return real_replace(src, dst)
+    os.replace = rec_replace
+    try:
+        ca.spool_put("raw/x/pid.json.gz", b"p", False)
+    finally:
+        os.replace = real_replace
+    pid_tmp = moved == [(f"raw__x__pid.json.gz.{os.getpid()}.tmp", "raw__x__pid.json.gz")]
+    check("P6 the spool race: a file removed by another process first is not an error (spool_put and flush_spool); 400 "
+          "puts against a concurrent flush with no age guard never crash; the temp name carries the pid and another "
+          "writer's temp is never touched",
+          r6a == "PUT" and flush_ok and n6 == 1 and not errs and foreign_ok and pid_tmp,
+          f"r6a={r6a} {err6a} flush_ok={flush_ok} n6={n6} errs={errs[:2]} foreign_ok={foreign_ok} moved={moved}")
+
+    # P7 — flush leaves a fresh file to its writer, takes an old one
+    for f in os.listdir(sp6):
+        os.remove(os.path.join(sp6, f))
+    fresh7, old7 = os.path.join(sp6, "raw__x__fresh.gz"), os.path.join(sp6, "raw__x__old7.gz")
+    open(fresh7, "wb").write(b"f")
+    open(old7, "wb").write(b"o")
+    os.utime(old7, (time.time() - age - 5,) * 2)
+    puts.clear()
+    n7 = ca.flush_spool(False)
+    check("P7 flush_spool leaves a spool file younger than FLUSH_MIN_AGE_S (300 s) and takes an older one",
+          real_age == 300 and n7 == 1 and puts == ["raw/x/old7.gz"] and os.path.exists(fresh7)
+          and not os.path.exists(old7), f"n7={n7} puts={puts}")
+    ca.SPOOL = os.path.join(tmp, "spool")
+
+    # P8 — one key per run, status started -> partial ... -> complete; the older fields kept
+    seen8 = []
+
+    class Watch:
+        def put_object(self, Key=None, Body=None, **kw):
+            if Key.startswith("raw/option_candles_runs/"):
+                seen8.append((Key, json.loads(gzip.decompress(Body))))
+    fake.client = lambda *_a, **_k: Watch()
+    ca._candles = fake_opt_candles
+    kill_at = None
+    ca.do_option_candles(None, False, today=today_o, chain_dir=cdir, state_path=os.path.join(tmp, "p8.json"))
+    st8 = [b.get("status") for _k, b in seen8]
+    last8 = seen8[-1][1] if seen8 else {}
+    check("P8 one manifest key per run under dt=<run day>/sym=<box>/; status started, then partial after each of the 28 "
+          "chunks, then complete; 'series' (7) and 'contracts_served' kept for older readers",
+          len({k for k, _b in seen8}) == 1 and seen8[0][0].startswith(f"raw/option_candles_runs/dt={today_o}/sym=")
+          and st8 == ["started"] + ["partial"] * 28 + ["complete"] and len(last8.get("series", [])) == 7
+          and last8.get("contracts_served") == 7 * 226 and "resumes" not in last8, f"{st8[:3]}..{st8[-2:]} n={len(st8)}")
+
+    # P9 — IGV
+    ctx9 = [c for c in ca.CONTEXT if c not in ca.FEED_1M]
+    check("P9 IGV in CONTEXT (the SPX box's metrics / events / candles-recent symbols and its 1m RTH stream), not in "
+          "FEED_1M; every r166 CONTEXT symbol kept",
+          "IGV" in ca.CONTEXT and "IGV" in ctx9 and "IGV" not in ca.FEED_1M and ca.CONTEXT.count("IGV") == 1
+          and ca.CONTEXT[:-1] == ["VIX", "VIX9D", "VVIX", "VIX3M", "SPY", "QQQ", "IWM", "DIA", "TLT", "GLD", "USO",
+                                  "HYG", "XLK", "XLF", "XLE", "XLV", "XLY", "XLC", "XLI", "XLP", "XLU", "XLB", "XLRE",
+                                  "SMH"], str(ca.CONTEXT))
     ca.CHAIN_DIR, ca.OPT_STATE = real_cd, real_sp
     ca._candles = real_candles
 

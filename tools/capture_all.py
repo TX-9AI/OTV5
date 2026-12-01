@@ -1,6 +1,25 @@
 #!/usr/bin/env python3
 """
-tools/capture_all.py  v5.9 — EVERYTHING TASTYTRADE SERVES THAT THE FEED DOES NOT ALREADY KEEP, INTO THE WAREHOUSE.
+tools/capture_all.py  v5.10 — EVERYTHING TASTYTRADE SERVES THAT THE FEED DOES NOT ALREADY KEEP, INTO THE WAREHOUSE.
+v5.10 2026-11-27  OTV5 r167 (CAP.12) — A RUN THE TAKEDOWN STOPS SAYS HOW FAR IT GOT, AND THE NEXT ONE STARTS THERE. The SPX
+      capture rerun 11-26 measured option-candles on the SPX box at ~45-55 min with a backlog; the conductor stops the box
+      by 16:40 ET (runs of 1133 s / 1334 s on 11-24 / 11-25 were cut), and the run manifest was written only at the very
+      end, so a cut run read "no run" in dtp morning_check although most chunks had landed; and a cut series kept nothing,
+      because a series was marked done for its days only once EVERY chunk was in, so the next night asked all of it again.
+      Now (1) the run's ONE manifest key (raw/option_candles_runs/dt=<run day>/sym=<box>/<HHMMSS of the start>.json.gz) is
+      written at the start (status "started") and rewritten after every chunk (status "partial": chunks done / planned, the
+      series finished, the contracts still owed per series and day, "resumes at the next close"), and "complete" at the
+      end (an error ends it "partial" with the error named); so a killed run leaves an accurate record. (2) The state file
+      keeps, per (day, series), the contracts already written ("part"), saved after every chunk (atomic), and the next run
+      asks only the contracts still owed - a series is done for a day once that day's last contract is in. The catch-up
+      window is unchanged: every day in the last OPT_CATCHUP_DAYS (12) calendar days that is not done is asked again. A
+      state file without "part" (r166 and earlier) reads as before. (3) THE SPOOL RACE (the 11-20 run crashed with
+      FileNotFoundError in spool_put's os.remove: another capture_all's flush_spool - the 16:15 chain timer beside the
+      night's option-candles - PUT and removed the spool file first): each writer's temp name carries its pid, a remove of
+      a file already gone is not an error, and flush_spool leaves a spool file younger than FLUSH_MIN_AGE_S to the run
+      that wrote it (so it can never PUT an older copy of a manifest over a newer one). (4) IGV joins CONTEXT (the
+      operator, 2026-11-26, REC-20261126-3: CRM's sector map reads XLK + IGV): metrics / events and candles-recent on the SPX
+      box, including its 1m RTH stream. Nothing else changes; the conductor's budget, lock and timing are untouched.
 v5.9  2026-11-20  OTV5 r134 (CAP.9) — THE CONTEXT SYMBOLS' 1-MINUTE BARS, EVERY NIGHT. A study of Park's CONT rest-break
       rule reads SPY's first-hour move, and the warehouse held SPY 1m only through 11-10 (one pull for the study,
       raw/candles_full/interval=1m/sym=SPY/pulled=2026-11-10_park.csv.gz): candles-recent asked the CONTEXT symbols at
@@ -117,6 +136,7 @@ conductor and by self_close after the close):
            with the bot and the feed stopped (refuses like candles-recent).
            -> raw/candles_full/interval=<1m_bid|1m_ask|1m_mark|1m|5m|1h|1d>/sym=.<ROOT><YYMMDD><C|P><strike>/
               pulled=<ET day>_opt.csv.gz, and one run manifest -> raw/option_candles_runs/dt=<ET day>/sym=<box>/HHMMSS.json.gz
+              (v5.10: written at the start and after every chunk, status started / partial / complete)
 
 Usage:  python3 tools/capture_all.py metrics|chain|events|candles-recent|option-candles [--symbols A,B] [--max-dte N] [--dry-run] [--force]
         python3 tools/capture_all.py candles --symbols SPX,VIX --interval 1d --since 2015-01-01 [--tag backfill]
@@ -152,7 +172,8 @@ CHAIN_RETRY_S = 2.0             # ... after CHAIN_RETRY_S x attempt seconds (2, 
 INDEXES = {"SPX", "VIX", "VIX9D", "VVIX", "VIX3M", "NDX", "RUT", "XSP"}
 # Context symbols captured once, by the SPX box (the same ownership rule s3_push applies to VIX).
 CONTEXT = ["VIX", "VIX9D", "VVIX", "VIX3M", "SPY", "QQQ", "IWM", "DIA", "TLT", "GLD", "USO", "HYG",
-           "XLK", "XLF", "XLE", "XLV", "XLY", "XLC", "XLI", "XLP", "XLU", "XLB", "XLRE", "SMH"]
+           "XLK", "XLF", "XLE", "XLV", "XLY", "XLC", "XLI", "XLP", "XLU", "XLB", "XLRE", "SMH",
+           "IGV"]                      # v5.10: software (CRM's sector map reads XLK + IGV)
 # candles-recent: (interval, lookback days, extended hours, stored interval label). The RTH daily lags two sessions at
 # TastyTrade for equities (measured 11-08), so 21 days of lookback re-pulls it until it has been published.
 RECENT = (("1d", 21, False, "1d"), ("1d", 21, True, "1d_eth"), ("1h", 5, False, "1h"), ("5m", 3, False, "5m"))
@@ -177,6 +198,7 @@ OPT_RETRIES = 6                 # a stream refused for the session limit is retr
 OPT_RETRY_S = 20.0              # ... after OPT_RETRY_S x attempt seconds
 OPT_STATE = os.path.join(ROOT, "data", "option_candles_state.json")
 CHAIN_DIR = os.path.join(ROOT, "data", "chain_snapshots")
+FLUSH_MIN_AGE_S = 300           # v5.10: flush_spool leaves a spool file younger than this to the run that wrote it
 
 
 def _load_service_env() -> int:
@@ -205,15 +227,25 @@ def et_now() -> datetime:
 
 
 # ── storage ────────────────────────────────────────────────────────────────────────────────────────────────────────
+def _unlink(path: str) -> None:
+    """v5.10: remove a spool file that may already be gone - another capture_all's flush_spool can PUT and remove it
+    first (the 11-20 option-candles crash: FileNotFoundError in spool_put)."""
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+
+
 def spool_put(key: str, payload: bytes, dry: bool) -> str:
     """Write gz bytes to the spool, PUT it, delete on success. Returns 'PUT' / 'KEPT' / 'DRY'."""
     path = os.path.join(SPOOL, key.replace("/", "__"))
     os.makedirs(SPOOL, exist_ok=True)
-    with open(path + ".tmp", "wb") as fh:
+    tmp = f"{path}.{os.getpid()}.tmp"            # v5.10: this writer's own temp name (flush_spool skips *.tmp)
+    with open(tmp, "wb") as fh:
         fh.write(payload)
-    os.replace(path + ".tmp", path)
+    os.replace(tmp, path)
     if dry:
-        os.remove(path)
+        _unlink(path)
         return "DRY"
     try:
         import boto3
@@ -221,24 +253,28 @@ def spool_put(key: str, payload: bytes, dry: bool) -> str:
     except Exception as e:                                    # kept for the next run's flush
         print(f"PUT FAIL {key}: {type(e).__name__}", flush=True)
         return "KEPT"
-    os.remove(path)
+    _unlink(path)
     return "PUT"
 
 
 def flush_spool(dry: bool) -> int:
-    """Re-PUT anything a previous run could not deliver."""
+    """Re-PUT anything a previous run could not deliver. v5.10: a file younger than FLUSH_MIN_AGE_S is left to the run
+    that wrote it (a live capture_all PUTs and removes its own file a moment later), and one that vanishes is skipped."""
     if dry or not os.path.isdir(SPOOL):
         return 0
     n = 0
+    now = time.time()
     for f in sorted(os.listdir(SPOOL)):
         if f.endswith(".tmp"):
             continue
         p = os.path.join(SPOOL, f)
         try:
+            if now - os.path.getmtime(p) < FLUSH_MIN_AGE_S:
+                continue
             import boto3
             with open(p, "rb") as fh:
                 boto3.client("s3").put_object(Bucket=BUCKET, Key=f.replace("__", "/"), Body=fh.read())
-            os.remove(p)
+            _unlink(p)
             n += 1
         except Exception:
             pass
@@ -251,7 +287,7 @@ def gz_json(obj) -> bytes:
 
 def meta(mode: str, **kw) -> dict:
     return {"source": "tastytrade", "mode": mode, "captured_at": datetime.now(timezone.utc).isoformat(),
-            "box": box_symbol(), "tool": "tools/capture_all.py v5.9", **kw}
+            "box": box_symbol(), "tool": "tools/capture_all.py v5.10", **kw}
 
 
 # ── REST modes ─────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -525,27 +561,37 @@ def front_chain(day, chain_dir=None, band=OPT_BAND):
 
 
 def _opt_state(path=None) -> dict:
+    """{"done": {day: [series]}, "part": {day: {series: [contracts written]}}}. v5.10 adds "part"; a file without it
+    (r166 and earlier) reads as before."""
     try:
         with open(path or OPT_STATE) as fh:
             st = json.load(fh)
-        return st if isinstance(st.get("done"), dict) else {"done": {}}
+        if not isinstance(st.get("done"), dict):
+            return {"done": {}, "part": {}}
+        if not isinstance(st.get("part"), dict):
+            st["part"] = {}
+        return st
     except (OSError, ValueError, AttributeError):
-        return {"done": {}}
+        return {"done": {}, "part": {}}
 
 
 def _opt_save(st, path=None):
     path = path or OPT_STATE
-    st["done"] = {d: v for d, v in st["done"].items()
-                  if d >= str(et_now().date() - timedelta(days=OPT_CATCHUP_DAYS + 7))}
+    keep = str(et_now().date() - timedelta(days=OPT_CATCHUP_DAYS + 7))
+    st["done"] = {d: v for d, v in st["done"].items() if d >= keep}
+    st["part"] = {d: v for d, v in st.get("part", {}).items() if d >= keep and v}
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path + ".tmp", "w") as fh:
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w") as fh:
         json.dump(st, fh, indent=1, sort_keys=True)
-    os.replace(path + ".tmp", path)
+    os.replace(tmp, path)
 
 
 def option_plan(today, st, chain_dir=None):
-    """[(label, interval, since_day, [symbols], [days])] for every series still owed on a day in the catch-up window,
-    most perishable first. A contract on several owed days is asked ONCE from the earliest (one key per contract)."""
+    """[(label, interval, since_day, [symbols], [days], {day: [contracts owed]})] for every series still owed on a day in
+    the catch-up window, most perishable first. A contract on several owed days is asked ONCE from the earliest (one key
+    per contract). v5.10: a contract the state's "part" already holds for a day is not owed that day (a cut run
+    resumes inside the series); since_day is the earliest day that still owes a contract."""
     plan = []
     chains = {}
     for i in range(OPT_CATCHUP_DAYS, -1, -1):
@@ -553,14 +599,66 @@ def option_plan(today, st, chain_dir=None):
         fc = front_chain(day, chain_dir)
         if fc:
             chains[day] = fc[1]
+    part = st.get("part", {})
     for interval, label in OPT_SERIES:
         owed = [d for d in sorted(chains) if label not in st["done"].get(d, [])]
         if not owed:
             continue
-        syms = sorted({s for d in owed for s in chains[d]})
+        need = {d: sorted(set(chains[d]) - set(part.get(d, {}).get(label, []))) for d in owed}
+        syms = sorted({s for d in owed for s in need[d]})
         if syms:
-            plan.append((label, interval, owed[0], syms, owed))
+            plan.append((label, interval, next(d for d in owed if need[d]), syms, owed, need))
     return plan
+
+
+def _opt_mark(st, label, left, written):
+    """v5.10: record one written chunk. `left` {day: set(contracts still owed)} loses `written`; a day with nothing
+    left is done for the series (its "part" entry dropped), otherwise "part" keeps the contracts written so far."""
+    ws = set(written)
+    for d, rem in left.items():
+        if label in st["done"].get(d, []):
+            continue
+        hit = rem & ws
+        rem -= ws
+        if not rem:
+            st["done"].setdefault(d, []).append(label)
+            day_part = st.setdefault("part", {}).get(d, {})
+            day_part.pop(label, None)
+            if not day_part:
+                st["part"].pop(d, None)
+        elif hit:
+            cur = st.setdefault("part", {}).setdefault(d, {}).get(label, [])
+            st["part"][d][label] = sorted(set(cur) | hit)
+
+
+class _RunRecord:
+    """v5.10 — the run's ONE manifest key, written at the start and rewritten after every chunk, so a run the takedown
+    stops leaves an accurate record (dtp morning_check reads its status: complete / partial / started)."""
+
+    def __init__(self, plan, dry):
+        now = et_now()
+        self.key = f"raw/option_candles_runs/dt={now.date()}/sym={box_symbol()}/{now:%H%M%S}.json.gz"
+        self.dry = dry
+        self.run_started = datetime.now(timezone.utc).isoformat()
+        self.chunks_planned = sum(-(-len(e[3]) // OPT_CHUNK) for e in plan)
+        self.chunks_done = 0
+        self.served = 0
+        self.series = []                     # the finished series (the pre-v5.10 "series" list)
+        self.left = {e[0]: {d: set(v) for d, v in e[5].items()} for e in plan}
+
+    def owed(self):
+        return [{"label": lab, "day": d, "contracts": len(rem)}
+                for lab, days in self.left.items() for d, rem in sorted(days.items()) if rem]
+
+    def write(self, status, error=None) -> str:
+        body = {"meta": meta("option-candles"), "status": status, "run_started": self.run_started,
+                "chunks_planned": self.chunks_planned, "chunks_done": self.chunks_done, "series": self.series,
+                "owed": self.owed(), "contracts_served": self.served}
+        if status != "complete":
+            body["resumes"] = "the next close, from data/option_candles_state.json"
+        if error:
+            body["error"] = error
+        return spool_put(self.key, gz_json(body), self.dry)
 
 
 def _session_limited(exc) -> bool:
@@ -587,53 +685,59 @@ async def _pull_retrying(session, part, interval, since, sleep=asyncio.sleep, id
             await sleep(retry_s * attempt)
 
 
-async def _option_candles(session, plan, dry, st, state_path, streams=None):
+async def _option_candles(session, plan, dry, st, state_path, streams=None, record=None):
     """Every stream in ONE event loop (v5.2's lesson: a second asyncio.run binds the session's HTTP pool to a new loop
     and the next stream fails). `streams` chunks at a time - never more sessions than the bot and the feed hold all day.
-    Each chunk is written as its stream ends; a series is marked done for its days only once every chunk is written."""
+    Each chunk is written as its stream ends. v5.10: after every chunk the state records the contracts written for each
+    owed day (a day is done for the series once its last contract is in) and the run record is rewritten (partial)."""
     streams = streams or OPT_STREAMS
+    record = record or _RunRecord(plan, True)
     n = 0
-    summary = []
-    for label, interval, since_day, syms, days in plan:
+    summary = record.series
+    for label, interval, since_day, syms, days, _need in plan:
         t0 = time.time()
+        left = record.left[label]
         since = datetime.combine(date.fromisoformat(since_day), datetime.min.time(), tzinfo=timezone.utc)
         parts = [syms[i:i + OPT_CHUNK] for i in range(0, len(syms), OPT_CHUNK)]
         for j in range(0, len(parts), streams):
-            for got in await asyncio.gather(*(_pull_retrying(session, part, interval, since)
-                                              for part in parts[j:j + streams])):
+            batch = parts[j:j + streams]
+            for part, got in zip(batch, await asyncio.gather(*(_pull_retrying(session, part, interval, since)
+                                                               for part in batch))):
                 _write_candles(got, label, dry, suffix="_opt")
                 n += sum(1 for v in got.values() if v)
-        if not dry:
-            for d in days:
-                st["done"].setdefault(d, [])
-                if label not in st["done"][d]:
-                    st["done"][d].append(label)
-            _opt_save(st, state_path)
+                if dry:
+                    _opt_mark({"done": {}, "part": {}}, label, left, part)
+                else:
+                    _opt_mark(st, label, left, part)
+                    _opt_save(st, state_path)
+                record.chunks_done += 1
+                record.served = n
+                record.write("partial")
         summary.append({"label": label, "days": days, "contracts": len(syms), "seconds": round(time.time() - t0)})
         print(f"OPTION-CANDLES {label} days={','.join(days)} contracts={len(syms)} s={time.time() - t0:.0f}", flush=True)
     return n, summary
 
 
-def _opt_manifest(plan_summary, served, dry):
-    """One small object per run, so a reader (dtp morning_check) can tell a night that ran from one that never started
-    - the CAP.6 failure (11-09: candles-recent never started on any box, and nothing said so)."""
-    now = et_now()
-    key = f"raw/option_candles_runs/dt={now.date()}/sym={box_symbol()}/{now:%H%M%S}.json.gz"
-    return spool_put(key, gz_json({"meta": meta("option-candles"), "series": plan_summary,
-                                   "contracts_served": served}), dry)
-
-
 def do_option_candles(session, dry, today=None, chain_dir=None, state_path=None):
+    """One night's option candles. The run record (raw/option_candles_runs, one key per run) is "started" before the
+    first stream, "partial" after each chunk, "complete" at the end - so a reader (dtp morning_check) can tell a night
+    that ran, a night cut short (it resumes at the next close) and one that never started (the CAP.6 failure)."""
     today = today or et_now().date()
     st = _opt_state(state_path)
     plan = option_plan(today, st, chain_dir)
+    record = _RunRecord(plan, dry)
     if not plan:
         print("OPTION-CANDLES nothing owed (no unsent day with a chain snapshot in the window)", flush=True)
-        _opt_manifest([], 0, dry)
+        record.write("complete")
         return 0
-    served, summary = asyncio.run(_option_candles(session, plan, dry, st, state_path))
-    print(f"OPTION-CANDLES {_opt_manifest(summary, served, dry)} manifest series={len(summary)} served={served}",
-          flush=True)
+    record.write("started")
+    try:
+        served, summary = asyncio.run(_option_candles(session, plan, dry, st, state_path, record=record))
+    except BaseException as exc:                                   # noqa: BLE001 - recorded, then raised as before
+        record.write("partial", error=f"{type(exc).__name__}: {str(exc)[:200]}")
+        raise
+    print(f"OPTION-CANDLES {record.write('complete')} manifest series={len(summary)} served={served} "
+          f"chunks={record.chunks_done}/{record.chunks_planned}", flush=True)
     return served
 
 
