@@ -1,5 +1,22 @@
 """
-database/trade_logger.py  v5.11
+database/trade_logger.py  v5.12
+v5.12 2026-11-30  OTV5 r168 (FILL.5; REC-20261130-7; the operator, 2026-11-30: "Yes to all. And if our fill rate & timing
+      are eroding P&L it will be a top priority to improve it.") — THIRTEEN NEW TRAILING COLUMNS, THE ENTRY'S TIMING AND
+      THE BROKER'S IDS, RECORD ONLY (no default on any: every existing row, and every row a path does not capture - a
+      boot-reconcile ADOPTED row, a credit leg - reads NULL). The exit side has been timed since v3.11 (N.5,
+      exit_submit_ts .. exit_mark_at_trigger); the entry side was not, and no broker fill id was stored anywhere
+      (~/reviews/cash_test_20261204/DATA_AUDIT_20261130.md). The entry columns mirror N.5's names and are written in the
+      entry record by EntryEngine._book_fill (live, paper and the paper wall all book there): entry_fire_ts (the walk's
+      first EntryEngine.enter past its gates: the firing signal reaching the order seam), entry_submit_ts (the walk's
+      first rung posted; paper: the simulated fill instant, as N.5's paper exit), entry_fill_ts (the fill read
+      confirmed), entry_latency_ms (fill - fire), entry_submit_latency_ms (fill - submit), entry_ladder_steps (rungs
+      posted, the filled one included; paper 1), entry_mark_at_fire / entry_bid_at_fire / entry_ask_at_fire (the
+      signal's mark and the contract's quote at the fire), entry_slippage (entry_premium - entry_mark_at_fire, per
+      share: + paid above the mark at the fire), entry_fill_ids (JSON list of the broker's fill ids; live only) and
+      entry_order_events (JSON list, one [ts, order id, limit, bid, ask, outcome] per rung posted; live only). The
+      entry's broker order id stays `order_id` (paper: "PAPER-..." as before). exit_order_id is the confirmed live
+      close's broker order id, written by set_exit_order_id from PositionManager._execute_exit (paper: NULL). No
+      column dropped; s3_push exports the row with SELECT *, so the columns reach raw/trades.
 v5.11 2026-11-26  OTV5 r166 (PARK.6) — ONE NEW TRAILING COLUMN, park_stop_level REAL (no default: every existing row and every row that carries no X1 stop reads NULL). PARK's X1 underlying stop level, stored at the fire (strategy/park_plan.stop_fire_read: the 11:00 1m close -/+ ATR5, index only) by EntryEngine._book_fill and read back through get_open_trades (SELECT *) by every restart - the live manager and paper_wall.recover alike. No column dropped; s3_push exports the row with SELECT *, so the column reaches raw/trades. the operator, 2026-11-26: "Yes to land".
 v5.10 2026-11-22  OTV5 r151 (CAP.11) — ONE NEW TRAILING COLUMN, after_cap INTEGER (no default: every existing row and every row a box writes before a would-be cap trip reads NULL). On a PAPER box the daily catastrophic cap is record only (risk_manager v5.9): EntryEngine._book_fill writes after_cap = 1 on a paper entry opened while the cap, counted as cash would have counted it, stands tripped. realized_pnl_today(exclude_after_cap=False) leaves those rows out when the cap asks (the as-cash day: a trade cash would never have opened cannot move the cash cap); every other caller passes nothing and reads every row, as before. No column dropped; s3_push exports the trades row with SELECT *, so the column reaches raw/trades unchanged in shape otherwise.
 v5.9  2026-11-21  OTV5 r137 (CAP.10) — DOCSTRINGS ONLY: realized_pnl_today and today_summary no longer say the cap leaves PARK out; config.CAP_EXCLUDED_STRATEGIES is () (every strategy counts toward the daily catastrophic cap), so the cap's number equals today_summary's total_pnl. No code changes.
@@ -669,6 +686,22 @@ class TradeLogger:
             # strategy/park_plan.stop_fire_read), read back by every restart (SELECT *). NO DEFAULT: NULL = no stop
             # (every other strategy, an equity PARK, a pre-r166 row, a fire whose bars could not be read).
             ("park_stop_level",        "REAL"),
+            # OTV5 r168 (FILL.5) — THE ENTRY'S TIMING AND THE BROKER'S IDS, record only (REC-20261130-7). Named after
+            # N.5's exit columns above. NO DEFAULTS: NULL = not captured (every row before r168, an ADOPTED row, a
+            # credit leg); a paper row carries no broker id (entry_fill_ids, entry_order_events, exit_order_id NULL).
+            ("entry_fire_ts",           "TEXT"),
+            ("entry_submit_ts",         "TEXT"),
+            ("entry_fill_ts",           "TEXT"),
+            ("entry_latency_ms",        "INTEGER"),
+            ("entry_submit_latency_ms", "INTEGER"),
+            ("entry_ladder_steps",      "INTEGER"),
+            ("entry_mark_at_fire",      "REAL"),
+            ("entry_bid_at_fire",       "REAL"),
+            ("entry_ask_at_fire",       "REAL"),
+            ("entry_slippage",          "REAL"),
+            ("entry_fill_ids",          "TEXT"),
+            ("entry_order_events",      "TEXT"),
+            ("exit_order_id",           "TEXT"),
         ]
         _MIGRATION_ADDS = _MIGRATION_ADDS + list(self.EXTRA_ADDS)    # r57: empty on the trades store
         for col, definition in _MIGRATION_ADDS:
@@ -1184,6 +1217,20 @@ class TradeLogger:
         except Exception as exc:                             # noqa: BLE001
             logger.warning("exit_latency write failed for %s: %s: %s",
                            trade_id[:8], type(exc).__name__, exc)
+            return False
+
+    def set_exit_order_id(self, trade_id: str, order_id) -> bool:
+        """OTV5 r168 (FILL.5) — the CONFIRMED live close's broker order id (FillResult.order_id), record only. Called by
+        PositionManager._execute_exit after the close is booked. A paper close has none (FillResult.order_id is None
+        in paper) and writes nothing: exit_order_id stays NULL. True only when a row was updated; never raises."""
+        if not trade_id or order_id is None or str(order_id).strip() == "":
+            return False
+        try:
+            with self._db() as conn:
+                cur = conn.execute("UPDATE trades SET exit_order_id=? WHERE trade_id=?", (str(order_id), trade_id))
+                return cur.rowcount > 0
+        except Exception as exc:                             # noqa: BLE001
+            logger.warning("exit_order_id write failed for %s: %s: %s", trade_id[:8], type(exc).__name__, exc)
             return False
 
     def update_fields(self, trade_id: str, **fields):

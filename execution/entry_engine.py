@@ -1,5 +1,17 @@
 """
-execution/entry_engine.py  v5.14
+execution/entry_engine.py  v5.15
+v5.15 2026-11-30  OTV5 r168 (FILL.5; REC-20261130-7; RECORD ONLY) — THE ENTRY IS TIMED AND ITS BROKER IDS ARE KEPT, so the
+      first cash fills can be judged against the mark (the operator, 2026-11-30: "Yes to all. And if our fill rate &
+      timing are eroding P&L it will be a top priority to improve it."). A module-level ledger _TIMING (in memory, per
+      engine mode and walk key, idle after PIN_IDLE_S like the pin) holds, per walk: the fire (the walk's first enter()
+      past its gates: ts_for_db, monotonic, the signal's mark and the contract's bid / ask), the first rung's submit
+      instant, the rungs posted and one event per rung ([ts, order id, limit, bid, ask, outcome]); a fill adds the fill
+      instant and EntryFill.fill_ids (order_confirm v5.2, read off the order the poll already holds). _book_fill writes
+      the trades columns (trade_logger v5.12: entry_fire_ts .. entry_order_events) into the record it already builds; a
+      booking with no ledger entry (a direct _book_fill, an ADOPTED row) writes none of them (NULL). Paper: fire at
+      enter(), submit = fill = the simulated fill instant, 1 step, no broker ids. Every value is one the call already
+      had in hand: NO broker call, no price, no rung, no wait and no decision changes; a failure in the ledger logs at
+      DEBUG once and never touches the order or the booking.
 v5.14 2026-11-26  OTV5 r166 (PARK.6) — _book_fill writes park_stop_level (PARK's X1 underlying stop level, set on the signal by
       strategy/park_plan at the fire, index only) onto the row when the signal carries one; a signal without one (every
       other strategy, an equity PARK) writes no key, so the column stays NULL. Live, paper and the paper wall all book
@@ -249,10 +261,12 @@ mark ± PAPER_FILL_SLIPPAGE_PCT when the stress knob is set). No real order.
 
 
 import copy
+import json
 import logging
 import time
 import uuid
 from decimal import Decimal
+from types import SimpleNamespace as _SN                            # r168 FILL.5
 from typing import Optional, Tuple
 
 from tastytrade.order import (
@@ -301,6 +315,20 @@ PIN_IDLE_S = 45.0
 # r162 (FILL.4) — streamer symbol -> the chain_marks updated_epoch of the last quote _fresh_quote returned for it (0.0
 # unknown). Read only by the first rung's [ladder] line (its quote age); nothing decides on it.
 _FRESH_EPOCH: dict = {}
+# OTV5 r168 (FILL.5) — THE ENTRY TIMING LEDGER, record only. "<L|P>|<walk key>" -> {fire_ts, fire_mono, mark, bid, ask,
+# submit_ts, submit_mono, steps, events, seen, fill_ts, fill_mono, fill_ids}. A walk idle past PIN_IDLE_S starts a new
+# fire. _FILLED holds a filled walk's entry from the fill to its booking (the walk itself is cleared at the fill).
+_TIMING: dict = {}
+_FILLED: dict = {}
+_TIMING_WARNED: set = set()
+
+
+def _timing_warn(where: str, exc) -> None:
+    """The ledger is record only: a failure logs once per site at DEBUG and never reaches the order or the row."""
+    if where not in _TIMING_WARNED:
+        _TIMING_WARNED.add(where)
+        logger.debug("entry timing (%s) skipped: %s: %s - record only, the entry is unaffected",
+                     where, type(exc).__name__, exc)
 
 
 def _pin_id(signal) -> tuple:
@@ -315,6 +343,112 @@ class EntryEngine:
     def __init__(self, paper_trading: bool = PAPER_TRADING):
         self.paper_trading = paper_trading
         self._trade_logger = get_trade_logger()
+
+    # ── OTV5 r168 (FILL.5) — THE ENTRY TIMING LEDGER, record only ──────────────
+    def _timing_key(self, signal) -> str:
+        from execution import ladder_registry as _lrk
+        sym = str(getattr(getattr(signal, "contract", None), "symbol", "") or "")
+        return ("P|" if self.paper_trading else "L|") + _lrk.intent_key(sym, "open", "single")
+
+    def _timing_fire(self, signal) -> None:
+        """The walk's fire: the first enter() past its gates, or the first after the walk sat idle PIN_IDLE_S."""
+        try:
+            key, now_m = self._timing_key(signal), time.monotonic()
+            for k in [k for k, v in _TIMING.items() if now_m - v.get("seen", now_m) > 3600.0]:
+                _TIMING.pop(k, None)                            # an abandoned walk never grows the ledger
+            t = _TIMING.get(key)
+            if t is not None and now_m - t.get("seen", 0.0) <= PIN_IDLE_S:
+                t["seen"] = now_m
+                return
+            bid, ask = self._quote_of(getattr(signal, "contract", None))
+            mark = float(getattr(signal, "entry_premium", 0.0) or 0.0)
+            _TIMING[key] = {"fire_ts": ts_for_db(), "fire_mono": now_m, "seen": now_m,
+                            "mark": mark if mark > 0 else None,
+                            "bid": bid if ask > 0 else None, "ask": ask if ask > 0 else None,
+                            "submit_ts": None, "submit_mono": None, "steps": 0, "events": []}
+        except Exception as exc:                                # noqa: BLE001
+            _timing_warn("fire", exc)
+
+    def _timing_rung(self, signal, order_id, limit, bid, ask) -> None:
+        """A rung posted (live): the first sets the submit instant; every one is counted and kept as an event."""
+        try:
+            t = _TIMING.get(self._timing_key(signal))
+            if t is None:
+                return
+            now_m = time.monotonic()
+            if t.get("submit_mono") is None:
+                t["submit_ts"], t["submit_mono"] = ts_for_db(), now_m
+            t["steps"] = int(t.get("steps") or 0) + 1
+            t["seen"] = now_m
+            t["events"].append([ts_for_db(), None if order_id is None else str(order_id),
+                                None if limit is None else float(limit), float(bid), float(ask), None])
+        except Exception as exc:                                # noqa: BLE001
+            _timing_warn("rung", exc)
+
+    def _timing_outcome(self, signal, fill) -> None:
+        """The rung's outcome (live): the fill's detail on the last event; a fill moves the walk to _FILLED."""
+        try:
+            key = self._timing_key(signal)
+            t = _TIMING.get(key)
+            if t is None:
+                return
+            if t["events"]:
+                t["events"][-1][5] = str(getattr(fill, "detail", "") or "")[:80]
+            if getattr(fill, "filled", False) and getattr(fill, "net_price", None) is not None:
+                t["fill_ts"], t["fill_mono"] = ts_for_db(), time.monotonic()
+                ids = getattr(fill, "fill_ids", None)
+                t["fill_ids"] = [str(i) for i in ids] if ids else None
+                _FILLED[key] = _TIMING.pop(key)
+        except Exception as exc:                                # noqa: BLE001
+            _timing_warn("outcome", exc)
+
+    def _timing_end(self, signal) -> None:
+        """The walk is over without a fill (its window ended): its fire does not carry to a later walk."""
+        try:
+            _TIMING.pop(self._timing_key(signal), None)
+        except Exception as exc:                                # noqa: BLE001
+            _timing_warn("end", exc)
+
+    def _timing_columns(self, signal, fill_premium) -> dict:
+        """The trades columns for this booking, from the ledger; {} when the walk was never timed (NULL columns).
+        Paper: submit = fill = now, one step, no broker ids. Live: the fill instant read at the fill, or now (the
+        order guard's late booking)."""
+        try:
+            key = self._timing_key(signal)
+            t = _FILLED.pop(key, None) or _TIMING.pop(key, None)
+            if t is None:
+                return {}
+            now_ts, now_m = ts_for_db(), time.monotonic()
+            fill_ts, fill_m = t.get("fill_ts") or now_ts, t.get("fill_mono") or now_m
+            if self.paper_trading:
+                sub_ts, sub_m, steps = fill_ts, fill_m, 1
+            else:
+                sub_ts, sub_m, steps = t.get("submit_ts"), t.get("submit_mono"), int(t.get("steps") or 0)
+            mark = t.get("mark")
+            out = {
+                "entry_fire_ts":           t["fire_ts"],
+                "entry_submit_ts":         sub_ts,
+                "entry_fill_ts":           fill_ts,
+                "entry_latency_ms":        int(max(0.0, fill_m - t["fire_mono"]) * 1000),
+                "entry_submit_latency_ms": (int(max(0.0, fill_m - sub_m) * 1000) if sub_m is not None else None),
+                "entry_ladder_steps":      steps,
+                "entry_mark_at_fire":      mark,
+                "entry_bid_at_fire":       t.get("bid"),
+                "entry_ask_at_fire":       t.get("ask"),
+                "entry_slippage":          (round(float(fill_premium) - float(mark), 4)
+                                            if mark is not None and fill_premium is not None else None),
+                "entry_fill_ids":          None,
+                "entry_order_events":      None,
+            }
+            if not self.paper_trading:
+                if t.get("fill_ids"):
+                    out["entry_fill_ids"] = json.dumps(t["fill_ids"])
+                if t.get("events"):
+                    out["entry_order_events"] = json.dumps(t["events"])
+            return out
+        except Exception as exc:                                # noqa: BLE001
+            _timing_warn("columns", exc)
+            return {}
 
     def enter(self,
               signal:  OptionsSignal,
@@ -353,6 +487,7 @@ class EntryEngine:
         if _reacq:
             logger.info("[entry-gate] %s %s HELD - %s", mode, signal.strategy_name, _reacq)
             return None
+        self._timing_fire(signal)                               # r168 FILL.5: record only, never raises
 
         logger.info(
             f"[{mode}] DIRECTIONAL ENTRY: "
@@ -510,6 +645,13 @@ class EntryEngine:
         _psl = getattr(signal, "park_stop_level", None)
         if _psl:
             record["park_stop_level"] = float(_psl)
+
+        # r168 FILL.5 — the entry's timing and broker ids (record only): entry_fire_ts, entry_submit_ts, entry_fill_ts,
+        # entry_latency_ms, entry_submit_latency_ms, entry_ladder_steps, entry_mark_at_fire, entry_bid_at_fire,
+        # entry_ask_at_fire, entry_slippage, entry_fill_ids, entry_order_events. A walk never timed writes no key (NULL).
+        for _tk, _tv in self._timing_columns(signal, fill_premium).items():
+            if _tv is not None:
+                record[_tk] = _tv
 
         # r151 (CAP.11): a PAPER box's cap is record only. A paper entry opened while it stands tripped (counted as cash
         # would count it) is tagged after_cap = 1; any other row carries no key (NULL), exactly the r150 record.
@@ -841,6 +983,7 @@ class EntryEngine:
                     logger.error(f"Order errors: {response.errors}")
                     return None, "", 0
                 _placed = response.order                                # B2
+                self._timing_rung(signal, getattr(_placed, "id", None), limit, _bid, _ask)   # r168 FILL.5
                 _PINS[_pid] = {"contract": signal.contract, "key": _key,
                                "seen": time.monotonic()}                # r133 D3: the walk's contract
 
@@ -848,6 +991,7 @@ class EntryEngine:
                                           [(symbol, 1, +1)],
                                           what=f"single-leg entry (LADDER {limit:.2f} — {_why})",
                                           deadline_s=self._rung_deadline())
+                self._timing_outcome(signal, fill)                      # r168 FILL.5: record only
                 if fill.filled and fill.net_price is not None:
                     # A fill — during the rest OR during the cancel race — is the
                     # walk's end: booked once, at the broker's own fills.
@@ -876,6 +1020,7 @@ class EntryEngine:
                     if _end:
                         self._walk_done(_key)
                         _PINS.pop(_pid, None)
+                        self._timing_end(signal)                        # r168 FILL.5
                     logger.info("[ladder] %s rung %.2f REFUSED (%s) — %s; %s", symbol, limit,
                                 fill.detail, _stop,
                                 "the walk is over" if _end else "next rung on the next tick")
@@ -898,6 +1043,8 @@ class EntryEngine:
                 _guard.after_failure(_key, _placed, session, account, "single-leg entry",
                                      booking=_booking)                  # r135 GUARD.1
             elif _posting:                                              # r127 LOP.1
+                self._timing_rung(signal, None, limit, _bid, _ask)      # r168 FILL.5: the post whose reply was lost
+                self._timing_outcome(signal, _SN(detail=f"reply lost: {type(e).__name__}"))
                 _guard.after_lost_post(_key, [symbol], session, account, "single-leg entry", e,
                                        booking=_booking)                # r135 GUARD.1
             return None, "", 0

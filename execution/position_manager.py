@@ -1,5 +1,9 @@
 """
-execution/position_manager.py  v5.44
+execution/position_manager.py  v5.45
+v5.45  2026-11-30  OTV5 r168 (FILL.5; REC-20261130-7; record only) — _execute_exit writes the confirmed close's broker
+      order id (FillResult.order_id) to trades.exit_order_id through TradeLogger.set_exit_order_id, right after the exit
+      quote (set_exit_contract). Live only in effect: a paper close's FillResult carries no order id, so nothing is
+      written and the column stays NULL. A failure warns once and never blocks the close; no broker call, no decision.
 v5.44  2026-11-26  OTV5 r161 (LANE.1) — WHICH BOOK A CLOSE BELONGS TO IS ASKED OF execution/order_router.is_wall (the one
       reading of PAPER_WALL), at the three seams r150 put here (_manage_one's and _execute_exit's close engine, the risk
       tally / PAPER exit-alert label). The same answer as before at every call; no decision changes.
@@ -1614,6 +1618,19 @@ class PositionManager:
                 _WARNED_ONCE.add("exit_quote_raised")
                 logger.warning("exit quote capture raised (%s: %s) - warned once",
                                type(_xe).__name__, _xe)
+
+        # r168 FILL.5 — the confirmed close's broker order id (exit_order_id), record only. Paper: FillResult.order_id is
+        # None, nothing is written (NULL). Never blocks the close.
+        try:
+            _xoid = getattr(fill, "order_id", None)
+            if _xoid and not self._trade_logger.set_exit_order_id(trade_id, _xoid) \
+                    and "exit_order_id" not in _WARNED_ONCE:
+                _WARNED_ONCE.add("exit_order_id")
+                logger.warning("exit_order_id NOT recorded for %s (the write failed) - warned once", trade_id[:8])
+        except Exception as _oe:                                  # noqa: BLE001
+            if "exit_order_id_raised" not in _WARNED_ONCE:
+                _WARNED_ONCE.add("exit_order_id_raised")
+                logger.warning("exit_order_id capture raised (%s: %s) - warned once", type(_oe).__name__, _oe)
 
         # r128 (MC.1): the row is BOOKED from here — a raise below must not leave the record managed (the next pass
         # would post a fresh close for a position that is gone). Each step logs its failure and the close stands.

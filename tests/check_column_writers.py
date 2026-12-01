@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-tests/check_column_writers.py  v5.8
+tests/check_column_writers.py  v5.9
+v5.9  2026-11-30  OTV5 r168 (FILL.5) — the thirteen entry-timing / broker-id columns join WRITERS: entry_fire_ts .. entry_order_events by EntryEngine._timing_columns (the values _book_fill puts in the entry record), exit_order_id by TradeLogger.set_exit_order_id (called from PositionManager._execute_exit).
 v5.8  2026-11-26  OTV5 r166 (PARK.6) — park_stop_level joins WRITERS: EntryEngine._book_fill writes it (PARK's X1 underlying stop level from the signal, index only; no key otherwise).
 v5.7  2026-11-22  OTV5 r151 (CAP.11) — after_cap joins WRITERS: EntryEngine._book_fill writes it (1 on a paper entry opened while the record-only cap stands tripped; no key otherwise).
 v5.6  2026-11-20  OTV5 r135 (GUARD.1) — the entry record is built in EntryEngine._book_fill (enter() books through it, and so
@@ -57,6 +58,7 @@ EE, TL, MAIN = "execution/entry_engine.py", "database/trade_logger.py", "main.py
 XE, CR = "execution/exit_engine.py", "strategy/condor_roll.py"
 _ENTER = (EE, "EntryEngine._book_fill")                   # r135: enter() books through it
 _RKW = (EE, "EntryEngine._record_kwargs")
+_ETIM = (EE, "EntryEngine._timing_columns")             # r168 FILL.5: the record _book_fill builds takes them
 _TAPE = ("analysis/tape_at_level.py", "measure")
 _EXIT = (TL, "TradeLogger.log_exit")
 _PREM = (TL, "TradeLogger.update_current_premium")
@@ -96,6 +98,11 @@ WRITERS = {
     "entry_exec_premium": _XEN, "would_fill_live": _XEN, "exit_exec_premium": _XEX, "pnl_exec_usd": _XEX,   # r111
     "after_cap": _ENTER,                                                                                # r151 (CAP.11)
     "park_stop_level": _ENTER,                                                                          # r166 (PARK.6)
+    # r168 FILL.5: the entry's timing and broker ids (record only), and the confirmed live close's order id
+    "entry_fire_ts": _ETIM, "entry_submit_ts": _ETIM, "entry_fill_ts": _ETIM, "entry_latency_ms": _ETIM,
+    "entry_submit_latency_ms": _ETIM, "entry_ladder_steps": _ETIM, "entry_mark_at_fire": _ETIM,
+    "entry_bid_at_fire": _ETIM, "entry_ask_at_fire": _ETIM, "entry_slippage": _ETIM, "entry_fill_ids": _ETIM,
+    "entry_order_events": _ETIM, "exit_order_id": (TL, "TradeLogger.set_exit_order_id"),
     "exit_submit_ts": _XLAT, "exit_fill_ts": _XLAT, "exit_latency_ms": _XLAT, "exit_ladder_steps": _XLAT,
     "exit_escalated": _XLAT, "exit_mark_at_trigger": _XLAT,
     "live_exit_state": (XE, "ExitEngine._exit_state_save"),

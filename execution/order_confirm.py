@@ -1,5 +1,9 @@
 """
-execution/order_confirm.py  v5.1
+execution/order_confirm.py  v5.2
+v5.2  2026-11-30  OTV5 r168 (FILL.5; REC-20261130-7; record only) — EntryFill carries fill_ids: the broker's fill ids
+      (FillInfo.fill_id) on the order's legs of the basis, read off the PlacedOrder this poll already holds (no broker
+      call). Set on a full fill and on a booked partial; None otherwise. execution/entry_engine writes them to the row
+      (trades.entry_fill_ids). Nothing reads them to decide; every return is unchanged otherwise.
 v5.1  2026-11-20  OTV5 r135 (GUARD.1, I3; the live-readiness audit 2026-11-20) — the unconfirmed-cancel return names any
       PARTIAL already filled ("PARTIAL n filled so far @ net p") in its detail, so the page and the log say a position
       exists. The return is unchanged otherwise (filled=False, working_order_id set): the caller must not book while
@@ -91,6 +95,7 @@ class EntryFill:
     order_id:         Optional[str]   = None
     detail:           str             = ""
     working_order_id: Optional[str]   = None
+    fill_ids:         Optional[List[str]] = None   # r168 FILL.5: the broker's fill ids, record only
 
 
 # A basis is how per-leg fills combine into the strategy's net price, matching
@@ -132,6 +137,19 @@ def net_from_fills(placed, basis: Basis) -> Optional[Tuple[int, float]]:
     if units is None or units <= 0:
         return None
     return int(units), round(net, 4)
+
+
+def fill_ids_of(placed, basis: Basis) -> Optional[List[str]]:
+    """r168 FILL.5 — the broker's fill ids on the basis's legs of a PlacedOrder already in hand, in leg order; None
+    when there are none or they are unreadable. Record only: no broker call, never raises."""
+    try:
+        syms = {s for s, _r, _g in basis}
+        ids = [str(f.fill_id) for leg in (getattr(placed, "legs", None) or [])
+               if getattr(leg, "symbol", None) in syms
+               for f in (getattr(leg, "fills", None) or []) if getattr(f, "fill_id", None)]
+        return ids or None
+    except Exception:                                          # noqa: BLE001
+        return None
 
 
 def confirm_order_fill(session, account, placed, basis: Basis,
@@ -176,7 +194,8 @@ def confirm_order_fill(session, account, placed, basis: Basis,
             units, net = got
             return EntryFill(filled=True, quantity=units, net_price=net,
                              order_id=str(order_id),
-                             detail=f"{what} confirmed fill {units} @ net {net}")
+                             detail=f"{what} confirmed fill {units} @ net {net}",
+                             fill_ids=fill_ids_of(placed, basis))       # r168 FILL.5: record only
 
         if status == OrderStatus.REJECTED:
             why = getattr(placed, "reject_reason", None) or "unknown"
@@ -191,7 +210,8 @@ def confirm_order_fill(session, account, placed, basis: Basis,
                                f"remainder {status} — booking the filled part")
                 return EntryFill(filled=True, quantity=units, net_price=net,
                                  order_id=str(order_id),
-                                 detail=f"partial fill {units} @ net {net}; remainder {status}")
+                                 detail=f"partial fill {units} @ net {net}; remainder {status}",
+                                 fill_ids=fill_ids_of(placed, basis))   # r168 FILL.5: record only
             return EntryFill(filled=False, order_id=str(order_id),
                              detail=f"not filled ({status})")
 
