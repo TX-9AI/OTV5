@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_paper_cap_record.py  v5.3
+tests/check_paper_cap_record.py  v5.4
+v5.4  2026-11-26  OTV5 r166 (PARK.6) — RE-POINTED (WA section 38.4), one column only: trades gains park_stop_level (PARK's X1
+      underlying stop level, NULL on a row that carries none). K6's rows leave it out exactly as they leave out after_cap
+      (and K6 asserts it is NULL on every row of the day: the gate's PARK books straight through _book_fill with no
+      level), so NEVER_DIGEST_EX_RETIRED is unchanged. No other check changes.
 v5.3  2026-11-25  OTV5 r160 (BOXF.5) — DEFAULT BOX FLAGS: deploy/box_flags/QQQ reads `park = off` (the
       operator 2026-11-25: QQQ is a cash box from Mon 2026-11-30, Runaway only), so this run pins utils/box_flags._EFFECTIVE
       to a missing file (DEFAULTS) as check_park_flag does: the fixture never reads the real deploy/box_flags/<SYM>. What
@@ -417,12 +421,14 @@ def main():
         flat = []
         for r in nr:
             ids.setdefault(r["trade_id"], "T%d" % (len(ids) + 1))
-            flat.append({k: (ids[v] if k == "trade_id" else v) for k, v in sorted(r.items()) if k != "after_cap"})
+            flat.append({k: (ids[v] if k == "trade_id" else v) for k, v in sorted(r.items())
+                         if k not in ("after_cap", "park_stop_level")})          # r166: the X1 stop's column, NULL here
         payload = {"rows": flat, "events": nev, "pages": list(pages), "risk_log": rlog.recs,
                    "cf": cf_lines(), "asks": [n_og, n_pk], "halted": nh,
                    "cap_day": round(RM._risk_manager.day_realized_pnl(), 2)}
         got = dg(payload)
         nulls = [r.get("after_cap") for r in nr if "after_cap" in r]
+        nulls += [r.get("park_stop_level") for r in nr if "park_stop_level" in r]   # r166 (PARK.6): NULL every row
         print(f"  K6 digest {got} (rows {len(flat)}, cap day {payload['cap_day']})")
         check("K6 a paper day that never reaches the cap is byte-identical to r150 (digest), after_cap NULL on every row",
               got == NEVER_DIGEST_EX_RETIRED and all(v is None for v in nulls),

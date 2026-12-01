@@ -1,5 +1,11 @@
 """
-strategy/park.py  v5.5
+strategy/park.py  v5.6
+v5.6  2026-11-26  OTV5 r166 (PARK.6) — TEXT ONLY: the v1.0 spec's exits gain the X1 underlying stop on the index (QQQ, SPX):
+      at the fire stop_level = the 11:00 1m close - ATR5 for a call (+ ATR5 for a put), ATR5 the mean true range of the
+      eighteen 5-minute bars 09:30-10:59 built from the 1m bars; out "park_stop" when the last completed 1m close is at or
+      beyond it, priced as a stop. The sealed study PARK_EXHAUSTION_20261126 (X1_atr5_1.0); the operator, 2026-11-26: "Yes to land". The plan
+      reads the level (strategy/park_plan v5.9), the exit is execution/exit_engine._evaluate_park (v5.29). The
+      conditions are unchanged.
 v5.5  2026-11-24  OTV5 r155 (BOXF.2, M4) — THE LOG BRANCH GOES WITH config.PARK_MODE: PARK is on or off per box by its box
       flag `park` (utils/box_flags, read by strategy/plan_state: off = DORMANT, never asked), so generate_signal has no
       "OT_PARK=log" door and writes no park_signal.jsonl row. The operator, 2026-11-24: "Yes" (the design's M4; the
@@ -47,7 +53,8 @@ v1.0  2026-10-18  OTV4TEST r288 (PARK.1) — PARK, THE 11:00 FIRST-HOUR CONTINUA
           $2,500 on SPX-TEST ("That whole budget goes to contracts", 10-17);
         - its own budget: outside the catastrophic cap both ways (config.CAP_EXCLUDED_STRATEGIES);
         - one per session.
-      Exits live in execution/exit_engine._evaluate_park: the +60% / +20% lock on the bid, the delta floor
+      Exits live in execution/exit_engine._evaluate_park (v5.6, r166: first the X1 underlying stop on QQQ / SPX - see
+      above): the +60% / +20% lock on the bid, the delta floor
       |delta| <= 0.30 from 11:30 (PARK.X, picks sha 85dca420: QQQ n11 +10,550 -> +11,786, SPX n14 +13,320 ->
       +16,370, every winner kept), else the 15:45 close. No premium stop, no trail.
 

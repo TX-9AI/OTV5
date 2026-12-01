@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-tests/check_no_parc.py  v5.8
+tests/check_no_parc.py  v5.9
+v5.9  2026-11-26  OTV5 r166 (PARK.6) — RE-POINTED (WA section 38.4), the X1 stop's two new facts only: ParkPreparation gains the
+      slot `stop` (park_plan.stop_fire_read at READY) and a fired signal carries park_stop_level. N5 asserts their shape
+      (None on the quiet / GATE-G / dormant cases; on the long and the short a QQQ in-scope read whose level is the
+      signal's park_stop_level, the call's below the 11:00 close and the put's above it), strips exactly those two keys,
+      and the rest must still equal 93c7f93's. tests/check_park_x1_stop.py owns the stop itself.
 v5.8  2026-11-25  OTV5 r160 (BOXF.5) — N1-N3's fresh interpreters and N5's probe run on DEFAULT box flags
       (utils/box_flags._EFFECTIVE pinned to a missing file, as check_park_flag does): with deploy/box_flags/QQQ `park = off`
       N5 read PARK DORMANT from the real file and its golden (PARK active) went red. What N1-N5 pin is unchanged.
@@ -338,6 +343,19 @@ def main():
         c8_open = False
     _adm["cap_exempt"] = False
     want["cap_excludes_park"] = False
+    # r166 (PARK.6): the X1 stop's slot and signal field - shape asserted, then stripped (check_park_x1_stop owns it)
+    for case in ("long", "short", "quiet", "gate_g", "dormant"):
+        cg = got.get(case) or {}
+        st = (cg.get("prep") or {}).pop("stop", "MISSING")
+        sl = (cg.get("signal") or {}).pop("park_stop_level", None) if isinstance(cg.get("signal"), dict) else None
+        if case in ("long", "short"):
+            spot = 702.4 if case == "long" else 697.6
+            lv = st.get("level") if isinstance(st, dict) else None
+            if not (isinstance(lv, float) and sl == lv and st.get("symbol") == "QQQ"
+                    and ((lv < spot) if case == "long" else (lv > spot))):
+                c8_open = False
+        elif st is not None or sl is not None:
+            c8_open = False
     diff = sorted(k for k in set(want) | set(got) if want.get(k) != got.get(k))
     if not c8_open:
         diff.append("c8_not_fail_open")

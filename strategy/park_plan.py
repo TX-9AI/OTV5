@@ -1,5 +1,16 @@
 """
-strategy/park_plan.py  v5.8
+strategy/park_plan.py  v5.9
+v5.9  2026-11-26  OTV5 r166 (PARK.6) — THE X1 UNDERLYING STOP'S LEVEL IS READ AT THE FIRE, INDEX ONLY. The sealed study
+      ~/reviews/studies/PARK_EXHAUSTION_20261126 (X1_atr5_1.0); the operator, 2026-11-26: "Yes to land". Once the trade is READY, prepare() reads
+      stop_fire_read(symbol, day, the 11:00 close, side): ATR5 = the mean true range of the 5-minute bars built from the
+      09:30-10:59 1m bars in the feed store, five consecutive bars at a time, the first bar's TR its high - low
+      (atr5_from_bars: the study's features.bars5 + Day.atr5, the same float operations in the same order), and
+      stop_level = the 11:00 close - ATR5 for a call (+ ATR5 for a put). emit() puts it on the signal
+      (park_stop_level; entry_engine._book_fill writes it to the row) and logs "[park] stop_level L (11:00 close C, ATR5
+      A; n 1m / n 5m bars 09:30-10:59)"; an in-scope fire with no level (no bars, an unreadable store, ATR5 zero) logs a
+      WARNING and runs without the stop. stop_close_read(symbol, now) is the exit's read: the last COMPLETED 1m bar of
+      today's RTH. THE SCOPE IS NAMED, not implied by a flag: STOP_SYMBOLS = ("QQQ", "SPX"). Every gate, the strike,
+      the size and the entry are unchanged. Gate tests/check_park_x1_stop.py.
 v5.8  2026-11-24  OTV5 r155 (BOXF.2, M4) — _record_would_fire and ParkPreparation.record_would_fire GO with config.PARK_MODE:
       their one caller, strategy/park.py's OT_PARK=log branch, is deleted (PARK is on / off per box by its box flag
       `park`), so data/counterfactual/park_signal.jsonl is no longer written. The operator, 2026-11-24: "Yes". Every gate,
@@ -551,11 +562,106 @@ def commitment_read(t, cond, *, symbol: str, day, direction: str) -> bool:
     return True
 
 
+# ── v5.9 (PARK.6) — THE X1 UNDERLYING STOP: ONE 5-MINUTE ATR AGAINST THE 11:00 CLOSE, INDEX ONLY ─────────────────────
+# The sealed study ~/reviews/studies/PARK_EXHAUSTION_20261126 (arm X1_atr5_1.0, the only finalist that passed every bar;
+# the operator, 2026-11-26: "Yes to land"). Frozen rule, nothing tuned: at the fire stop_level = the 11:00 1m close -
+# ATR5 for a call (+ ATR5 for a put); ATR5 = the mean true range of the 5-minute bars built from the 09:30-10:59 1m
+# bars, five consecutive bars at a time (the study's features.bars5), the first bar's TR its high - low, every later
+# one max(high - low, |high - prior 5m close|, |low - prior 5m close|). The exit (execution/exit_engine._evaluate_park)
+# reads the last COMPLETED 1m close (stop_close_read: never the forming bar). An ATR5 of zero (or none) arms nothing,
+# as the study's `if u and ...` did. The SCOPE IS NAMED HERE, not implied by a box flag: QQQ and SPX only (the study:
+# neutral to negative on equities, -$33 [-105, +21]).
+STOP_SYMBOLS = ("QQQ", "SPX")
+STOP_ATR_K = 1.0
+STOP_ATR_BARS = ("09:30", "10:59")
+STOP_ATR_GROUP = 5
+
+
+def stop_in_scope(symbol) -> bool:
+    """True only for the X1 stop's named symbols (QQQ, SPX)."""
+    return str(symbol or "").strip().upper() in STOP_SYMBOLS
+
+
+def atr5_from_bars(today: dict):
+    """(ATR5, n 1m bars, n 5m bars) from session_bars()["today"] ("HH:MM" -> (o, h, l, c, v)), exactly the study's
+    features.bars5 + Day.atr5 (same grouping, same float operations in the same order); (None, n, 0) with no bar. Pure."""
+    ks = [k for k in sorted(today or {}) if STOP_ATR_BARS[0] <= k <= STOP_ATR_BARS[1]]
+    b5 = []
+    for i in range(0, len(ks), STOP_ATR_GROUP):
+        g = [today[k] for k in ks[i:i + STOP_ATR_GROUP]]
+        b5.append((g[0][0], max(x[1] for x in g), min(x[2] for x in g), g[-1][3]))
+    if not b5:
+        return None, len(ks), 0
+    trs = [b5[0][1] - b5[0][2]] + [max(h - l, abs(h - pc), abs(l - pc)) for (_, h, l, _c), (_o, _h, _l, pc) in
+                                     zip(b5[1:], b5[:-1])]
+    return sum(trs) / len(trs), len(ks), len(b5)
+
+
+def stop_level_of(c1100: float, atr5: float, side: str) -> float:
+    """The stored level: the 11:00 close minus k x ATR5 for a call, plus for a put."""
+    return c1100 - STOP_ATR_K * atr5 if side == "call" else c1100 + STOP_ATR_K * atr5
+
+
+def stop_fire_read(symbol: str, day, c1100, side: str) -> dict:
+    """At the fire: {"level", "atr5", "c1100", "n1m", "n5m", "why"}; level None (no stop) out of scope, with no bars,
+    an unreadable store or an ATR5 of zero. Reads the feed store (read-only, no broker call). NEVER raises."""
+    out = {"level": None, "atr5": None, "c1100": _f(c1100), "n1m": 0, "n5m": 0, "why": ""}
+    try:
+        if not stop_in_scope(symbol):
+            out["why"] = "%s is not in the X1 stop's scope %s" % (symbol, "/".join(STOP_SYMBOLS))
+            return out
+        if side not in ("call", "put") or out["c1100"] is None:
+            out["why"] = "no side or no 11:00 close"
+            return out
+        sess = session_bars(symbol, day, n_prior=0)
+        if isinstance(sess, str):
+            out["why"] = sess
+            return out
+        a, n1, n5 = atr5_from_bars(sess.get("today") or {})
+        out["atr5"], out["n1m"], out["n5m"] = a, n1, n5
+        if not a or a <= 0:
+            out["why"] = "no %s-%s 1m bars" % STOP_ATR_BARS if a is None else "ATR5 is zero"
+            return out
+        out["level"] = stop_level_of(out["c1100"], a, side)
+    except Exception as exc:                                    # noqa: BLE001
+        out["level"] = None
+        out["why"] = "X1 stop read failed (%s: %s)" % (type(exc).__name__, exc)
+    return out
+
+
+def stop_close_read(symbol: str, now):
+    """The last COMPLETED 1m bar of today's RTH at `now` (an aware ET datetime): ("HH:MM", close) of the newest bar
+    whose START is at or before now's minute - 1 (the bar now's minute is forming is never read, whatever the store
+    holds), or a string naming why none could be read. Read-only feed store, no broker call. NEVER raises."""
+    from datetime import datetime
+    try:
+        import sqlite3
+        from zoneinfo import ZoneInfo
+        from data.candle_feed import feed_db_path
+        z = ZoneInfo(_ET_ZONE)
+        now = now.astimezone(z)
+        t0 = int(datetime(now.year, now.month, now.day, 9, 30, tzinfo=z).timestamp() * 1000)
+        last = int(datetime(now.year, now.month, now.day, now.hour, now.minute, tzinfo=z).timestamp() * 1000) - 60_000
+        conn = sqlite3.connect(f"file:{feed_db_path()}?mode=ro", uri=True, timeout=5.0)
+        try:
+            row = conn.execute(
+                "SELECT ts_epoch_ms, close FROM candles WHERE symbol=? AND interval='1m' AND ts_epoch_ms >= ? "
+                "AND ts_epoch_ms <= ? AND close > 0 ORDER BY ts_epoch_ms DESC LIMIT 1", (symbol, t0, last)).fetchone()
+        finally:
+            conn.close()
+    except Exception as exc:                                    # noqa: BLE001
+        return "1m bars unreadable (%s: %s)" % (type(exc).__name__, exc)
+    if not row:
+        return "no completed 1m bar today"
+    et = datetime.fromtimestamp(row[0] / 1000, z)
+    return _hhmm(et.hour, et.minute), float(row[1])
+
+
 class ParkPreparation:
     """What the search found. `ready` is True ONLY when every bar cleared."""
 
     __slots__ = ("tick", "spec", "conditions", "unmet", "ready", "direction", "side", "move_pct", "gap",
-                 "spot", "contract", "premium", "price_now", "bid", "ask")
+                 "spot", "contract", "premium", "price_now", "bid", "ask", "stop")
 
     def __init__(self, tick, spec):
         self.tick, self.spec = tick, spec
@@ -565,6 +671,7 @@ class ParkPreparation:
         self.move_pct = self.gap = self.spot = None
         self.contract = self.premium = self.price_now = None
         self.bid = self.ask = None              # v5.2: the quote the mark was taken from
+        self.stop = None                        # v5.9 (PARK.6): stop_fire_read() at the fire, index only
 
     def cond(self, name, current, met, note: str = ""):
         required = self.spec.CONDITIONS.get(name, "")
@@ -601,6 +708,15 @@ class ParkPreparation:
             stop_loss_pct=1.0,                   # no premium stop (stop_premium = 0)
         )
         logger.info("[park] FIRE %s — %s", self.direction, self.trade_line())
+        # v5.9 (PARK.6): the X1 underlying stop rides on the signal to the row (entry_engine._book_fill writes
+        # park_stop_level); out of scope or unreadable, the signal carries none and PARK exits exactly as before.
+        st = self.stop or {}
+        if st.get("level") is not None:
+            sig.park_stop_level = float(st["level"])
+            logger.info("[park] stop_level %.4f (11:00 close %.2f, ATR5 %.4f; %d 1m / %d 5m bars %s-%s)",
+                        st["level"], st["c1100"], st["atr5"], st["n1m"], st["n5m"], *STOP_ATR_BARS)
+        elif stop_in_scope(st.get("symbol")):
+            logger.warning("[park] NO stop_level - %s; this PARK runs without the X1 stop", st.get("why") or "not read")
         return self.tick.take(sig)
 
 
@@ -726,5 +842,8 @@ class ParkPlan:
         prep.contract, prep.bid, prep.ask = k, bid, ask
         prep.premium = int((bid + ask) / 2.0 * 100.0 + 1e-9) / 100.0
         prep.ready = True
+        # v5.9 (PARK.6): the X1 stop's level, read once the trade is ready (every bar it reads closed by 11:00)
+        prep.stop = stop_fire_read(sym, day, spot, prep.side)
+        prep.stop["symbol"] = sym
         t.anchor(trigger=spot)
         return prep

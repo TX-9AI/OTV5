@@ -1,5 +1,6 @@
 """
-database/trade_logger.py  v5.10
+database/trade_logger.py  v5.11
+v5.11 2026-11-26  OTV5 r166 (PARK.6) — ONE NEW TRAILING COLUMN, park_stop_level REAL (no default: every existing row and every row that carries no X1 stop reads NULL). PARK's X1 underlying stop level, stored at the fire (strategy/park_plan.stop_fire_read: the 11:00 1m close -/+ ATR5, index only) by EntryEngine._book_fill and read back through get_open_trades (SELECT *) by every restart - the live manager and paper_wall.recover alike. No column dropped; s3_push exports the row with SELECT *, so the column reaches raw/trades. the operator, 2026-11-26: "Yes to land".
 v5.10 2026-11-22  OTV5 r151 (CAP.11) — ONE NEW TRAILING COLUMN, after_cap INTEGER (no default: every existing row and every row a box writes before a would-be cap trip reads NULL). On a PAPER box the daily catastrophic cap is record only (risk_manager v5.9): EntryEngine._book_fill writes after_cap = 1 on a paper entry opened while the cap, counted as cash would have counted it, stands tripped. realized_pnl_today(exclude_after_cap=False) leaves those rows out when the cap asks (the as-cash day: a trade cash would never have opened cannot move the cash cap); every other caller passes nothing and reads every row, as before. No column dropped; s3_push exports the trades row with SELECT *, so the column reaches raw/trades unchanged in shape otherwise.
 v5.9  2026-11-21  OTV5 r137 (CAP.10) — DOCSTRINGS ONLY: realized_pnl_today and today_summary no longer say the cap leaves PARK out; config.CAP_EXCLUDED_STRATEGIES is () (every strategy counts toward the daily catastrophic cap), so the cap's number equals today_summary's total_pnl. No code changes.
 v5.8  2026-11-14  OTV5 r119 (HYG §5.5, HYG.24) — get_open_trades_today goes (the deprecated alias of get_open_trades_live; uncalled). No caller anywhere (OTV5 code, tests, tools, docs, dtp: token scan + grep on r118). Nothing else changes; the module's behaviour is identical.
@@ -664,6 +665,10 @@ class TradeLogger:
             # counted it, stood tripped (paper keeps trading; cash would not have opened it). NO DEFAULT: NULL = not
             # after the cap (every row before r151 and every row of a day that never reached it).
             ("after_cap",              "INTEGER"),
+            # OTV5 r166 (PARK.6) — PARK's X1 underlying stop level, stored at the fire (the 11:00 1m close -/+ ATR5;
+            # strategy/park_plan.stop_fire_read), read back by every restart (SELECT *). NO DEFAULT: NULL = no stop
+            # (every other strategy, an equity PARK, a pre-r166 row, a fire whose bars could not be read).
+            ("park_stop_level",        "REAL"),
         ]
         _MIGRATION_ADDS = _MIGRATION_ADDS + list(self.EXTRA_ADDS)    # r57: empty on the trades store
         for col, definition in _MIGRATION_ADDS:

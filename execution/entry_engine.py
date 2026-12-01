@@ -1,5 +1,9 @@
 """
-execution/entry_engine.py  v5.13
+execution/entry_engine.py  v5.14
+v5.14 2026-11-26  OTV5 r166 (PARK.6) — _book_fill writes park_stop_level (PARK's X1 underlying stop level, set on the signal by
+      strategy/park_plan at the fire, index only) onto the row when the signal carries one; a signal without one (every
+      other strategy, an equity PARK) writes no key, so the column stays NULL. Live, paper and the paper wall all book
+      here, so every exit engine and every restart reads the same level. the operator, 2026-11-26: "Yes to land". Nothing else changes.
 v5.13 2026-11-26  OTV5 r162 (FILL.4; the before-cash audit 2026-11-22 F4, the cash-readiness review 2026-11-25; live only)
       — THE FIRST RUNG OF EVERY LIVE CALL IS PRICED ON THE STREAMED QUOTE AS IT STANDS AT POSTING, NOT THE TICK'S COPY.
       _place_single_leg priced its first rung from the contract's own bid / ask, copied when the tick built its chain
@@ -499,6 +503,13 @@ class EntryEngine:
                         if record.get("planned_r") is not None else "n/a",
                         record.get("tape_vol_at_level", "n/a"),
                         record.get("tape_buy_frac_at_level", "n/a"))
+
+        # r166 (PARK.6): PARK's X1 underlying stop level rides on the signal (strategy/park_plan, index only) to its row,
+        # so every exit engine - live, paper, the paper wall - and every restart reads the same level. A signal without
+        # one (every other strategy, an equity PARK) writes no key: the column stays NULL.
+        _psl = getattr(signal, "park_stop_level", None)
+        if _psl:
+            record["park_stop_level"] = float(_psl)
 
         # r151 (CAP.11): a PAPER box's cap is record only. A paper entry opened while it stands tripped (counted as cash
         # would count it) is tagged after_cap = 1; any other row carries no key (NULL), exactly the r150 record.

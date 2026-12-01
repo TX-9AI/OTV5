@@ -1,5 +1,18 @@
 """
-execution/exit_engine.py  v5.28
+execution/exit_engine.py  v5.29
+v5.29  2026-11-26  OTV5 r166 (PARK.6) — PARK'S X1 UNDERLYING STOP, PRICED AS A STOP. The sealed study
+      ~/reviews/studies/PARK_EXHAUSTION_20261126 (arm X1_atr5_1.0, the only finalist of 131 arms that passed every
+      pre-registered bar: pooled +$200 a trade [+49, +364], strict +$182; holdout +$193; no runner cut in 40 fires);
+      the operator, 2026-11-26: "Yes to land". _evaluate_park gains step 0, FIRST MATCH (the study's candidate rule ran before the lock):
+      _park_stop_read exits "park_stop: HH:MM 1m close C <= stop_level L" (a put: >=) when the last COMPLETED 1m close
+      of the underlying (strategy/park_plan.stop_close_read: the newest bar starting at or before now's minute - 1;
+      never the forming bar) is at or beyond the row's park_stop_level, stored at the fire (the 11:00 1m close - ATR5 for
+      a call, + ATR5 for a put). Read from the record, so a restart keeps it (SELECT *: the live manager and
+      paper_wall.recover alike). INDEX ONLY by name (park_plan.STOP_SYMBOLS: QQQ, SPX): any other symbol, or a row with
+      no level, never arms; a tick without a mark is not read (the study's ticks); a failed bar read holds, said once
+      per trade. _FLOOR_REASONS gains "park_stop" (the mark, the mark, the bid after 2, MARKET from 3, r139/r144); the
+      key matches no other reason. The lock, the delta floor and the 15:45 close are unchanged and still walk; paper
+      books the mark. Local reads only (the feed store), no broker call. Gate tests/check_park_x1_stop.py X1-X10.
 v5.28  2026-11-22  OTV5 r144 (EXIT.19; the before-cash audit 2026-11-22 F1, live only) — A THESIS-INVALIDATED EXIT IS
       PRICED AS A STOP. The operator, 2026-11-22: "I agree with your recommendation on thesis dead". _FLOOR_REASONS gains
       "thesis_dead" (runaway_thesis_dead, hunt_thesis_dead), "runaway_backstop" (Runaway's and the Hunt's structure
@@ -1964,6 +1977,9 @@ class ExitEngine:
 
     def _evaluate_park(self, record: TradeRecord, current_premium: float) -> ExitDecision:
         """PARK exits (r288). FIRST MATCH WINS:
+          0. X1 STOP     - r166 (PARK.6), QQQ / SPX only: the last COMPLETED 1m close at or beyond the row's
+                           park_stop_level (the 11:00 close -/+ ATR5, stored at the fire) - "park_stop", priced as a
+                           stop (_park_stop_read). A row with no level never arms.
           1. LOCK        - armed once the MARK reaches entry x (1 + PARK_LOCK_ARM); armed, out when the mark falls
                            to entry x (1 + PARK_LOCK_FLOOR). After a restart the persisted best MARK
                            (max_premium_seen, written every tick) re-arms it once - the same basis (r137 LOCK.1;
@@ -1990,8 +2006,15 @@ class ExitEngine:
             mark = None
         if mark is not None and not mark > 0:
             mark = None                                     # no mark is no lock reading (never a 0.00 exit)
-        hm = datetime.now(_ET)
-        hm = (hm.hour, hm.minute)
+        _now = datetime.now(_ET)
+        hm = (_now.hour, _now.minute)
+        # r166 (PARK.6) — 0. THE X1 UNDERLYING STOP, FIRST MATCH (the sealed study's candidate rule ran before the lock)
+        try:
+            stop_why = self._park_stop_read(record, _now) if mark is not None else ""
+        except Exception as exc:                                  # noqa: BLE001
+            stop_why = ""
+            logger.warning("[park] %s X1 stop read failed (%s: %s) - the other exits decide",
+                           str(record.get("trade_id", ""))[:8], type(exc).__name__, exc)
         why = ""
         if e > 0:
             arm = e * (1 + PARK_LOCK_ARM)
@@ -2015,6 +2038,8 @@ class ExitEngine:
                             str(record.get("trade_id", ""))[:8], mark, arm)
             if mark is not None and record.get("_park_armed") and mark <= e * (1 + PARK_LOCK_FLOOR):
                 why = f"park_lock: mark {mark:.2f} <= {e * (1 + PARK_LOCK_FLOOR):.2f} after +{PARK_LOCK_ARM:.0%}"
+        if stop_why:
+            why = stop_why                                  # r166 (PARK.6): the stop wins the tick, as in the study
         d = record.get("current_delta")
         d = abs(float(d)) if d not in (None, "") else None
         if not why and hm >= tuple(PARK_DELTA_FROM_ET) and d and d <= PARK_DELTA_FLOOR:
@@ -2029,6 +2054,48 @@ class ExitEngine:
             self._park_cf(record, why, bid, current_premium, d)
             logger.info("[park] %s EXIT %s", str(record.get("trade_id", ""))[:8], why)
         return decision
+
+    def _park_stop_read(self, record: TradeRecord, now) -> str:
+        """r166 (PARK.6) — THE X1 UNDERLYING STOP (the sealed study PARK_EXHAUSTION_20261126, arm X1_atr5_1.0; the
+        operator, 2026-11-26: "Yes to land"). "park_stop: ..." when the last COMPLETED 1m close of the underlying
+        (strategy/park_plan.stop_close_read: the newest bar starting at or before now's minute - 1, never the forming
+        bar) is AT OR BEYOND the row's park_stop_level - a call: close <= level; a put: close >= level - else "".
+        The level was stored at the fire (park_plan.stop_fire_read: the 11:00 close -/+ ATR5) and is read from the
+        record, so a restart (SELECT *, the live manager and paper_wall.recover alike) keeps it. INDEX ONLY by name
+        (park_plan.STOP_SYMBOLS: QQQ, SPX): a row of any other symbol, or with no level, never arms. Priced as a stop
+        (_FLOOR_REASONS "park_stop": the mark, the mark, the bid, MARKET); paper books the mark. A failed bar read
+        holds (said once per trade) - the stop can add an exit, never raise. Local reads only, no broker call."""
+        from strategy import park_plan as _pp
+        tid = str(record.get("trade_id", "") or "")
+        try:
+            lvl = float(record.get("park_stop_level") or 0.0)
+        except (TypeError, ValueError):
+            lvl = 0.0
+        sym = str(record.get("symbol", "") or "")
+        if not _pp.stop_in_scope(sym):
+            return ""
+        said = self.__dict__.setdefault("_park_stop_said", set())
+        if not lvl > 0:
+            if (tid, "none") not in said:
+                said.add((tid, "none"))
+                logger.warning("[park] %s no park_stop_level on the row - the X1 stop is off for this trade", tid[:8])
+            return ""
+        side = str(record.get("option_side", "") or "").lower()
+        if side not in ("call", "put"):
+            return ""
+        if (tid, "armed") not in said:
+            said.add((tid, "armed"))
+            logger.info("[park] %s X1 stop ARMED: stop_level %.4f (%s, %s)", tid[:8], lvl, sym, side)
+        got = _pp.stop_close_read(sym, now)
+        if isinstance(got, str):
+            if (tid, "read") not in said:
+                said.add((tid, "read"))
+                logger.warning("[park] %s X1 stop HOLDS - %s", tid[:8], got)
+            return ""
+        hhmm, c = got
+        if (side == "call" and c <= lvl) or (side == "put" and c >= lvl):
+            return "park_stop: %s 1m close %.2f %s stop_level %.2f" % (hhmm, c, "<=" if side == "call" else ">=", lvl)
+        return ""
 
     _OGAP_CF_SAID: set = set()
 
@@ -4582,9 +4649,11 @@ class ExitEngine:
     # ogap_lock, ogap_trail, orb_trail_stop, orb_fvg_trail_stop, the Hunt's hunt_target_wicked), runaway_fizzle,
     # theta_bleed, decay, target_hit, PARK's delta floor and close, OGAP's sweep and close keep the walk; the hard
     # closes are decided above this table and are unchanged.
+    # 🔴 r166 (PARK.6) — PARK's X1 underlying stop ("park_stop: ...") is a stop and is priced as one (the sealed study
+    # scored it so: mark, mark, bid, MARKET). The key matches no other reason (park_lock, park_delta_floor, park_close).
     _FLOOR_REASONS = ("condor_stop", "hard_stop", "stop_hit", "adopted_stop",
                       "structure_stop", "tcs_breach", "orb_structure_stop",
-                      "thesis_dead", "runaway_backstop", "handoff:")
+                      "thesis_dead", "runaway_backstop", "handoff:", "park_stop")
 
     @classmethod
     def _exit_policy(cls, record: TradeRecord, reason: str) -> str:

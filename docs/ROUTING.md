@@ -1,5 +1,7 @@
 # ROUTING.md — which engine takes every order: paper or live
 
+**`ROUTING.md` v5.1 · 2026-11-26 · r166 (PARK.6) — the order table's floor row names PARK's X1 underlying stop (`park_stop`): a stop, so the r139 escalation on a cash box, the mark on a paper box and on the wall. No route changes.**
+
 **`ROUTING.md` v5.0 · 2026-11-26 · r161 (LANE.1) — new. The operator, 2026-11-25: "There should be a clean routing map between paper orders & live orders that is cleanly separated"; "I want park paperwalled until we enable it on the cash side, which is potentially January, if ever"; "Be deliberate. We should be able to switch between paper & live anytime we are fielding a new strategy for a few weeks." The decision lives in ONE function, `execution/order_router.py`; this page is its map, and `tests/check_order_routing.py` holds the code to the table in section 1.**
 
 ## 0. Two facts, one decision
@@ -39,7 +41,7 @@ Columns: **paper box** (any flag but off) · **live box, `on`** · **live box, `
 | order | paper box | live box, flag on (cash) | live box, flag paper_only (wall) |
 |---|---|---|---|
 | entry rungs (the mark ladder, the 5 s live walk) | box paper engine: one fill at the mark | broker: `order_guard.clear_to_post`, `buying_power.affordable`, the live walk, `freeze_contract`, the suspect hand-off | wall: `PaperWallEntry`, one fill at the mark, `PAPER-*` order id; none of the live column runs |
-| floor / premium-stop exits (Runaway 20%, a single leg's 25%; the MARKET step) | box paper exit engine, at the mark | broker: the r139 stop escalation | wall paper exit engine, at the mark |
+| floor / premium-stop exits (Runaway 20%, a single leg's 25%, PARK's X1 `park_stop` (r166); the MARKET step) | box paper exit engine, at the mark | broker: the r139 stop escalation | wall paper exit engine, at the mark |
 | walk exits (profit locks, PARK `park_lock`, `park_delta_floor`, the fizzle, theta bleed, decay, target) | box paper exit engine, at the mark | broker: the exit walk (r144) | wall paper exit engine, at the mark |
 | PARK's 15:45 close (`park_close_15:45_ET`) | box paper exit engine, at the mark | broker: the exit walk | wall paper exit engine, at the mark (`main._paper_wall_pass` / `_paper_wall_close_pass`) |
 | 15:45 resting close (assignment risk) | paper EOD rule | broker: resting best-case close | paper EOD rule on the wall book |

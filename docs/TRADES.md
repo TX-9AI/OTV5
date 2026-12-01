@@ -1,5 +1,7 @@
 # TRADES — the specs
 
+**`TRADES.md` v5.41 · 2026-11-26 · r166 (PARK.6) — section 9: PARK's exits gain the X1 underlying stop, first match, on QQQ and SPX only: at the fire `stop_level` = the 11:00 1m close - ATR5 for a call (+ ATR5 for a put), ATR5 the mean true range of the eighteen 5-minute bars 09:30-10:59 built from the 1m bars; out `park_stop` when the last completed 1m close is at or beyond it, priced as a stop (the mark, the mark, the bid, MARKET). The sealed study PARK_EXHAUSTION_20261126 (X1_atr5_1.0); the operator, 2026-11-26: "Yes to land". Section 6's stop table names it. The lock, the delta floor and the 15:45 close are unchanged.**
+
 **`TRADES.md` v5.40 · 2026-11-26 · r162 (FILL.4) — "The walk": a live call's FIRST rung is priced on the streamed quote re-read at posting (`EntryEngine._fresh_quote`, the read every later rung already makes; local, no broker call), not the tick's chain copy (2-6 s old at every QQQ / SPX entry on 2026-11-25). No fresh streamed quote: nothing posts that call and the next tick offers it again; a contract with no streamer symbol keeps the tick's quote. The ladder's rules are unchanged; paper and the wall are unchanged.**
 
 **`TRADES.md` v5.39 · 2026-11-26 · r161 (LANE.1) — section 0: PARK's box flag `park` is a LANE, on / off / paper_only. `paper_only` on a paper box trades exactly as `on`; on a LIVE box PARK paper-trades behind the paper wall (`execution/paper_wall.py`: a paper fill at the mark, `paper_trade = 1`, its own exits — park_lock, park_delta_floor, the 15:45 close — in the wall's paper exit engine at the mark; zero broker calls; outside reconcile, the startup cancel, the order guard, buying power and the 15:55 live cross; the cash cap counts live trades only and a tripped cash cap does not stop it). QQQ carries `park = paper_only` from its first cash session (Mon 2026-11-30). Which engine takes every order is `execution/order_router.py`, mapped in `docs/ROUTING.md`; an open position always finishes in the lane it opened in. The operator, 2026-11-25: "I want park paperwalled until we enable it on the cash side, which is potentially January, if ever".**
@@ -703,7 +705,8 @@ The operator, 2026-11-21: *"I don't want partial opens or partial closes to be t
   `hunt_target_wicked`), the fizzle (`runaway_fizzle`), theta bleed, the decay stop,
   the target, PARK's delta floor and close and OGAP's sweep and close keep the walk.
   The table is `ExitEngine._FLOOR_REASONS`, matched by substring on the reason. Paper
-  books the mark as before.
+  books the mark as before. PARK's X1 underlying stop (`park_stop: ...`, r166 PARK.6)
+  is a stop and is in the table: the mark, the mark, the bid, MARKET.
 · **The price is the store's newest (EXIT.17).** Just before a close posts, its legs
   are re-read from the feed store (local, no broker call) and it posts at that mark,
   not at a copy taken earlier in the tick; the quote's own age is logged on the post
@@ -846,13 +849,23 @@ the 11:01 entry is refused like any other (it was cap-exempt and outside the cap
 r136). So a morning loss at or past the limit means no PARK that day unless closes bring the day back under. On a paper
 box (r151 CAP.11) the cap is record only: the 11:01 PARK still fires and is tagged `after_cap = 1`.
 
-**Exits, first match wins (`exit_engine._evaluate_park`):** the lock, on the MARK (r137 LOCK.1; r288-r136 it
+**Exits, first match wins (`exit_engine._evaluate_park`):** first, on QQQ and SPX only (r166 PARK.6,
+`park_plan.STOP_SYMBOLS` - named, not a flag), the X1 underlying stop: at the fire the plan stores `stop_level` = the 11:00
+1m close - ATR5 for a call (+ ATR5 for a put), ATR5 = the mean true range of the eighteen 5-minute bars 09:30-10:59
+built from the 1m bars (the first bar's TR is its high - low), logged `[park] stop_level L (11:00 close C, ATR5 A; ...)`
+and written to the row (`park_stop_level`, so a restart keeps it); from the first tick after entry, out `park_stop` when
+the last COMPLETED 1m close of the underlying (never the forming bar) is at or beyond it - a call: close <= level; a
+put: close >= level. Priced as a stop (in `ExitEngine._FLOOR_REASONS`); paper books the mark. An equity PARK, or an
+index fire whose bars could not be read (a WARNING says so), runs without it. The sealed study
+PARK_EXHAUSTION_20261126 (X1_atr5_1.0, the only arm of 131 that passed every bar: pooled +$200 a trade [+49, +364],
+holdout +$193; it cuts the delta floor's -55..-80% losses to about -35..-45% when the reversal comes early and cut no
+runner in 40 fires); the operator, 2026-11-26: "Yes to land". Then the lock, on the MARK (r137 LOCK.1; r288-r136 it
 walked the bid) - armed once the mark reaches +60% of the booked entry, out when the mark falls to +20% (after
 a restart the persisted best mark, `max_premium_seen`, re-arms it once - r291, now the same basis); the delta floor - |delta| <= 0.30 from 11:30 (unread delta
-holds); the close at 15:45. No premium stop, no trail. Every exit writes
+holds); the close at 15:45. No premium stop, no trail (the X1 stop is on the underlying). Every exit writes
 `data/counterfactual/park_exit.jsonl` so Saturday prices what holding to 15:45 would have done. Pricing (r144): the
-lock, the delta floor and the 15:45 close walk the exit ladder (none is in `ExitEngine._FLOOR_REASONS`); paper books
-the mark. The peak-decay stop never reads PARK (`config._DECAY_EXEMPT_DEFAULT`), and the r63 late-day shadow only
+lock, the delta floor and the 15:45 close walk the exit ladder (none is in `ExitEngine._FLOOR_REASONS`); `park_stop`
+is floor-priced (r166); paper books the mark. The peak-decay stop never reads PARK (`config._DECAY_EXEMPT_DEFAULT`), and the r63 late-day shadow only
 records.
 
 **LOG ONLY, never deciding (OTV5 r90, SHADOW.1).** Every PARK tick that reached a direction records the daily SMA 50
