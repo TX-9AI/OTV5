@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-tests/check_park_late_shadow.py  v5.8
+tests/check_park_late_shadow.py  v5.9
+v5.9  2026-11-27  OTV5 r169 (CLOCK.1) — RE-POINTED (WA section 38.4): B1, one pin, a legitimate source change: _evaluate_park 60b57ce7c36b0b45 -> e2adf758b89ad04b (its minute is the module's now_et(), the seam, not datetime.now(ET); the function-local ET import it needed is gone). _park_cf, _decay_read and _evaluate_route unchanged; D1 and every other check unchanged; the clock itself is tests/check_exit_clock_seam.py.
 v5.8  2026-11-26  OTV5 r166 (PARK.6) — B1 RE-POINTED (WA section 38.4), one pin, a legitimate source change: _evaluate_park a34b22afa65186d4 -> 60b57ce7c36b0b45 (step 0, PARK's X1 underlying stop: _park_stop_read first, its reason winning the tick; the clock read is the same one call; the operator, 2026-11-26: "Yes to land"). _park_cf, _decay_read and _evaluate_route unchanged; D1 (shadow ON vs OFF) and every other check unchanged; the stop itself is tests/check_park_x1_stop.py.
 v5.7  2026-11-21  OTV5 r137 (LOCK.1) — B1 RE-POINTED (WA section 38.4), three pins, each a legitimate source change: _evaluate_park 11f87bb5bfe16b82 -> a34b22afa65186d4 (the +60% / +20% lock reads the MARK, not the bid stash; the operator, 2026-11-21: "any profit locks need to be on mark"; the bid is kept for the counterfactual row only), _park_cf af8d04371db47fb8 -> d39f69ea2bd4580e (the row gains basis "mark" and its docstring says so), _evaluate_route 69d56af628818235 -> 5b3943c2f5ee1185 (one comment: the OGAP arm reads the mark since r136, it said the bid). _decay_read unchanged. D1 (shadow ON vs OFF) and every other check unchanged; the lock's own mark basis is tests/check_lock_mark.py.
 v5.6  2026-11-15  OTV5 r123 (HYG.27) — OT_RESTING_DB leaves the scratch env (r118 deleted execution/resting_orders.py, its only reader).
@@ -179,7 +180,7 @@ check("C1 config: on / (14, 30) / 0.50 / 0.20 by default; OT_PARK_LATE_SHADOW=0 
       and _o == ["False (15, 0) 1.0 0.25"], f"env -> {_o}")
 
 # ── B byte-for-byte ──────────────────────────────────────────────────────────────────────────────────
-PINNED = {"_evaluate_park": "60b57ce7c36b0b45", "_park_cf": "d39f69ea2bd4580e",
+PINNED = {"_evaluate_park": "e2adf758b89ad04b", "_park_cf": "d39f69ea2bd4580e",
           "_decay_read": "e2379a457c018f91", "_evaluate_route": "5b3943c2f5ee1185"}       # 0e4d240; route: r67 (PARC arm removed), r76 (ORB / VOLT arms removed), r107 (fly arm removed), OGAP.1 (OGAP arm added), r137 (OGAP arm comment); park / park_cf: r137 (LOCK.1, the lock on the mark)
 got = {n: h16(getattr(XE.ExitEngine, n)) for n in PINNED}
 check("B1 PARK's exits, the decay read and the route are byte-for-byte 0e4d240's; PARK stays decay-exempt; PARK knobs",

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-tests/check_park.py  v5.7
+tests/check_park.py  v5.8
+v5.8  2026-11-27  OTV5 r169 (CLOCK.1) — RE-POINTED (WA section 38.4): _evaluate_park reads the module's now_et(), not its datetime: at(h, m) pins XE.now_et beside XE.datetime (both restored after K10). Every assertion unchanged.
 v5.7  2026-11-24  OTV5 r155 (BOXF.2, M4) — RE-POINTED (WA 38.4): config.PARK_MODE and its log mode are gone (PARK is on / off
       per box by its box flag `park`, gated in tests/check_park_flag.py). K8 (was "OT_PARK=log: nothing to execute, one
       park_signal.jsonl row") now pins that the log door is gone: a READY trigger fires the same signal whatever OT_PARK
@@ -236,7 +237,7 @@ def main():
 
     import execution.exit_engine as XE
     XE.is_hard_close_time = lambda: False
-    _real_dt = XE.datetime
+    _real_dt, _real_now_et = XE.datetime, XE.now_et
 
     def at(h, m):
         class _D(_real_dt):
@@ -244,6 +245,7 @@ def main():
             def now(cls, tz=None):
                 return _real_dt(2026, 10, 16, h, m, tzinfo=ET)
         XE.datetime = _D
+        XE.now_et = lambda: _real_dt(2026, 10, 16, h, m, tzinfo=ET)   # r169: the seam _evaluate_park reads
     eng = XE.ExitEngine(paper_trading=True)
 
     def rec(tid, **kw):
@@ -327,7 +329,7 @@ def main():
     check("K10f one park_exit.jsonl row per trade (k10e evaluated twice past the close -> one row)",
           len([r for r in rx if r["trade_id"] == "k10e"]) == 1 and len({r["trade_id"] for r in rx}) == len(rx),
           f"{[r['trade_id'] for r in rx]}")
-    XE.datetime = _real_dt
+    XE.datetime, XE.now_et = _real_dt, _real_now_et
 
     from execution import position_manager as PM
     rl = PM.rules().get("PARK")

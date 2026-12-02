@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-tests/check_ogap_mark.py  v5.0
+tests/check_ogap_mark.py  v5.1
+v5.1  2026-11-27  OTV5 r169 (CLOCK.1) — RE-POINTED (WA section 38.4): _evaluate_ogap and _eod_due read the module's now_et(), not its datetime: the exit block pins EE.now_et to the same clock as EE.datetime (both restored). Every assertion unchanged.
 v5.0  2026-11-21  OTV5 r136 (OGAP.3) — OGAP READS THE MARK WHEREVER PARK'S SPEC READS THE ASK OR THE BID. The operator,
       2026-11-20: "Ours needs the modification to account for how I would trade it, never pay the spread." / "Mark is
       the worst buy or sell we accept." Every case below is built so the ask / bid reading and the mark reading give
@@ -182,8 +183,9 @@ def main():
     def at(hh, mm):
         _clock["t"] = _real_dt(2026, 11, 20, hh, mm, 5, tzinfo=_ET)
 
-    _hc = EE.is_hard_close_time
+    _hc, _ret = EE.is_hard_close_time, EE.now_et
     EE.datetime = _FakeDT
+    EE.now_et = lambda: _clock["t"].astimezone(_ET)           # r169: the seam _evaluate_ogap reads
     EE.is_hard_close_time = lambda: False
     eng = EE.ExitEngine()
 
@@ -267,6 +269,7 @@ def main():
               f"{r13}")
     finally:
         EE.datetime = _real_dt
+        EE.now_et = _ret
         EE.is_hard_close_time = _hc
 
     # ── M14 source ──

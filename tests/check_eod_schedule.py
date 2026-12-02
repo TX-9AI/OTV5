@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""tests/check_eod_schedule.py — v5.4
+"""tests/check_eod_schedule.py — v5.5
+v5.5  2026-11-27  OTV5 r169 (CLOCK.1) — RE-POINTED (WA section 38.4): exit_engine._eod_due reads the minute from the module's now_et() (the seam every other exit reads), no longer from the module's datetime. E6's _freeze pins EE.now_et with time_utils' now_et and EE.datetime (as before); E12's second seam is EE.now_et at 10:30 while time_utils' clock stays at 15:50 (was EE.datetime). What E6 and E12 assert is unchanged: 15:47 / 15:50 / 15:45, off / on / early.
 v5.4  2026-11-14  OTV5 r110 (WS.3 TRIM) — E1 checks Runaway and the Hunt in ENTRY_WINDOWS and Breakout's dormant window (config.BREAKOUT_WINDOW), all 10:30. What E1 pins is unchanged.
 v5.3  2026-11-11  OTV5 r107 (RETIRE.5 follow-up) — E4 / E10 / E11 drop their butterfly rows: the fly's EOD legs and close are
       removed with the generic fly path (exit_engine v5.18). Every vertical, single and short row is unchanged. E3 keeps the
@@ -58,7 +59,7 @@ v1.0  2026-09-26 — OTV4TEST r149 (EOD.1). Operator, 2026-09-26: debit window "
       best case (a 0.05 debit) and a fly its best case (1.99 credit); at 15:55 the vertical CROSSES
       at its width (r105's never-cross superseded), the fly at one tick, and a debit single MARKET
   E12 THE CLOCK SEAMS: every evaluator's "is this close due" goes through
-      exit_engine.is_hard_close_time AND reads the minute from exit_engine's own datetime —
+      exit_engine.is_hard_close_time AND reads the minute from exit_engine's own now_et (r169; was its datetime) —
       the two names eleven checkers pin the clock through; a third path to the wall clock
       made them pass before 15:45 and fail after it (measured on the r149 build, 15:55 ET)
   E13 THE BROKER CHECK FOLLOWS THE SCHEDULE (operator: "Agree"): main._intraday_reconcile_slot
@@ -214,9 +215,10 @@ def main() -> int:
 
     # E6
     try:
-        _real_t, _real_dt = T.now_et, EE.datetime
+        _real_t, _real_dt, _real_ee = T.now_et, EE.datetime, EE.now_et
         def _freeze(h, m):
             T.now_et = lambda: at(h, m)
+            EE.now_et = lambda: at(h, m)                       # r169: the minute _eod_due reads
             class _F(D.datetime):
                 @classmethod
                 def now(cls, tz=None):
@@ -228,7 +230,7 @@ def main() -> int:
             _freeze(15, 50)
             d_orb_50 = EE._eod_due(ORB)
         finally:
-            T.now_et, EE.datetime = _real_t, _real_dt
+            T.now_et, EE.datetime, EE.now_et = _real_t, _real_dt, _real_ee
         check("E6 evaluators: debit held at 15:47, due at 15:50 (ladder label); vertical due at 15:45 (resting label)",
               (not d_orb_47) and d_orb_50 and d_v_47 and EE._eod_label(ORB) == "hard_close_ladder_15:50_ET"
               and EE._eod_label(VERT) == "hard_close_resting_15:45_ET",
@@ -382,17 +384,13 @@ def main() -> int:
             off = [EE._eod_due(dict(r)) for r in (VERT, FLY, ORB, SHORT)]
             EE.is_hard_close_time = lambda: True
             on = [EE._eod_due(dict(r)) for r in (VERT, FLY, ORB, SHORT)]
-            class _F1030(D.datetime):          # the second seam ALONE: exit_engine's datetime at 10:30,
-                @classmethod                   # while time_utils' clock stays at 15:50
-                def now(cls, tz=None):
-                    return at(10, 30) if tz is None else at(10, 30).astimezone(tz)
-            EE.datetime = _F1030
-            EE.is_hard_close_time = lambda: True
+            EE.now_et = lambda: at(10, 30)     # the second seam ALONE: exit_engine's now_et at 10:30 (r169),
+            EE.is_hard_close_time = lambda: True   # while time_utils' clock stays at 15:50
             early = [EE._eod_due(dict(r)) for r in (VERT, FLY, ORB, SHORT)]
         finally:
             EE.is_hard_close_time = _hc
-            T.now_et, EE.datetime = _real_t, _real_dt
-        check("E12 clock seams: 15:50 + is_hard_close_time False -> nothing due; True -> all due; exit_engine's datetime at 10:30 -> nothing due",
+            T.now_et, EE.datetime, EE.now_et = _real_t, _real_dt, _real_ee
+        check("E12 clock seams: 15:50 + is_hard_close_time False -> nothing due; True -> all due; exit_engine's now_et at 10:30 -> nothing due",
               not any(off) and all(on) and not any(early), f"off={off} on={on} early={early}")
     except Exception as exc:                                  # noqa: BLE001
         check("E12 (did not run)", False, f"raised {type(exc).__name__}: {exc}")

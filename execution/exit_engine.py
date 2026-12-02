@@ -1,5 +1,16 @@
 """
-execution/exit_engine.py  v5.29
+execution/exit_engine.py  v5.30
+v5.30  2026-11-27  OTV5 r169 (CLOCK.1; the OTVpro GAUNTLET read 2026-11-27, REC-20261127-2; the operator, 2026-11-26: "Yes,
+      we should be using idle time for productivity") — EVERY EXIT DECISION READS THE MODULE'S CLOCK SEAM. _evaluate_park
+      took its minute (the delta floor from 11:30, the 15:45 close, and the `now` handed to the X1 stop's completed-bar
+      read) from datetime.now(ET) while _park_late_read and _decay_read took the same tick's minute from now_et(); a
+      replay or a checker that pins the seam (`XE.now_et = ...`) got PARK's exits from the real wall clock (the r158 /
+      GATE.10 class). Now: _evaluate_park, _evaluate_ogap and _eod_due read now_et(); _post_mark's quote age and the
+      lost-close grace (_resolve_lost_close against _place's post instant) read _epoch_now() = now_utc().timestamp();
+      the dead reads in _evaluate_condor_leg (_vnow) and _evaluate_tent (_n) are removed. Live it is the same instant
+      (now_et() is datetime.now(ET); now_utc().timestamp() is time.time() to the microsecond): no rule, threshold,
+      order, broker call or log line changes. Record stamps (the counterfactual rows' ts_epoch, stop_suppressed_ts) and
+      time.monotonic elapsed timers are unchanged. Gate tests/check_exit_clock_seam.py C1-C5.
 v5.29  2026-11-26  OTV5 r166 (PARK.6) — PARK'S X1 UNDERLYING STOP, PRICED AS A STOP. The sealed study
       ~/reviews/studies/PARK_EXHAUSTION_20261126 (arm X1_atr5_1.0, the only finalist of 131 arms that passed every
       pre-registered bar: pooled +$200 a trade [+49, +364], strict +$182; holdout +$193; no runner cut in 40 fires);
@@ -1116,6 +1127,13 @@ from utils.time_utils import eod_close_due                      # r149 (EOD.1)
 from config import EOD_RESTING_AT_ET, EOD_LADDER_AT_ET          # r149 (EOD.1)
 
 
+def _epoch_now() -> float:
+    """r169 (CLOCK.1) — epoch seconds for the decisions that compare against a stored epoch (_post_mark's quote age,
+    the lost-close grace): this module's now_utc(), the seam every checker pins (`XE.now_utc = ...`), never a direct
+    time.time(). Live it is the same instant (datetime.now(utc) is time.time() to the microsecond)."""
+    return now_utc().timestamp()
+
+
 def _eod_due(record) -> bool:
     """r149 — has THIS position's end-of-day close begun (15:45 assignment risk, else 15:50)?
 
@@ -1127,10 +1145,11 @@ def _eod_due(record) -> bool:
     earliest end-of-day minute, so in production the conjunction is exactly
     eod_close_due(). ⚠️ AND THE MINUTE COMES FROM THIS MODULE'S `datetime`,
     the SECOND seam: the condor-leg branch read `datetime.now(ET)` here before
-    r149, and three checkers freeze `XE.datetime` to pin it."""
-    from utils.time_utils import ET as _ET
+    r149, and three checkers freeze `XE.datetime` to pin it. r169 (CLOCK.1): the
+    minute is now this module's now_et() - the seam every other exit reads and
+    the one a checker pins (`XE.now_et = ...`); XE.datetime no longer reaches it."""
     return bool(is_hard_close_time()) and eod_close_due(has_assignment_risk(record),
-                                                        now=datetime.now(_ET))
+                                                        now=now_et())
 
 
 # r48 (LIVE.7 c) — a stashed exit quote older than this (or from an earlier pricing pass) is not used to price.
@@ -1992,7 +2011,6 @@ class ExitEngine:
         "any profit locks need to be on mark")."""
         from config import (PARK_LOCK_ARM, PARK_LOCK_FLOOR, PARK_DELTA_FLOOR, PARK_DELTA_FROM_ET,
                             PARK_CLOSE_ET)
-        from utils.time_utils import ET as _ET
         decision = ExitDecision()
         e = float(record.get("entry_premium", 0.0) or 0.0)
         n = float(record.get("contracts", 0) or 0)
@@ -2006,7 +2024,7 @@ class ExitEngine:
             mark = None
         if mark is not None and not mark > 0:
             mark = None                                     # no mark is no lock reading (never a 0.00 exit)
-        _now = datetime.now(_ET)
+        _now = now_et()                                     # r169 (CLOCK.1): the module's clock seam
         hm = (_now.hour, _now.minute)
         # r166 (PARK.6) — 0. THE X1 UNDERLYING STOP, FIRST MATCH (the sealed study's candidate rule ran before the lock)
         try:
@@ -2111,7 +2129,6 @@ class ExitEngine:
         No stop before 1.6x, no take-profit, no decay stop (DECAY_STOP_EXEMPT), no management plan. After a restart the
         persisted best MARK (max_premium_seen) seeds the peak once - the same basis as the walk (r136). The r105 bid
         stash (_exit_bid) is only recorded beside the exit in the counterfactual row; it decides nothing."""
-        from utils.time_utils import ET as _ET
         decision = ExitDecision()
         e = float(record.get("entry_premium", 0.0) or 0.0)
         n = float(record.get("contracts", 0) or 0)
@@ -2126,7 +2143,7 @@ class ExitEngine:
         if mark is not None and not mark > 0:
             mark = None
         fill = ogap_fill_of(record)
-        now = datetime.now(_ET)
+        now = now_et()                                      # r169 (CLOCK.1): the module's clock seam
         st = record.get("_ogap_state")
         if not isinstance(st, dict):
             st = {"peak": 0.0, "floor": None, "swept": False}
@@ -3110,7 +3127,6 @@ class ExitEngine:
         # still exits before the 16:00 expiry, so what this spends is MARGIN —
         # the final reconcile sweep is 15:57, so 7 minutes after the close
         # attempt instead of 12, in the thinnest liquidity of the day.
-        _vnow = datetime.now(ET)
         _vert_close = _eod_due(record)                         # r149: 15:45, resting best case
         if _vert_close:
             decision.should_exit = True
@@ -3326,7 +3342,6 @@ class ExitEngine:
         """
         from config import (TENT_FLOOR_PCT, VERTICAL_HOLD_TO_ET,
                             VERTICAL_HOLD_TO_CLOSE)
-        from utils.time_utils import ET as _ET
 
         decision   = ExitDecision()
         entry_prem = float(record.get("entry_premium", 0.0) or 0.0)
@@ -3336,7 +3351,6 @@ class ExitEngine:
         decision.current_pnl_usd = ((entry_prem - current_premium)
                                     * record["contracts"] * CONTRACT_MULTIPLIER)
 
-        _n = datetime.now(_ET)
         if _eod_due(record):                                   # r149: 15:45, resting best case
             decision.should_exit = True
             decision.exit_reason = _eod_label(record)
@@ -4412,7 +4426,7 @@ class ExitEngine:
             logger.warning(f"LIVE exit {tid[:8]}: the lost close is order {pick.id} "
                            f"(status={getattr(pick, 'status', None)}) — ADOPTED, no new close posted")
             return pick, ""
-        age = time.time() - t0 if t0 else LOST_CLOSE_GRACE_S
+        age = _epoch_now() - t0 if t0 else LOST_CLOSE_GRACE_S          # r169 (CLOCK.1)
         if age < LOST_CLOSE_GRACE_S:
             return None, (f"lost close: no order in the book yet, waiting "
                           f"{LOST_CLOSE_GRACE_S - age:.0f}s more; nothing posted")
@@ -4519,7 +4533,7 @@ class ExitEngine:
             from data.options_chain import OT_CHAIN_STALE_S as _limit
         except Exception:                                      # noqa: BLE001
             _limit = 120.0
-        now = time.time()
+        now = _epoch_now()                                     # r169 (CLOCK.1)
         tid = str(record.get("trade_id", ""))[:8]
         if legs:
             rows = _stored_marks([s for s, _ in legs])
@@ -4936,7 +4950,7 @@ class ExitEngine:
     def _place(self, session, account, order, what: str) -> Optional["object"]:
         # r128 (ERC.1): the post's start instant, kept until the broker's reply is read. Still set when
         # _submit_live_close ends (place_order raised, or a reply with no order id) -> the close may be LIVE.
-        self._close_post_t0 = time.time()
+        self._close_post_t0 = _epoch_now()                 # r169 (CLOCK.1)
         response = sdk_result(account.place_order(session, order, dry_run=False))   # B0
         if getattr(response, "errors", None):
             self._close_post_t0 = None                     # the broker answered: refused, nothing working

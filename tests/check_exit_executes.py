@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-tests/check_exit_executes.py  v5.1
+tests/check_exit_executes.py  v5.2
+v5.2  2026-11-27  OTV5 r169 (CLOCK.1) — RE-POINTED (WA section 38.4): _eod_due reads exit_engine's now_et(), not its datetime: the frozen 13:00 clock pins XE.now_et too (restored). Every assertion unchanged.
 v5.1  2026-11-15  OTV5 r123 (HYG.27) — FIXTURES RE-POINTED (the Saturday brief 11-14 section 5 item 10): ORBStrategy -> RunawayContinuation; what each check proves is unchanged.
 v5.0  2026-10-25  OTV5 r7 (SPLIT.1) — HEADER RESET AT THE LINEAGE SPLIT. Every entry below this line is the predecessor's history (cited by its own prefix); from here each change to this file counts v5.1, v5.2, ...
 v4.3  2026-09-05  r269 — the "prefer executing to reading" citation now names
@@ -81,6 +82,8 @@ def main(argv):
             return _real_dt(2026, 8, 20, 13, 0, tzinfo=ET)
 
     XE.datetime = _Frozen
+    _real_now_et = XE.now_et
+    XE.now_et = lambda: _real_dt(2026, 8, 20, 13, 0, tzinfo=ET)   # r169: the seam _eod_due reads
     try:
         eng = XE.ExitEngine(paper_trading=True)
 
@@ -147,6 +150,7 @@ def main(argv):
               bool(sentinel))
     finally:
         XE.datetime = _real_dt
+        XE.now_et = _real_now_et
 
     if PROBLEMS:
         print(f"\n  {len(PROBLEMS)} problem(s)")

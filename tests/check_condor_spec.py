@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-tests/check_condor_spec.py  v5.0
+tests/check_condor_spec.py  v5.1
+v5.1  2026-11-27  OTV5 r169 (CLOCK.1) — RE-POINTED (WA section 38.4): _eod_due reads exit_engine's now_et(), not its datetime: the frozen 13:00 clock pins XE.now_et too (restored). Every assertion unchanged.
 v5.0  2026-10-25  OTV5 r7 (SPLIT.1) — HEADER RESET AT THE LINEAGE SPLIT. Every entry below this line is the predecessor's history (cited by its own prefix); from here each change to this file counts v5.1, v5.2, ...
 v4.2  2026-08-25  r65 EXORCISM: every mention of the retired classification
       system removed - identifiers, comments, docstrings, schema. The word
@@ -178,6 +179,8 @@ def main(argv):
         def now(cls, tz=None):
             return _real_dt(2026, 8, 20, 13, 0, tzinfo=_ET)
     XE.datetime = _FrozenDT
+    _real_now_et = XE.now_et
+    XE.now_et = lambda: _real_dt(2026, 8, 20, 13, 0, tzinfo=_ET)   # r169: the seam _eod_due reads
     try:
         eng = XE.ExitEngine()
         def _leg(hedged):
@@ -221,6 +224,7 @@ def main(argv):
               d_26_alone.should_exit and "condor_stop" in d_26_alone.exit_reason)
     finally:
         XE.datetime = _real_dt
+        XE.now_et = _real_now_et
 
     def ladder(roll_clears: bool, can_invert: bool) -> str:
         """Roll first, invert second, stop-and-page last."""
