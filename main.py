@@ -1,5 +1,9 @@
 """
-main.py  v5.43
+main.py  v5.44
+v5.44  2026-12-01  OTV5 r171 (ROUTE.3; alert only) — after the startup alert, notifications.alert_route
+      start_control_watch() (a managed box pages once when control has not acked its alerts for 180 s of RTH, once
+      when it is back); _intraday_adopt and _reconcile_with_broker pass send_adopted_alert(paper=state.paper_trading)
+      so a LIVE adoption is critical (direct + control). No order, price, timing or broker call change.
 v5.43  2026-11-29  OTV5 r165 (PARK-LIVE.1; live only) — PARK JOINS X1's ADOPTED COUNT: QQQ's PARK GOES LIVE (the operator,
       2026-11-29: "Yes" to QQQ PARK LIVE for Monday's first cash session; "I'm aware about losing money during a few park
       sessions. It's edge comes from winners being able to absorb the losers over a number of sessions"; the flag line
@@ -7046,6 +7050,7 @@ def _intraday_adopt(state: BotState, instrument: str, broker: list) -> list:
                 is_short      = bool(rec.get("is_short_position")),
                 anomaly       = rec.get("trade_id") in anomaly_ids,
                 restart_type  = "intraday reconcile",
+                paper         = bool(getattr(state, "paper_trading", True)),   # r171 (ROUTE.3): LIVE = critical
             )
             logger.warning(
                 f"ADOPTED INTRADAY [{instrument}] {_describe_position(rec)} "
@@ -7133,6 +7138,7 @@ def _reconcile_with_broker(state: BotState, live_rows: list,
             is_short      = bool(rec.get("is_short_position")),
             anomaly       = rec.get("trade_id") in anomaly_ids,
             restart_type  = restart_type,
+            paper         = bool(getattr(state, "paper_trading", True)),       # r171 (ROUTE.3): LIVE = critical
         )
         logger.warning(
             f"ADOPTED [{instrument}] {_describe_position(rec)} "
@@ -7464,6 +7470,13 @@ def main():
         risk_usd   = session_config.risk_per_trade_usd,
         restart_type = restart_type,
     )
+    # r171 (ROUTE.3): the control heartbeat - a managed box says ONCE when control stops acking its alerts for 180 s of
+    # RTH (they go direct meanwhile, as before) and once when it is back. Alert only; never raises; standalone: off.
+    try:
+        from notifications.alert_route import start_control_watch
+        start_control_watch()
+    except Exception:                                           # noqa: BLE001
+        pass
 
     # ── Graceful shutdown alert on SIGTERM/SIGINT ────────────────────────────
     # systemctl stop/restart sends SIGTERM. Without this handler the bot

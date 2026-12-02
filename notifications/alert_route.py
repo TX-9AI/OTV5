@@ -1,5 +1,29 @@
 """
-notifications/alert_route.py  v5.1
+notifications/alert_route.py  v5.2
+v5.2  2026-12-01  OTV5 r171 (ROUTE.3) — EMERGENCIES REACH THE OPERATOR FROM THE BOX EVEN WHEN CONTROL IS DOWN. The
+      operator, 2026-12-01: "The routine ones should come from you & the emergency ones should come to us both at the
+      same so if anything happens to you (AWS problem, etc) I won't be left in the dark". Record / alert only: no
+      order, price, timing or broker call changes anywhere.
+      (1) CRITICAL_RE carries dtp alert_triage v1.1 / alert_router v0.4.1 (ROUTE.2)'s three cash-critical phrases
+      WORD FOR WORD ("BOOKING FAILED AFTER A LIVE FILL", "ORDER GUARD .. still unresolved after", "UNRECORDED
+      POSITION at the broker"; gate C6 compares them with control's source), plus the lost close the broker no longer
+      holds ("no longer holds .. NO new close", exit_engine's lost-gone "Check the broker" page), the exit
+      engine's 90 s net ("STILL NOT FILLED after") and this module's control-down notice ("control not acking").
+      An ADOPTED position (code ADP) is critical unless its meta says the box is paper (mode PAPER, else paper true):
+      the rule of dtp alert_triage v1.1 paper_box(), so both sides agree; alert_manager.send_adopted_alert passes the
+      mode. Each goes direct AND is written via=direct for control (dedup by id), as every critical since v5.0.
+      (2) THE CONTROL HEARTBEAT. control_watch_tick(): on a managed box, when control's ack file has been stale for
+      CONTROL_DOWN_PAGE_S (180 s) of RTH (utils.time_utils.is_rth; counted from the later of the ack file's mtime and
+      the first RTH tick of this process's RTH stretch, so a pre-open or a fresh restart never pages at once), the box pages ONE
+      direct "control not acking for N s - alerts now direct" per outage; after it, ONE "control acking again" once
+      the ack file has stayed fresh for CONTROL_UP_CONFIRM_S (60 s; a flap inside that window is the same outage).
+      The recovery line goes through route() like any routine alert (control is up, so control sends it and folds
+      the fleet's identical lines into one). EACH BOX PAGES ONCE PER OUTAGE: when control is down the boxes share
+      nothing (no control, no shared file), so "only the first box" cannot be decided robustly - the box that would
+      speak may be the one that is down - and the cost is one identical line per managed box per outage.
+      start_control_watch() runs it on a daemon thread (CONTROL_WATCH_TICK_S); main.py starts it after the startup
+      alert. It reads only the ack file the box already reads: no new service, no network call. Never raises.
+      Gate tests/check_alert_direct.py A1-A3, A8-A11 (tests/check_alert_route.py R1-R10 unchanged).
 v5.1  2026-11-08  (ROUTE.1) — note_direct(): an alert a box sends OUTSIDE the AlertManager (the disk guard) also writes
       its `[alert]` line, via=direct, so control sees it and triages it (dtp alert_triage, by event type) while the
       box still delivers it itself at once. The operator, 2026-11-08: "The telegram alerts should be flowing to
@@ -55,12 +79,26 @@ WATCH_TICK_S = 1.0
 CRITICAL_CODES = frozenset({"HCF", "EXR", "SLC", "RCU"})
 # ...and any alert whose words name an emergency, a halt, the kill switch, the disk or the broker.
 CRITICAL_RE = re.compile(r"EMERGENCY|CATASTROPHIC|HALT|KILL[ _-]?SWITCH|DISK|RECONCILE MISMATCH|could not be "
-                         r"cancelled|LONE SHORT|GO TO TASTYTRADE NOW", re.IGNORECASE)
+                         r"cancelled|LONE SHORT|GO TO TASTYTRADE NOW|"
+                         # v5.2 (ROUTE.3): dtp alert_triage v1.1 / alert_router v0.4.1's three, word for word
+                         r"BOOKING FAILED AFTER A LIVE FILL|ORDER GUARD\b[^\n]*\bstill unresolved after|"
+                         r"UNRECORDED POSITION at the broker|"
+                         # v5.2 (ROUTE.3): the box's own - the lost-gone close, the 90 s net, control down
+                         r"no longer holds\b[^\n]*\bNO new close|STILL NOT FILLED after|control not acking",
+                         re.IGNORECASE)
+# v5.2 (ROUTE.3): ADP (an adopted position) is critical unless the record says the box is paper (dtp paper_box).
+CRITICAL_UNLESS_PAPER = frozenset({"ADP"})
+
+# v5.2 (ROUTE.3): the control heartbeat
+CONTROL_DOWN_PAGE_S = 180.0   # RTH seconds of a stale ack file before the box says so (once per outage)
+CONTROL_UP_CONFIRM_S = 60.0   # the ack file fresh this long = control is back (one line); a flap inside = same outage
+CONTROL_WATCH_TICK_S = 5.0
 
 _state = {"src": None, "n": 0}
 _lock = threading.Lock()
 _pending = {}                 # id -> (deadline, text, sender, code)
 _watch = {"thread": None, "atexit": False}
+_ctl = {"rth_since": None, "paged": False, "up_since": None, "thread": None}
 
 
 def ack_path() -> str:
@@ -81,9 +119,21 @@ def _next_id() -> str:
         return "%s.%d" % (_src(), _state["n"])
 
 
-def is_critical(code: str, text: str) -> bool:
+def _paper_meta(meta) -> bool:
+    """v5.2: dtp alert_triage v1.1 paper_box(): True only when the record says paper (mode PAPER, else paper true)."""
+    meta = meta or {}
+    mode = meta.get("mode")
+    if isinstance(mode, str) and mode.strip():
+        return mode.strip().upper() == "PAPER"
+    return meta.get("paper") is True
+
+
+def is_critical(code: str, text: str, meta: dict = None) -> bool:
     try:
-        return str(code or "").upper() in CRITICAL_CODES or bool(CRITICAL_RE.search(str(text or "")))
+        c = str(code or "").upper()
+        if c in CRITICAL_CODES or CRITICAL_RE.search(str(text or "")):
+            return True
+        return c in CRITICAL_UNLESS_PAPER and not _paper_meta(meta)         # v5.2 (ROUTE.3)
     except Exception:                                           # noqa: BLE001
         return True
 
@@ -137,7 +187,7 @@ def route(code: str, ref: str, text: str, send_direct, meta: dict = None):
         if not _pager.is_managed():
             return True, bool(send_direct())
         code = str(code or "MSG").upper()
-        crit = is_critical(code, text)
+        crit = is_critical(code, text, meta)
         healthy = control_healthy()
         via = "direct" if (crit or not healthy) else "control"
         aid = _next_id()
@@ -250,3 +300,96 @@ def _ensure_watch():
             # sends it makes are drained by the courier
             atexit.register(flush_at_exit)
             _watch["atexit"] = True
+
+
+# ── v5.2 (ROUTE.3) — the control heartbeat ────────────────────────────────────────────────────────────────────────
+def _ack_mtime():
+    try:
+        return os.stat(ack_path()).st_mtime
+    except Exception:                                           # noqa: BLE001
+        return None
+
+
+def _rth(now: float) -> bool:
+    try:
+        from datetime import datetime
+        from utils.time_utils import ET, is_rth
+        return bool(is_rth(datetime.fromtimestamp(now, ET)))
+    except Exception:                                           # noqa: BLE001
+        return False
+
+
+def _ctl_send(text: str) -> None:
+    from notifications.alert_manager import get_alert_manager
+    get_alert_manager()._send(text, code="MSG", meta={"ctl": "heartbeat"})
+
+
+def control_watch_tick(now: float = None, send=None, rth=None):
+    """One look at control's ack file. -> "down" / "up" when it paged this tick, else None. Never raises.
+
+    managed only; `send(text)` delivers (default AlertManager._send: the down line is critical by its words, so it goes
+    direct; the up line is routed like any routine alert); `rth(now)` defaults to utils.time_utils.is_rth."""
+    try:
+        if not _pager.is_managed():
+            return None
+        now = time.time() if now is None else float(now)
+        send = _ctl_send if send is None else send
+        rth = _rth if rth is None else rth
+        if rth(now):
+            if _ctl["rth_since"] is None:                       # the first RTH tick of this stretch (open / restart)
+                _ctl["rth_since"] = now
+        else:
+            _ctl["rth_since"] = None
+        if control_healthy(now):
+            if not _ctl["paged"]:
+                _ctl["up_since"] = None
+                return None
+            if _ctl["up_since"] is None:
+                _ctl["up_since"] = now
+            if now - _ctl["up_since"] < float(CONTROL_UP_CONFIRM_S):
+                return None
+            _ctl["paged"], _ctl["up_since"] = False, None
+            send("\u2705 %s: control acking again - routine alerts come from control again" % _instrument())
+            _log.warning("control is acking alerts again")
+            return "up"
+        _ctl["up_since"] = None                                 # a flap back down before the confirm: same outage
+        if _ctl["paged"] or _ctl["rth_since"] is None:
+            return None
+        mt = _ack_mtime()
+        stale = now - max(mt if mt is not None else 0.0, _ctl["rth_since"])
+        if stale < float(CONTROL_DOWN_PAGE_S):
+            return None
+        _ctl["paged"] = True
+        age = ("%.0f s" % (now - mt)) if mt is not None else ("%.0f s (no ack file)" % stale)
+        send("\U0001F6A8 %s: control not acking for %s - alerts now direct from this box (routine ones too) until "
+             "control returns" % (_instrument(), age))
+        _log.warning("control not acking for %s; alerts go direct", age)
+        return "down"
+    except Exception as e:                                      # noqa: BLE001
+        try:
+            _log.warning("control watch tick failed (%s)", type(e).__name__)
+        except Exception:                                       # noqa: BLE001
+            pass
+        return None
+
+
+def _control_watch_loop():
+    while True:
+        time.sleep(CONTROL_WATCH_TICK_S)
+        control_watch_tick()
+
+
+def start_control_watch() -> bool:
+    """Start the control heartbeat thread once, on a managed box only. -> True if it runs. Never raises."""
+    try:
+        if not _pager.is_managed():
+            return False
+        with _lock:
+            th = _ctl["thread"]
+            if th is None or not th.is_alive():
+                th = threading.Thread(target=_control_watch_loop, name="alert-route-control-watch", daemon=True)
+                _ctl["thread"] = th
+                th.start()
+        return True
+    except Exception:                                           # noqa: BLE001
+        return False

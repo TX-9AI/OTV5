@@ -1,5 +1,10 @@
 """
-notifications/alert_manager.py  v5.5
+notifications/alert_manager.py  v5.6
+v5.6  2026-12-01  OTV5 r171 (ROUTE.3) — send_adopted_alert(..., paper=None) passes meta mode LIVE / PAPER (paper None =
+      config.PAPER_TRADING, the box's own mode; the broker reconcile that adopts runs on a live box only), so an
+      adoption on a LIVE box is critical in notifications/alert_route v5.2 (sent direct AND written for control) and
+      control's alert_triage v1.1 reads the same mode. The page's words are unchanged. Gate tests/check_alert_direct.py
+      A3.
 v5.5  2026-11-11  OTV5 r107 (RETIRE.5 follow-up) — send_entry_alert loses its butterfly line: no butterfly can be entered since r103 (the generic fly entry is removed). Every live entry page reads as before.
 v5.4  2026-11-04  OTV5 r74 (BLIND.1) — ONE PAGE PER BLIND EPISODE. send_blind_alert(..., managing=None): when the bot
       is in a blind episode (main._blind_tick: it stays up and manages from REST marks) the caller passes the open
@@ -385,27 +390,35 @@ class AlertManager:
     def send_adopted_alert(self, instrument: str, position_desc: str,
                            contracts: int, entry_premium: float,
                            is_short: bool = False, anomaly: bool = False,
-                           restart_type: str = ""):
+                           restart_type: str = "", paper: Optional[bool] = None):
         """A position was found open at the broker with no DB plan and has been
         adopted + is now managed on its own merit. A lone short (anomaly=True) is
         raised to a loud 🚨 — per the account's margin reality it should be
         near-impossible, so it warrants eyes."""
         rt   = f" after {restart_type}" if restart_type else ""
         side = "SHORT" if is_short else "long"
+        # v5.6 (ROUTE.3): the box's mode rides along, so a LIVE adoption is critical here and on control alike
+        if paper is None:
+            try:
+                from config import PAPER_TRADING as _pt
+                paper = bool(_pt)
+            except Exception:                                   # noqa: BLE001
+                paper = None
+        _meta = {"mode": "PAPER" if paper else "LIVE"} if paper is not None else None
         if anomaly:
             self._send(
                 f"\U0001F6A8 ADOPTED LONE SHORT (anomaly) | {instrument} | "
                 f"{position_desc} \u00d7{contracts} @ ${entry_premium:.2f} | "
                 f"no defining long found — managing on its own merit{rt} | "
                 f"CHECK margin/broker | {fmt_et_short()}",
-                code="ADP",
+                code="ADP", meta=_meta,
             )
         else:
             self._send(
                 f"\U0001F91D OptionsBot ADOPTED POSITION ({side}) | {instrument} | "
                 f"{position_desc} \u00d7{contracts} @ ${entry_premium:.2f} | "
                 f"no DB plan — now managing{rt} | {fmt_et_short()}",
-                code="ADP",
+                code="ADP", meta=_meta,
             )
 
     def send_phantom_closed_alert(self, instrument: str, trade_ids: list):

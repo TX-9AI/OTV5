@@ -1,5 +1,19 @@
 """
-execution/exit_engine.py  v5.30
+execution/exit_engine.py  v5.31
+v5.31  2026-12-01  OTV5 r171 (ROUTE.3; alert only) — THE BOX'S OWN NET UNDER A LIVE CLOSE THAT DOES NOT FILL. The
+      operator, 2026-12-01: "the emergency ones should come to us both at the same so if anything happens to you (AWS
+      problem, etc) I won't be left in the dark". The first "LIVE close NOT FILLED .. retrying" page stays as it is
+      (routed through control, which holds it 40 s and folds it into the close when the retry fills). NEW: a LIVE
+      close still not filled STILL_UNFILLED_S (90 s) after its first attempt pages ONCE per trade, "LIVE close STILL
+      NOT FILLED after 90 s <ref>", with the reason, the contracts still open of the total, the close order ids, the
+      last mark and limit and the first attempt's ET time; its words are critical in notifications/alert_route v5.2,
+      so it goes DIRECT to the operator AND to control (the net for a control that is down). _close_watch_begin
+      stamps the first attempt (this module's seam, _epoch_now) before the live pass; _close_watch_end, after it,
+      clears the stamps on a confirmed fill and otherwise pages once the 90 s are up. A close not retried for
+      CLOSE_WATCH_GAP_S (60 s: the trigger went away before any order started) starts its clock again. Both run
+      after / around _confirm_and_book_live_exit, read only the record (no broker call, no feed read), are wrapped,
+      and return nothing: the FillResult, every order, price, wait and retry are unchanged; paper never reaches them
+      (a paper box never pages it). Gate tests/check_alert_direct.py A4-A7.
 v5.30  2026-11-27  OTV5 r169 (CLOCK.1; the OTVpro GAUNTLET read 2026-11-27, REC-20261127-2; the operator, 2026-11-26: "Yes,
       we should be using idle time for productivity") — EVERY EXIT DECISION READS THE MODULE'S CLOCK SEAM. _evaluate_park
       took its minute (the delta floor from 11:30, the 15:45 close, and the `now` handed to the X1 stop's completed-bar
@@ -1222,6 +1236,9 @@ _telemetry_logged: set = set()
 # LOST_CLOSE_GRACE_S (an order still in flight), then a fresh close posts only while the broker still HOLDS the position.
 LOST_CLOSE_TAG = "LOST:"
 LOST_CLOSE_GRACE_S = 10.0
+# r171 (ROUTE.3): the box's own page for a LIVE close still open 90 s after its first attempt (alert only)
+STILL_UNFILLED_S = 90.0
+CLOSE_WATCH_GAP_S = 60.0
 LOST_CLOSE_SLACK_S = 60.0
 
 
@@ -3808,8 +3825,64 @@ class ExitEngine:
         # to a bounded deadline, and returns confirmed=True with the REAL net
         # fill price — or confirmed=False (position stays open, retries and
         # escalates). See _confirm_and_book_live_exit and the Fable spec.
-        return self._stamp_exit_latency(
-            record, self._confirm_and_book_live_exit(record, reason, mark_price))
+        try:
+            self._close_watch_begin(record)                   # r171 (ROUTE.3): alert only, never touches the close
+        except Exception:                                      # noqa: BLE001
+            pass
+        _res = self._confirm_and_book_live_exit(record, reason, mark_price)
+        try:
+            self._close_watch_end(record, _res, reason, mark_price)
+        except Exception:                                      # noqa: BLE001
+            pass
+        return self._stamp_exit_latency(record, _res)
+
+    # r171 (ROUTE.3) — the 90 s net. Reads and writes only the record's in-memory _close_watch_* keys; never raises.
+    def _close_watch_begin(self, record: TradeRecord) -> None:
+        try:
+            if self.paper_trading:
+                return
+            now = _epoch_now()
+            first = record.get("_close_watch_first")
+            last = record.get("_close_watch_last")
+            if first is None or (last is not None and now - float(last) > CLOSE_WATCH_GAP_S):
+                record["_close_watch_first"] = now
+        except Exception:                                      # noqa: BLE001
+            pass
+
+    def _close_watch_end(self, record: TradeRecord, result, reason: str, mark_price) -> None:
+        try:
+            if self.paper_trading:
+                return
+            if result is not None and getattr(result, "confirmed", False):
+                record.pop("_close_watch_first", None)
+                record.pop("_close_watch_last", None)
+                return
+            now = _epoch_now()
+            record["_close_watch_last"] = now
+            first = record.get("_close_watch_first")
+            if first is None or now - float(first) < STILL_UNFILLED_S:
+                return
+            tid = str(record.get("trade_id") or "")
+            if not tid or (tid, "still-unfilled") in self._live_exit_alerted:
+                return
+            total = int(record.get("contracts") or 0)
+            done = sum(float(q) for q, _ in (record.get("_live_exit_fills") or []))
+            ids = [str(x) for x in (record.get("_live_exit_posted_ids") or [])]
+            cur = record.get("_live_exit_order_id")
+            if cur is not None and str(cur) not in ids:
+                ids.append(str(cur))
+            lim = record.get("_exit_last_limit")
+            mk = ("%.2f" % float(mark_price)) if mark_price is not None else "none"
+            when = datetime.fromtimestamp(float(first), _ET).strftime("%H:%M:%S")
+            self._alert_live_exit_once(
+                tid, "still-unfilled",
+                f"LIVE close STILL NOT FILLED after {STILL_UNFILLED_S:.0f} s {tid[:8]} ({reason}): "
+                f"{total - int(done)} of {total} contract(s) still OPEN; close order(s) "
+                f"{', '.join(ids) if ids else 'none posted'}; mark {mk}"
+                f"{'; last limit %.2f' % float(lim) if lim else ''}; first attempt {when} ET "
+                f"({now - float(first):.0f} s ago); the box keeps retrying")
+        except Exception as exc:                               # noqa: BLE001
+            logger.warning(f"close watch failed ({type(exc).__name__}) - alert only, the close is unaffected")
 
     def _stamp_exit_latency(self, record: TradeRecord,
                             result: FillResult) -> FillResult:
