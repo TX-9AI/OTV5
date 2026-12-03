@@ -1,0 +1,3 @@
+# SPX goes cash last (after QQQ, ~2026-12-07); its PARK stays on the paper wall until the operator enables it on the cash side (the operator, 2026-11-25: "I want park paperwalled until we enable it on the cash side, which is potentially January, if ever").
+# On a paper box paper_only trades exactly as on (no change while SPX is paper); on the live box PARK paper-trades behind the wall. OTV5 r172 (BOXF.6); docs/ROUTING.md.
+park = paper_only  # SPX: PARK paper on the wall (zero broker calls, outside the cash cap) until the operator enables it

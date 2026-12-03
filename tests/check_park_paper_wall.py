@@ -1,6 +1,15 @@
 #!/usr/bin/env python3
 """
-tests/check_park_paper_wall.py  v5.1
+tests/check_park_paper_wall.py  v5.2
+v5.2  2026-11-28  OTV5 r172 (BOXF.6) — SPX GETS ITS OWN FILE, deploy/box_flags/SPX `park = paper_only` (the operator,
+      2026-11-25: "I want park paperwalled until we enable it on the cash side, which is potentially January, if ever";
+      SPX goes cash last). W11 now reads BOTH real files (QQQ park = on since r165 PARK-LIVE.1; SPX park = paper_only;
+      nothing refused). NEW W12: the same checker re-runs itself as a child with OT_INSTRUMENT=SPX (`--symbol SPX`:
+      every fixture symbol is SPX and the
+      paper_only fixture IS the real deploy/box_flags/SPX text), and the child's W1 (the lane), W2 (a full PARK day on a
+      LIVE box with ZERO broker calls), W7 (a PAPER box: the real SPX file books byte for byte what `park = on` books),
+      W8, W9 and W10 must PASS. Born red on r169 at W11 and W12 (no SPX file: park reads on, W12's child W7 has nothing
+      to compare and W1/W2 route LIVE).
 v5.1  2026-11-29  OTV5 r165 (PARK-LIVE.1) — W11 RE-POINTED: QQQ's PARK GOES LIVE (the operator, 2026-11-29: "Yes" to QQQ
       PARK LIVE for Monday's first cash session; "I'm aware about losing money during a few park sessions. It's edge
       comes from winners being able to absorb the losers over a number of sessions"). The real deploy/box_flags/QQQ
@@ -79,7 +88,8 @@ from zoneinfo import ZoneInfo
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-os.environ["OT_INSTRUMENT"] = "QQQ"
+SYM = sys.argv[sys.argv.index("--symbol") + 1].upper() if "--symbol" in sys.argv else "QQQ"   # v5.1 (W12)
+os.environ["OT_INSTRUMENT"] = SYM
 _TD = tempfile.mkdtemp(prefix="check_park_paper_wall_")
 FEED = os.path.join(_TD, "f.db")
 for _k, _f in (("OT_TRADES_DB", "t.db"), ("OT_DERIVED_DB", "d.db"), ("OT_FEED_DB", "f.db"),
@@ -120,10 +130,10 @@ def _feed(o930=700.0, c1030=702.1, c1100=702.4, prev_close=699.0):
               "ts_epoch_ms))")
     c.execute("DELETE FROM candles")
     c.executemany("INSERT INTO candles VALUES (?,?,?,?,?,?,?,?)", [
-        ("QQQ", "1m", _ms(DAY, 9, 30), o930, o930 + .1, o930 - .1, o930 + .05, 1),
-        ("QQQ", "1m", _ms(DAY, 10, 30), c1030, c1030 + .1, c1030 - .1, c1030, 1),
-        ("QQQ", "1m", _ms(DAY, 11, 0), c1100, c1100 + .1, c1100 - .1, c1100, 1),
-        ("QQQ", "1m", _ms(PREV, 15, 59), 1, 1, 1, prev_close, 1)])
+        (SYM, "1m", _ms(DAY, 9, 30), o930, o930 + .1, o930 - .1, o930 + .05, 1),
+        (SYM, "1m", _ms(DAY, 10, 30), c1030, c1030 + .1, c1030 - .1, c1030, 1),
+        (SYM, "1m", _ms(DAY, 11, 0), c1100, c1100 + .1, c1100 - .1, c1100, 1),
+        (SYM, "1m", _ms(PREV, 15, 59), 1, 1, 1, prev_close, 1)])
     c.commit()
     c.close()
 
@@ -135,7 +145,7 @@ class K:
         self.delta = delta if delta is not None else (0.5 if side == "C" else -0.5)
         self.iv, self.theta = 0.2, -0.05
         self.option_type = side
-        self.symbol = f"QQQ   {expiry.replace('-', '')[2:]}{side}{int(strike * 1000):08d}"
+        self.symbol = f"{SYM:<6}{expiry.replace('-', '')[2:]}{side}{int(strike * 1000):08d}"
         self.streamer_symbol = self.symbol
 
 
@@ -246,12 +256,12 @@ def main():
 
     def flags(text):
         """freeze the process's box flags to a fixture file holding `text` (None: no file, the defaults)."""
-        p = os.path.join(FL, "QQQ_%d" % len(os.listdir(FL)))
+        p = os.path.join(FL, SYM + "_%d" % len(os.listdir(FL)))
         if text is not None:
             with open(p, "w", encoding="utf-8") as fh:
                 fh.write(text)
         BF.reset()
-        BF._EFFECTIVE["flags"] = BF.load("QQQ", path=p)
+        BF._EFFECTIVE["flags"] = BF.load(SYM, path=p)
         return BF._EFFECTIVE["flags"]
 
     real = {"now_et": TU.now_et, "now_utc": TU.now_utc}
@@ -377,7 +387,7 @@ def main():
         sw = pin(fire_dt)
         try:
             return Park().generate_signal(price_now=702.4, now_et="11:01", chain=Chain(D, 700, 705, 1.58, 1.62),
-                                          prior_close=699.0, day=DAY, symbol="QQQ")
+                                          prior_close=699.0, day=DAY, symbol=SYM)
         finally:
             unpin(sw)
 
@@ -385,6 +395,8 @@ def main():
         return Chain(D, 700, 705, round(mark - 0.02, 2), round(mark + 0.02, 2), delta)
 
     PAPER_ONLY = "park = paper_only  # fixture\n"
+    if SYM != "QQQ":                     # v5.1 (W12 child): the fixture IS the real box file of this symbol
+        PAPER_ONLY = open(BF.path_for(SYM), encoding="utf-8").read()
     flags(PAPER_ONLY)
 
     # ── W1 the lane ─────────────────────────────────────────────────────────
@@ -419,7 +431,7 @@ def main():
                and RT.route("RunawayContinuation", False) == RT.LIVE
                and " · park=paper_only (walled on a live box)" in b_live
                and " · park=paper_only · " in line
-               and route_lines == ["[route] QQQ LIVE box: park=paper_only -> PAPER (walled on a live box) "
+               and route_lines == [f"[route] {SYM} LIVE box: park=paper_only -> PAPER (walled on a live box) "
                                    "(execution/order_router; docs/ROUTING.md)"])
         d1 = f"state={PS.state('PARK')} live={b_live[-120:]} line={line[-160:]} route={route_lines}"
     except Exception as exc:                                    # noqa: BLE001
@@ -543,7 +555,7 @@ def main():
                           strike=702.0, expiry=expiry, contracts=3, entry_premium=1.60, total_cost=480.0,
                           max_loss=480.0, stop_premium=0.0, underlying_entry=702.4,
                           option_symbol=K(702.0, 1, 1, expiry, "C").symbol,
-                          order_id="PAPER-X" if paper else "LIVE-X", paper_trade=paper, symbol="QQQ", status="open")
+                          order_id="PAPER-X" if paper else "LIVE-X", paper_trade=paper, symbol=SYM, status="open")
         TL._trade_logger.log_entry(rec)
         return rec
 
@@ -1046,12 +1058,27 @@ def main():
     # ── W11 the real QQQ file ───────────────────────────────────────────────
     real_q = BF.load("QQQ")
     real_s = BF.load("SPX")
-    check("W11 the real QQQ box file reads park = on (r165 PARK-LIVE.1: PARK routes LIVE on the live box), nothing "
-          "refused; SPX runs on the defaults (park on)",
+    check("W11 the real QQQ box file reads park = on (r165 PARK-LIVE.1: PARK routes LIVE on the live box) and the real "
+          "SPX file reads park = paper_only (v5.2: SPX has its file), nothing refused",
           real_q.values.get("park") == "on" and not real_q.problems and real_q.status == "ok"
           and RT is not None and RT.route("PARK", False, real_q.values.get("park")) == RT.LIVE
-          and real_s.status == "missing" and real_s.values.get("park") == "on",
+          and real_s.values.get("park") == "paper_only" and not real_s.problems and real_s.status == "ok",
           f"QQQ={real_q.values} {real_q.problems} SPX={real_s.status} {real_s.values}")
+
+    # ── W12 (v5.1) SPX: the same checker as a child, OT_INSTRUMENT=SPX, the real SPX file as the fixture ──
+    if SYM == "QQQ":
+        import subprocess
+        ch = subprocess.run([sys.executable, os.path.abspath(__file__), "--symbol", "SPX"], capture_output=True,
+                            text=True, timeout=900, cwd=ROOT,
+                            env={k: v for k, v in os.environ.items() if k != "OT_INSTRUMENT"})
+        need = ("W1", "W2", "W7", "W8", "W9", "W10")
+        got = {ln.split()[1]: ln.split()[0] for ln in ch.stdout.splitlines()
+               if ln.strip().startswith(("PASS", "FAIL")) and len(ln.split()) > 1}
+        miss = [w for w in need if got.get(w) != "PASS"]
+        check("W12 SPX (a child with OT_INSTRUMENT=SPX, the real SPX box file as its flags): PARK routes to the "
+              "paper wall on a LIVE box with zero broker calls (W1, W2) and a PAPER box books byte for byte what "
+              "park = on books (W7); W8-W10 hold", not miss and "check_park_paper_wall" in ch.stdout,
+              f"not PASS: {miss} rc={ch.returncode} {ch.stdout[-600:]} {ch.stderr[-300:]}")
 
     PMM.get_risk_manager = s_pm_grm
     OG.clear_to_post, BP.affordable = s_ctp, s_aff
@@ -1061,7 +1088,7 @@ def main():
         return 1
     print("GREEN — on a LIVE box park = paper_only paper-trades PARK on the wall (zero broker calls, out of reconcile, "
           "the startup cancel, the order guard, buying power and the cash cap), an open row keeps its lane, the cash "
-          "Runaway path is byte-identical, and a paper box reads paper_only as on (W1-W11)")
+          "Runaway path is byte-identical, and a paper box reads paper_only as on (W1-W12; W12: SPX)")
     return 0
 
 
