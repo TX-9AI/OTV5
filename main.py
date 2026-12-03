@@ -1,5 +1,14 @@
 """
-main.py  v5.44
+main.py  v5.45
+v5.45  2026-12-03  OTV5 r173 (LOG.3; log only) — THE ONE-PER-SESSION LATCH WARNING IS LOGGED ONCE PER STATE CHANGE, THEN
+      AT MOST EVERY LATCH_WARN_REPEAT_S (30 min) WHILE THE STATE HOLDS (REC-20261202-2; the operator, 2026-12-02: "Yes to
+      the alert fix"). On 12-02 QQQ wrote "one-per-session: PARK already FILLED live this session (latched before
+      booking)" 1,140 times 11:01:37-16:05:13 ET and the RunawayContinuation twin 1,466 times: _one_per_session_used is
+      read every entry tick. _latch_warn keys on the strategy; its state is (branch, ET date) for the latch line and the
+      ADOPTED-slot line; any other return clears it, so the next latch logs at once. The first line's text is unchanged;
+      a repeat appends "(unchanged since HH:MM:SS ET; N identical checks not logged)". The "check failed CLOSED" line is
+      not throttled. The returned booleans, the trades.db reads, routing, orders and broker calls are unchanged; the
+      throttle never raises (on its own failure it logs as before). Gate tests/check_latch_warn_throttle.py L1-L8.
 v5.44  2026-12-01  OTV5 r171 (ROUTE.3; alert only) — after the startup alert, notifications.alert_route
       start_control_watch() (a managed box pages once when control has not acked its alerts for 180 s of RTH, once
       when it is back); _intraday_adopt and _reconcile_with_broker pass send_adopted_alert(paper=state.paper_trading)
@@ -5086,25 +5095,63 @@ def _x1_arm(eng) -> None:
     eng._x1_armed = True
 
 
+# r173 (LOG.3; log only) — the latch warnings below are read every entry tick while the state holds (12-02 QQQ: 1,140
+# identical PARK lines). _latch_warn logs a line when its (branch, ET date) state for that strategy changes, then at most
+# every LATCH_WARN_REPEAT_S while it holds. _latch_clock is the throttle's seam (monotonic; the gate pins it).
+LATCH_WARN_REPEAT_S = 30 * 60                    # N: one repeat line per 30 min per strategy while the state holds
+_LATCH_WARN = {}                                 # strategy -> [state, last logged (clock), first logged ET, suppressed]
+_latch_clock = time.monotonic
+
+
+def _latch_warn(strategy: str, state, msg: str, *args) -> None:
+    """Log `msg % args` at WARNING when `state` differs from the last one logged for `strategy`, or when
+    LATCH_WARN_REPEAT_S has passed since; otherwise count it as suppressed. state None clears (logs nothing).
+    Log only, never raises: on its own failure it logs the line as before."""
+    try:
+        if state is None:
+            _LATCH_WARN.pop(strategy, None)
+            return
+        now = _latch_clock()
+        cur = _LATCH_WARN.get(strategy)
+        if cur is not None and cur[0] == state:
+            if now - cur[1] < LATCH_WARN_REPEAT_S:
+                cur[3] += 1
+                return
+            n, since = cur[3], cur[2]
+            cur[1], cur[3] = now, 0
+            logger.warning(msg + " (unchanged since %s ET; %d identical checks not logged)", *args, since, n)
+            return
+        _LATCH_WARN[strategy] = [state, now, now_et().strftime("%H:%M:%S"), 0]
+    except Exception:                                           # noqa: BLE001
+        if state is None:
+            return
+    logger.warning(msg, *args)
+
+
 def _one_per_session_used(strategy: str) -> bool:
     """r179 — the durable session cap. True when this strategy has already
     entered a trade this ET session on this box (open OR closed), read from
     trades.db so five restarts cannot re-arm it. Fails closed.
     r164 (RUN.12): on a LIVE box also True when this process confirmed a live fill of it today (the latch, even if its
-    booking raised) and, for Runaway and (r165 PARK-LIVE.1) PARK, when today holds an ADOPTED row on this box."""
+    booking raised) and, for Runaway and (r165 PARK-LIVE.1) PARK, when today holds an ADOPTED row on this box.
+    r173 (LOG.3): its two warnings go through _latch_warn (once per state change, then every LATCH_WARN_REPEAT_S)."""
     _live = _X1.get("live") is True
     if _live and (strategy, _x1_day()) in _LIVE_FILLED:
-        logger.warning("one-per-session: %s already FILLED live this session (latched before booking)", strategy)
+        _latch_warn(strategy, ("latched", _x1_day()),
+                    "one-per-session: %s already FILLED live this session (latched before booking)", strategy)
         return True
     try:
         from database.trade_logger import get_trade_logger
         _tl = get_trade_logger()
         if _tl.count_today(strategy) >= 1:
+            _latch_warn(strategy, None, "")
             return True
         if _live and strategy in _X1_ADOPTED_COUNTS and _tl.count_today("ADOPTED") >= 1:
-            logger.warning("one-per-session: an ADOPTED position was taken on this box today - it is %s's slot",
-                           strategy)
+            _latch_warn(strategy, ("adopted", _x1_day()),
+                        "one-per-session: an ADOPTED position was taken on this box today - it is %s's slot",
+                        strategy)
             return True
+        _latch_warn(strategy, None, "")
         return False
     except Exception as exc:                                    # noqa: BLE001
         logger.warning("one-per-session check failed CLOSED for %s: %s",
