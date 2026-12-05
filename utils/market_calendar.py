@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-utils/market_calendar.py  v5.1
+utils/market_calendar.py  v5.2
+v5.2  2026-11-28  OTV5 r175 (CAL.1) — NYSE TRADES THE FRIDAY BEFORE A SATURDAY NEW YEAR'S DAY: 2027-12-31, 2032-12-31, 2038-12-31 and 2049-12-31 leave US_MARKET_HOLIDAYS (246 closures 2026-2050, was 250). NYSE Rule 7.2: a holiday on a Saturday is observed the Friday before "unless unusual business conditions exist, such as the ending of a monthly or the yearly accounting period"; NYSE's 2028 calendar: "Because the holiday falls on Saturday, January 1, 2028, no New Year's Day holiday is observed." Open 2021-12-31 and 2010-12-31; pandas_market_calendars XNYS agrees. Found by OTVpro (U02 F-CAL-1), confirmed CTL-0006. Selftest M7 inverted (2027-12-31 IS a trading day), NEW M7b (2027-12-24 and 2027-06-18 stay closed). No other date moves; every session 2026-11-30..2027-12-30 answers as before.
 v5.1  2026-11-22  OTV5 r145 (HALF.1) — TEXT ONLY: a half day is still a session (is_trading_day True, the boxes wake and record data) and OPENS NOTHING: utils/time_utils.no_entries_today() reads is_half_day() and entries_open() / risk/session_guard.can_enter refuse every entry all session. The operator, 2026-11-22: "Yes, just treat them as bank holidays. No trading." No date, list or function changes.
 v5.0  2026-10-25  OTV5 r7 (SPLIT.1) — HEADER RESET AT THE LINEAGE SPLIT. Every entry below this line is the predecessor's history (cited by its own prefix); from here each change to this file counts v5.1, v5.2, ...
 v1.3  2026-10-11  OTV4TEST r268 (mirror of otv4 r478) / DEP.12 - EARLY CLOSES. EARLY_CLOSES (52 sessions,
@@ -96,9 +97,9 @@ ET = ZoneInfo("America/New_York")
 # Anything sourced from a generic `holidays` package would close on both. That
 # is the concrete reason these are written out.
 #
-# ⚠️ NOTE 2027-12-31: New Year's Day 2028 falls on a Saturday, so the observed
-# close lands in the PREVIOUS year. A list organised by year is exactly where
-# that gets missed; it is generated, so it is not.
+# ⚠️ NOTE (r175 CAL.1) A SATURDAY NEW YEAR'S DAY IS NOT OBSERVED: the Friday before is 12-31, a year-end, and
+# NYSE Rule 7.2 keeps the exchange open on it (NYSE 2028: "no New Year's Day holiday is observed"). So 2027-12-31,
+# 2032-12-31, 2038-12-31 and 2049-12-31 are TRADING days. Every other Saturday holiday still moves to the Friday.
 #
 # ⚠️ AD-HOC CLOSURES ARE NOT HERE AND CANNOT BE COMPUTED - presidential
 # funerals (Carter 2025-01-09, Bush 2018-12-05), 9/11, Hurricane Sandy. They
@@ -129,7 +130,6 @@ US_MARKET_HOLIDAYS = {
     "2027-11-25",  # Thanksgiving
     "2027-12-24",  # Christmas (observed)
     # 2028
-    "2027-12-31",  # New Year's Day (observed)
     "2028-01-17",  # MLK Jr. Day
     "2028-02-21",  # Presidents' Day
     "2028-04-14",  # Good Friday
@@ -184,7 +184,6 @@ US_MARKET_HOLIDAYS = {
     "2032-11-25",  # Thanksgiving
     "2032-12-24",  # Christmas (observed)
     # 2033
-    "2032-12-31",  # New Year's Day (observed)
     "2033-01-17",  # MLK Jr. Day
     "2033-02-21",  # Presidents' Day
     "2033-04-15",  # Good Friday
@@ -250,7 +249,6 @@ US_MARKET_HOLIDAYS = {
     "2038-11-25",  # Thanksgiving
     "2038-12-24",  # Christmas (observed)
     # 2039
-    "2038-12-31",  # New Year's Day (observed)
     "2039-01-17",  # MLK Jr. Day
     "2039-02-21",  # Presidents' Day
     "2039-04-08",  # Good Friday
@@ -371,7 +369,6 @@ US_MARKET_HOLIDAYS = {
     "2049-11-25",  # Thanksgiving
     "2049-12-24",  # Christmas (observed)
     # 2050
-    "2049-12-31",  # New Year's Day (observed)
     "2050-01-17",  # MLK Jr. Day
     "2050-02-21",  # Presidents' Day
     "2050-04-08",  # Good Friday
@@ -540,8 +537,10 @@ def _selftest() -> int:
        "a forgotten refresh costs armed mornings, never a dark fleet")
     ck("M4b and a weekend beyond coverage is still closed",
        not is_trading_day(D(2055, 3, 13)))
-    ck("M7  2027-12-31 is closed — NYD 2028 is a Saturday, observed in the "
-       "PREVIOUS year", not is_trading_day(D(2027, 12, 31)))
+    ck("M7  2027-12-31 is a TRADING day — NYD 2028 is a Saturday and is not observed (NYSE Rule 7.2, r175 CAL.1)",
+       is_trading_day(D(2027, 12, 31)) and is_trading_day(D(2032, 12, 31)))
+    ck("M7b 2027-12-24 and 2027-06-18 stay closed (Saturday holidays observed the Friday before)",
+       not is_trading_day(D(2027, 12, 24)) and not is_trading_day(D(2027, 6, 18)))
     ck("M8  2028 is covered — the old cliff", is_trading_day(D(2028, 1, 3))
        and not is_trading_day(D(2028, 1, 17)), "MLK 2028")
     ck("M5  coverage() now reaches 2050", coverage() == (2026, 2050),

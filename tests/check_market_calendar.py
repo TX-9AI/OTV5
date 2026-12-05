@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-tests/check_market_calendar.py  v5.0
+tests/check_market_calendar.py  v5.1
+v5.1  2026-11-28  OTV5 r175 (CAL.1) — THE RULE IS NYSE'S FOR NEW YEAR'S TOO: _observed() gives NO observance for a Saturday January 1 (Rule 7.2's year-end exception; NYSE 2028: "no New Year's Day holiday is observed"), every other Saturday holiday still moves to the Friday. C4 inverted: 2027-12-31, 2032-12-31, 2038-12-31, 2049-12-31 are NOT listed and is_trading_day is True on each. NEW C4b, an OUTSIDE source: NYSE's published 2026-2028 closures and early closes (nyse.com/markets/hours-calendars, read 2026-11-28; CTL-0006) must equal the list's 2026-2028 slice; C4c: where pandas_market_calendars is importable, XNYS agrees with the list on every weekday 2026-2050 (else NOT RUN, said). Born red on r167 at C1, C4 and C4b.
 v5.0  2026-10-25  OTV5 r7 (SPLIT.1) — HEADER RESET AT THE LINEAGE SPLIT. Every entry below this line is the predecessor's history (cited by its own prefix); from here each change to this file counts v5.1, v5.2, ...
 v1.1  2026-10-11  OTV4TEST r268 (mirror of otv4 r478) / DEP.12 — EARLY CLOSES ARE VERIFIED THE SAME WAY. C6/C7
 regenerate the 13:00 sessions from the NYSE rules (day after Thanksgiving; July 3
@@ -78,12 +79,13 @@ def _easter(y):
     return d.date(y, mo, da)
 
 
-def _observed(x):
+def _observed(x, nyd=False):
     # ⚠️ NYSE's rule, not the federal one. Columbus Day and Veterans Day are
     # federal holidays and the exchange TRADES — a generic `holidays` package
     # would close on both.
     if x.weekday() == 5:
-        return x - d.timedelta(1)
+        # r170 (CAL.1): Rule 7.2 — a Saturday NEW YEAR'S DAY is not observed (the Friday before is a year-end)
+        return None if nyd else x - d.timedelta(1)
     if x.weekday() == 6:
         return x + d.timedelta(1)
     return x
@@ -91,11 +93,24 @@ def _observed(x):
 
 def rules_for(y: int) -> set:
     return {x.isoformat() for x in {
-        _observed(d.date(y, 1, 1)), _nth(y, 1, 0, 3), _nth(y, 2, 0, 3),
+        _observed(d.date(y, 1, 1), nyd=True), _nth(y, 1, 0, 3), _nth(y, 2, 0, 3),
         _easter(y) - d.timedelta(2), _last(y, 5, 0),
         _observed(d.date(y, 6, 19)), _observed(d.date(y, 7, 4)),
         _nth(y, 9, 0, 1), _nth(y, 11, 3, 4), _observed(d.date(y, 12, 25)),
-    }}
+    } if x is not None}
+
+
+# r170 (CAL.1) — THE OUTSIDE SOURCE. NYSE's published calendar, nyse.com/markets/hours-calendars, read 2026-11-28
+# (CTL-0006): full closures and 13:00 early closes, 2026-2028. Typed, never generated: the rules above cannot check it.
+NYSE_PUBLISHED_CLOSED = {
+    "2026-01-01", "2026-01-19", "2026-02-16", "2026-04-03", "2026-05-25", "2026-06-19", "2026-07-03", "2026-09-07",
+    "2026-11-26", "2026-12-25",
+    "2027-01-01", "2027-01-18", "2027-02-15", "2027-03-26", "2027-05-31", "2027-06-18", "2027-07-05", "2027-09-06",
+    "2027-11-25", "2027-12-24",
+    "2028-01-17", "2028-02-21", "2028-04-14", "2028-05-29", "2028-06-19", "2028-07-04", "2028-09-04", "2028-11-23",
+    "2028-12-25",                                   # 2028: no New Year's Day holiday is observed
+}
+NYSE_PUBLISHED_EARLY = {"2026-11-27", "2026-12-24", "2027-11-26", "2028-07-03", "2028-11-24"}
 
 
 def early_rules_for(y: int) -> set:
@@ -140,8 +155,30 @@ def main() -> int:
           not (generated - listed_in), f"missing: {sorted(generated - listed_in)}")
     check("C3  coverage runs at least 5 years ahead of today",
           hi >= d.date.today().year + 5, f"covers {lo}-{hi}")
-    check("C4  the 2027-12-31 spill-in is present (NYD 2028 is a Saturday)",
-          "2027-12-31" in listed)
+    _four = ("2027-12-31", "2032-12-31", "2038-12-31", "2049-12-31")
+    check("C4  a Saturday New Year's Day is not observed: 2027-12-31, 2032-12-31, 2038-12-31, 2049-12-31 are NOT "
+          "listed and are trading days (NYSE Rule 7.2; r175 CAL.1)",
+          not (set(_four) & listed) and all(mc.is_trading_day(d.date.fromisoformat(x)) for x in _four),
+          f"listed: {sorted(set(_four) & listed)}")
+    _cl = {x for x in listed if "2026" <= x[:4] <= "2028"}
+    _ea = {x for x in (getattr(mc, "EARLY_CLOSES", {}) or {}) if "2026" <= x[:4] <= "2028"}
+    check("C4b the list's 2026-2028 closures and early closes equal NYSE's PUBLISHED calendar (an outside source)",
+          _cl == NYSE_PUBLISHED_CLOSED and _ea == NYSE_PUBLISHED_EARLY,
+          f"list-only {sorted(_cl - NYSE_PUBLISHED_CLOSED)} nyse-only {sorted(NYSE_PUBLISHED_CLOSED - _cl)} "
+          f"early list-only {sorted(_ea - NYSE_PUBLISHED_EARLY)} nyse-only {sorted(NYSE_PUBLISHED_EARLY - _ea)}")
+    try:
+        import pandas_market_calendars as _pmc
+        _days = {x.date().isoformat() for x in _pmc.get_calendar("XNYS").schedule(
+            start_date="%d-01-01" % lo, end_date="%d-12-31" % hi).index}
+    except Exception:                                  # noqa: BLE001 — optional cross-check
+        _days = None
+    if _days is None:
+        print("  NOTE  C4c NOT RUN — pandas_market_calendars not importable (a skip, not a pass)")
+    else:
+        _wk = [d.date(lo, 1, 1) + d.timedelta(i) for i in range((d.date(hi, 12, 31) - d.date(lo, 1, 1)).days + 1)]
+        _bad = [x.isoformat() for x in _wk if x.weekday() < 5 and mc.is_trading_day(x) != (x.isoformat() in _days)]
+        check("C4c pandas_market_calendars XNYS agrees with the list on every weekday %d-%d" % (lo, hi),
+              not _bad, f"disagree: {_bad[:6]}")
     # ⚠️ REPORTED, NOT ASSERTED. A hand-added closure is the operator's call;
     # this makes it visible so it cannot accumulate unnoticed.
     print(f"  NOTE  AD_HOC_CLOSURES: {sorted(mc.AD_HOC_CLOSURES) or 'none'}")
