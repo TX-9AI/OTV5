@@ -1,5 +1,17 @@
 """
-main.py  v5.45
+main.py  v5.46
+v5.46  2026-12-04  OTV5 r176 (FEED.16; alert only; INCIDENT BLIND_20261203, REC-20261203-9 the box half) — AN OPEN BLIND
+      EPISODE IS RAISED AGAIN: once past BLIND_LIVE_CRIT_S (120 s) on a LIVE box, then every BLIND_RERAISE_EVERY_S
+      (15 min) in RTH on every box. 2026-12-03 NFLX (LIVE) and SPX were blind 09:37-15:45 and each sent ONE BOT IS
+      BLIND page (blind 45s, no open positions; "not paged twice", BLIND.1), so control's triage saw one event, restarted
+      the feed once and had nothing more to act on. _blind_reraise(state, now) runs at the end of _check_blindness
+      while the latch is alerted: a LIVE box (state.paper_trading false) gets ONE page once the latch has been blind
+      > 120 s - critical by notifications/alert_route v5.3 (direct + control) - and every box gets a page each 15 min
+      the episode stays open in RTH (LIVE: critical; paper: routed to control, which re-runs its recovery). Each is
+      the same BOT IS BLIND page with "STILL BLIND N min (re-raise k)" (alert_manager v5.7, meta reraise); the open
+      positions are read as the first page reads them. A new episode (the latch's start moved) starts over; RECOVERED
+      or outside RTH sends nothing. Record only: no entry, exit, order, broker call or position change; it never raises
+      (any fault is one log line). Gate tests/check_blind_live_critical.py B2-B5.
 v5.45  2026-12-03  OTV5 r173 (LOG.3; log only) — THE ONE-PER-SESSION LATCH WARNING IS LOGGED ONCE PER STATE CHANGE, THEN
       AT MOST EVERY LATCH_WARN_REPEAT_S (30 min) WHILE THE STATE HOLDS (REC-20261202-2; the operator, 2026-12-02: "Yes to
       the alert fix"). On 12-02 QQQ wrote "one-per-session: PARK already FILLED live this session (latched before
@@ -5998,6 +6010,62 @@ def _check_blindness(state: BotState):
         get_alert_manager().send_sight_restored_alert(
             instrument, state.blind_latch.last_outage_s,
             state.blind_latch.last_outage_cause)
+
+    _blind_reraise(state)          # r176 (FEED.16): an open episode is raised again (never raises)
+
+
+BLIND_RERAISE_EVERY_S = 15 * 60      # r176 (FEED.16): an open blind episode is raised again this often in RTH
+
+
+def _blind_reraise(state, now: Optional[float] = None) -> Optional[int]:
+    """r176 (FEED.16) — raise an OPEN blind episode again (the latch alerted, no RECOVERED yet), in RTH only.
+
+    A LIVE box: ONE page once the latch has been blind > alert_route.BLIND_LIVE_CRIT_S (120 s) - critical there,
+    direct + control. Every box: one page per BLIND_RERAISE_EVERY_S (15 min) after the episode's last page. Each is
+    send_blind_alert(..., reraise=k). -> k when a page was sent this call, else None. The bookkeeping lives in
+    state.blind_reraise = {"since", "last", "n", "crit"}; a new episode (the latch's start moved) starts over.
+    NEVER RAISES and touches nothing but that dict and the alert: no order, position or broker call."""
+    try:
+        latch = getattr(state, "blind_latch", None)
+        if latch is None or not latch.is_alerted:
+            state.blind_reraise = None
+            return None
+        now = time.time() if now is None else now
+        blind_for = float(latch.blind_for_s(now))
+        since = round(now - blind_for, 3)
+        rr = getattr(state, "blind_reraise", None)
+        if not isinstance(rr, dict) or abs(float(rr.get("since", 0.0)) - since) > 1.0:
+            rr = state.blind_reraise = {"since": since, "last": now, "n": 0, "crit": False}
+        from datetime import datetime as _dt
+        from utils.time_utils import ET as _ET
+        if not is_rth(_dt.fromtimestamp(now, _ET)):
+            return None
+        from notifications.alert_route import BLIND_LIVE_CRIT_S
+        live = not bool(getattr(state, "paper_trading", True))
+        due_crit = live and not rr["crit"] and blind_for > float(BLIND_LIVE_CRIT_S)
+        if not due_crit and now - float(rr["last"]) < BLIND_RERAISE_EVERY_S:
+            return None
+        rr["n"] += 1
+        rr["last"] = now
+        if live and blind_for > float(BLIND_LIVE_CRIT_S):
+            rr["crit"] = True
+        try:
+            open_rows = get_trade_logger().get_open_trades_live()
+            descs = [getattr(r, "position_desc", None) or str(r) for r in open_rows]
+        except Exception as e:                                    # noqa: BLE001
+            logger.error(f"blind re-raise: open-position read failed: {e}")
+            descs = ["position read FAILED — check manually"]
+        get_alert_manager().send_blind_alert(
+            os.environ.get("OT_INSTRUMENT", INSTRUMENT), latch.snapshot or {}, open_positions=descs,
+            paper=not live, blind_for_s=blind_for,
+            managing=getattr(state, "blind_managing", 0) if getattr(state, "blind_since", None) is not None else None,
+            reraise=rr["n"])
+        logger.warning("[blind] still blind after %.0fs - re-raised the BOT IS BLIND page (#%d%s)", blind_for,
+                       rr["n"], ", critical: a LIVE box" if live and blind_for > float(BLIND_LIVE_CRIT_S) else "")
+        return rr["n"]
+    except Exception as exc:                                       # noqa: BLE001
+        logger.error("[blind] re-raise failed: %s", exc)
+        return None
 
 
 _REHEARSAL_FLAG = os.path.join(os.path.dirname(LOG_FILE), "data", "REHEARSAL_OFF")

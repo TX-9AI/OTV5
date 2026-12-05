@@ -1,5 +1,15 @@
 """
-notifications/alert_route.py  v5.2
+notifications/alert_route.py  v5.3
+v5.3  2026-12-04  OTV5 r176 (FEED.16; INCIDENT BLIND_20261203; REC-20261203-9, the box half) — A LIVE BOX BLIND FOR MORE
+      THAN 120 s IN RTH IS AN EMERGENCY, EVEN WITH NO POSITION. 2026-12-03 NFLX (LIVE) was blind 09:37-15:45; its one
+      BOT IS BLIND page (blind 45s, no open positions) was routed to control as info and nothing escalated. is_critical:
+      code BLD whose meta says the box is LIVE (paper false - _paper_meta, the rule dtp alert_triage paper_box()
+      applies), not a drill, blind_for_s > BLIND_LIVE_CRIT_S (120 s) and in RTH (utils.time_utils.is_rth on the box's
+      clock) -> critical: sent direct AND written via=direct for control. The episode's first page (blind 45 s) is
+      unchanged (routed); main._blind_reraise sends the > 120 s page and re-raises an open episode every
+      BLIND_RERAISE_EVERY_S (15 min) in RTH (supersedes REC-20261203-3's n_open > 0 version: a BLIND with open live
+      positions was and stays critical by its words "GO TO TASTYTRADE NOW"). dtp alert_triage (r598 BLIND.2) classes
+      the same record BLIND_LIVE (critical). Alert only. Gate tests/check_blind_live_critical.py B1, B6.
 v5.2  2026-12-01  OTV5 r171 (ROUTE.3) — EMERGENCIES REACH THE OPERATOR FROM THE BOX EVEN WHEN CONTROL IS DOWN. The
       operator, 2026-12-01: "The routine ones should come from you & the emergency ones should come to us both at the
       same so if anything happens to you (AWS problem, etc) I won't be left in the dark". Record / alert only: no
@@ -88,6 +98,8 @@ CRITICAL_RE = re.compile(r"EMERGENCY|CATASTROPHIC|HALT|KILL[ _-]?SWITCH|DISK|REC
                          re.IGNORECASE)
 # v5.2 (ROUTE.3): ADP (an adopted position) is critical unless the record says the box is paper (dtp paper_box).
 CRITICAL_UNLESS_PAPER = frozenset({"ADP"})
+# v5.3 (r176, FEED.16): a BOT IS BLIND page (BLD) from a LIVE box blind longer than this, in RTH, is critical.
+BLIND_LIVE_CRIT_S = 120.0
 
 # v5.2 (ROUTE.3): the control heartbeat
 CONTROL_DOWN_PAGE_S = 180.0   # RTH seconds of a stale ack file before the box says so (once per outage)
@@ -128,10 +140,26 @@ def _paper_meta(meta) -> bool:
     return meta.get("paper") is True
 
 
+def blind_live_critical(code: str, meta: dict = None, now: float = None) -> bool:
+    """v5.3 (r176, FEED.16): a BLD page from a LIVE box (meta paper not true), not a drill, blind for more than
+    BLIND_LIVE_CRIT_S, in RTH. A missing or unreadable blind_for_s is not past the threshold. Never raises."""
+    try:
+        meta = meta or {}
+        if str(code or "").upper() != "BLD" or _paper_meta(meta) or meta.get("drill") is True:
+            return False
+        if float(meta.get("blind_for_s") or 0.0) <= float(BLIND_LIVE_CRIT_S):
+            return False
+        return _rth(time.time() if now is None else now)
+    except Exception:                                           # noqa: BLE001
+        return False
+
+
 def is_critical(code: str, text: str, meta: dict = None) -> bool:
     try:
         c = str(code or "").upper()
         if c in CRITICAL_CODES or CRITICAL_RE.search(str(text or "")):
+            return True
+        if blind_live_critical(c, meta):                                     # v5.3 (r176, FEED.16)
             return True
         return c in CRITICAL_UNLESS_PAPER and not _paper_meta(meta)         # v5.2 (ROUTE.3)
     except Exception:                                           # noqa: BLE001

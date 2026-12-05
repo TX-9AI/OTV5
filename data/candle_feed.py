@@ -1,5 +1,30 @@
 """
-data/candle_feed.py  v5.10
+data/candle_feed.py  v5.11
+v5.11 2026-12-04  OTV5 r176 (FEED.16) — A FAILED dxLink NODE RESTS ITS FULL 5 MIN, A FRESH DNS ANSWER BEATS A STALE LIST IN
+      RTH, AND A NODE WHOSE CERTIFICATE IS NOT dxFeed's IS DROPPED FOR THE DAY (INCIDENT BLIND_20261203; REC-20261203-7,
+      -8). 2026-12-03 09:37:34 ET node 129.153.134.53 (control's assignment for NFLX, LIVE, and SPX) dropped its sockets
+      and answered every upgrade 502 until the close; both boxes stayed blind until 15:45. (a) NodeBook.failed() wrote
+      {"failed": t} into the book and the very next choose() deleted it: the 14-day forget loop measured freshness by
+      seen / ok / reachable only, so an entry holding only a rest had max 0 and went at once, rest and all; the seed
+      re-added it un-rested. NFLX's and SPX's crc32 both landed on 52.6.43.252, a SEED node that no longer serves
+      dxFeed (TLS: certificate not valid for the host), re-picked every 50-70 s all day. NOW the forget loop never
+      deletes a node that is resting (failed / refused cooldown running) or dropped for today, so seed and fleet-list
+      nodes rest like any other. (b) The two live nodes the box resolved fresh from DNS at every dial (23.20.208.187,
+      54.92.131.205) were the LAST resort, behind 13 stale fleet / seed nodes (last seen 11-19..11-24, or never
+      stamped: the seed). NOW in RTH (and pre-open when no node passes its probe) the order is: control's assignment,
+      the last good node, then the FRESH nodes that are not resting - a DNS answer of this dial, or seen / connected /
+      probe-reachable within NODE_RECENT_S (24 h) on this box or any box (fleet list) - spread by crc32 over them,
+      then the stale ones (crc32), then the first DNS answer; the pre-open probe spread is unchanged, and with every
+      known node fresh the choice is r70's spread exactly. (c) A dial that fails TLS verification (CERTIFICATE_VERIFY_FAILED: the IP no
+      longer serves the dxFeed certificate) marks the node cert_bad for the ET day: never dialled again that day, not
+      even as control's assignment, and the next node is dialled in 1-5 s (CERT_MISMATCH line); a dial that fails at
+      TCP / TLS before any answer (ConnectError / ConnectTimeout) with an un-rested alternate known also redials in
+      1-5 s instead of the 3 -> 60 s ladder (each such node rests 5 min, so the walk is bounded by the known nodes).
+      An auth or protocol failure keeps the ladder. data/dxlink_nodes_seed.json: 52.6.43.252 and 184.195.238.144
+      removed (control's TLS check 2026-12-04: certificate not dxFeed's / no answer; control's probe has had them
+      unreachable since 11-12 / 11-09). Feed only: no trading, order, broker or alert change. Gate
+      tests/check_feed_node_rest.py N1-N8 (the 12-03 NFLX / SPX dial sequence replayed through the real run());
+      tests/check_feed_session_release.py v5.3 S19 (the seed).
 v5.10 2026-11-21  OTV5 r140 (MACRO.2) — comment only: the VIX tenor-parity note no longer names SessionGuard's crisis lockout as a VIX reader (deleted at r140; the operator, 2026-09-17: "VIX crisis — get rid of it. That is major opportunity."). No code change.
 v5.9  2026-11-04  OTV5 r74 (ORP.3 + FEED.15) — THE OPENING TAPE IS RE-PULLED WHEN IT IS PARTIAL, AND CONTROL CAN ASSIGN THE
       NODE. ORP.3: _maybe_rescue_opening_range asked only "is there a 09:30 5m row?"; 2026-11-02 AMZN held one, captured
@@ -716,6 +741,9 @@ _OPEN_WS = {"ws": None}          # the one socket this process has open, if any
 # after node_switch_wait() (1-5 s) instead of the 120-300 s lockout hold. A book or fleet node unseen and unused for
 # NODE_FORGET_S (14 days) is dropped; the seed is always a candidate (a dead one fails its probe or cools 5 min).
 # Never raises: any fault falls back to the plain URL.
+# v5.11 (r176, FEED.16): a resting node (failed / refused cooldown running) and a node dropped for today (cert_bad: its
+# TLS certificate is not the host's) are never forgotten while that lasts, so a seed / fleet-list node rests like any
+# other; in RTH the fresh DNS answers rank ahead of the stale lists (after the assignment and the last good node).
 # v5.9 (r74, ORP.3) — the opening-tape rescue's window and cadence (see _maybe_rescue_opening_range).
 ORB_RESCUE_UNTIL_ET = (15, 0)
 ORB_RESCUE_MAX = 6
@@ -723,6 +751,7 @@ ORB_RESCUE_EVERY_S = 120.0
 NODE_REFUSED_COOLDOWN_S = 30 * 60
 NODE_FAIL_COOLDOWN_S    = 5 * 60
 NODE_FORGET_S           = 14 * 86400
+NODE_RECENT_S           = 24 * 3600     # v5.11 (r176, FEED.16): "fresh" = DNS answer / ok / probe within this
 NODE_DNS_TIMEOUT_S      = 5.0
 NODE_PROBE_TIMEOUT_S    = 3.0
 NODE_SWITCH_WAIT_S      = (1.0, 5.0)
@@ -1088,6 +1117,34 @@ def _upgrade_status(e, _depth=0) -> Optional[int]:
     return None
 
 
+def _dial_failure(e, _depth=0) -> Optional[str]:
+    """v5.11 (r176, FEED.16): "cert" when the dial failed TLS verification (the IP does not serve the host's
+    certificate: 2026-12-03 52.6.43.252 "CERTIFICATE_VERIFY_FAILED ... Hostname mismatch"), "connect" when it failed
+    at TCP / TLS before any answer (ConnectError / ConnectTimeout), else None (a refusal, an upgrade status, an auth or
+    protocol failure). Anywhere in e (groups, causes). Never raises."""
+    try:
+        import ssl
+        if e is None or _depth > 5:
+            return None
+        if isinstance(e, ssl.SSLCertVerificationError) or "CERTIFICATE_VERIFY_FAILED" in str(e):
+            return "cert"
+        found = None
+        for sub in list(getattr(e, "exceptions", None) or []) + [getattr(e, "__cause__", None),
+                                                                   getattr(e, "__context__", None)]:
+            if sub is not None and sub is not e:
+                k = _dial_failure(sub, _depth + 1)
+                if k == "cert":
+                    return k
+                found = found or k
+        if found:
+            return found
+        if type(e).__name__ in ("ConnectError", "ConnectTimeout"):
+            return "connect"
+        return None
+    except Exception:                                                      # noqa: BLE001
+        return None
+
+
 class NodeBook:
     """The dxlink nodes this box knows. Every path, the clock, the resolver and the prober are for the gate."""
 
@@ -1161,6 +1218,28 @@ class NodeBook:
         return max(n.get("refused", 0) + NODE_REFUSED_COOLDOWN_S if n.get("refused") else 0,
                    n.get("failed", 0) + NODE_FAIL_COOLDOWN_S if n.get("failed") else 0)
 
+    def _cert_bad_today(self, ip: str) -> bool:
+        """v5.11 (r176, FEED.16): the node failed TLS verification today (its certificate is not the host's)."""
+        try:
+            return self._load()["nodes"].get(ip, {}).get("cert_bad") == self._today()
+        except Exception:                                                  # noqa: BLE001
+            return False
+
+    def _recent(self, ip: str, now: float) -> bool:
+        """v5.11 (r176, FEED.16): the node answered DNS, connected or passed a probe within NODE_RECENT_S - on this
+        box (book) or on any box (fleet list). A seed entry carries no stamp: it is recent only through those."""
+        try:
+            ts = [float(n.get(k, 0) or 0) for n in (self._load()["nodes"].get(ip, {}),
+                                                    self._read_nodes(self._fleet_path or _fleet_nodes_path()).get(ip, {}))
+                  for k in ("seen", "ok", "reachable")]
+            return now - max(ts or [0]) <= NODE_RECENT_S
+        except Exception:                                                  # noqa: BLE001
+            return False
+
+    def _resting(self, ip: str, now: float) -> bool:
+        """v5.11 (r176, FEED.16): cooling, or dropped for today - never dialled, never forgotten while it lasts."""
+        return self._cool_until(ip) > now or self._cert_bad_today(ip)
+
     def candidates(self) -> List[str]:
         """Every node known from the book, the fleet list and the seed (the seed is never forgotten)."""
         now = self.clock()
@@ -1174,7 +1253,7 @@ class NodeBook:
 
     def usable(self) -> List[str]:
         now = self.clock()
-        return [ip for ip in self.candidates() if self._cool_until(ip) <= now]
+        return [ip for ip in self.candidates() if not self._resting(ip, now)]       # v5.11: + cert_bad today
 
     def alternate_available(self) -> bool:
         """True when some known node is not cooling - after a refusal (which cools the refusing node) that is a
@@ -1201,12 +1280,17 @@ class NodeBook:
                     self._node(ip)["seen"] = now
             for ip in list(d["nodes"]):
                 n = d["nodes"][ip]
+                if self._resting(ip, now):                                  # v5.11 (r176): a rest is never erased
+                    continue
                 if now - max(n.get("seen", 0), n.get("ok", 0), n.get("reachable", 0)) > NODE_FORGET_S:
                     del d["nodes"][ip]
             asg, asg_why = self.assignment(symbol)                          # v5.9 (r74, FEED.15): control's node first
             if asg:
                 self._node(asg)["seen"] = now
-                if self._cool_until(asg) > now:
+                if self._cert_bad_today(asg):                               # v5.11 (r176): not dxFeed's certificate
+                    logger.warning("FEED.16 assigned node %s failed TLS verification today on this box - normal node "
+                                   "choice", asg)
+                elif self._cool_until(asg) > now:
                     logger.warning("FEED.15 assigned node %s is cooling on this box - normal node choice", asg)
                 elif preopen:
                     code = await self.prober(asg, host, port, path=path)
@@ -1244,6 +1328,11 @@ class NodeBook:
             last = d.get("last_ok")
             if last in usable:
                 return last, "last good node"
+            recent = [ip for ip in usable if self._recent(ip, now)]         # v5.11 (r176): fresh before the stale
+            if recent and len(recent) < len(usable):
+                return self._by_hash(recent, symbol), ("fresh node (a DNS answer or seen within %.0f h), spread by "
+                                                       "symbol hash over %d of %d node(s)"
+                                                       % (NODE_RECENT_S / 3600.0, len(recent), len(usable)))
             if usable:
                 return self._by_hash(usable, symbol), "spread by symbol hash over %d node(s)" % len(usable)
             if fresh:
@@ -1263,6 +1352,16 @@ class NodeBook:
     def failed(self, ip: Optional[str]) -> None:
         if ip:
             self._node(ip)["failed"] = self.clock()
+            self._save()
+
+    def cert_bad(self, ip: Optional[str]) -> None:
+        """v5.11 (r176, FEED.16): the node failed TLS verification - dropped for the rest of the ET day (and rested)."""
+        if ip:
+            n = self._node(ip)
+            n["failed"] = self.clock()
+            n["cert_bad"] = self._today()
+            if self._load().get("last_ok") == ip:
+                self._data["last_ok"] = None
             self._save()
 
     def ok(self, ip: Optional[str]) -> None:
@@ -3294,8 +3393,13 @@ class CandleFeed:
                 limited = _is_session_limit(e)
                 node = _LAST_ATTEMPT["ip"] or "dns"
                 upgrade_code = None if limited else _upgrade_status(e)   # v5.6 (FEED.13): 502 at the upgrade
+                # v5.11 (r176, FEED.16): a pinned dial that failed TLS verification / at TCP-TLS, before AUTHORIZED
+                dial_fail = (None if (limited or upgrade_code is not None or _LAST_ATTEMPT["authorized"]
+                                      or not _LAST_ATTEMPT["ip"]) else _dial_failure(e))
                 if limited:
                     _NODES.refused(_LAST_ATTEMPT["ip"])    # v5.6 (FEED.13): the next dial goes to another node
+                elif dial_fail == "cert":
+                    _NODES.cert_bad(_LAST_ATTEMPT["ip"])   # v5.11 (r176): not dxFeed's certificate - gone for the day
                 elif not _LAST_ATTEMPT["authorized"]:
                     _NODES.failed(_LAST_ATTEMPT["ip"])
                 if limited or limit_level is not None:
@@ -3331,6 +3435,18 @@ class CandleFeed:
                     wait = node_switch_wait()
                     logger.error("UPGRADE_REFUSED: dxlink node %s answered the websocket upgrade with HTTP %s - "
                                  "switching to another known node in %.1fs", node, upgrade_code, wait)
+                elif dial_fail and _NODES.alternate_available():
+                    # v5.11 (r176, FEED.16): the node never answered (TCP / TLS) or is not a dxFeed host (certificate
+                    # for another name) - it rests (cert: the whole day); go to another known node now, not the ladder.
+                    wait = node_switch_wait()
+                    if dial_fail == "cert":
+                        logger.error("CERT_MISMATCH: dxlink node %s failed TLS verification (%s) - dropped for the "
+                                     "rest of the day, switching to another known node in %.1fs", node,
+                                     _explain_exc(e)[:160], wait)
+                    else:
+                        logger.error("NODE_UNREACHABLE: dxlink node %s did not answer (%s) - resting %.0f min, "
+                                     "switching to another known node in %.1fs", node, _explain_exc(e)[:160],
+                                     NODE_FAIL_COOLDOWN_S / 60.0, wait)
                 else:
                     if _is_auth_error_text(_explain_exc(e)):
                         _QUOTE_TOKENS.invalidate("auth error: %s" % type(e).__name__)

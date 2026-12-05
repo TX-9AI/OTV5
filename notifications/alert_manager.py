@@ -1,5 +1,10 @@
 """
-notifications/alert_manager.py  v5.6
+notifications/alert_manager.py  v5.7
+v5.7  2026-12-04  OTV5 r176 (FEED.16; INCIDENT BLIND_20261203) — send_blind_alert(..., reraise=None): main._blind_reraise
+      passes 1, 2, .. for a page sent INTO an open blind episode (the > 120 s page of a LIVE box, then every 15 min in
+      RTH); the page reads "STILL BLIND <N> min" after the blind seconds and meta carries "reraise": N. reraise None:
+      the page is byte for byte as before. The words "BOT IS BLIND" stay, so control classes it as before (BLIND /
+      BLIND_LIVE). Alert only. Gate tests/check_blind_live_critical.py B2, B5.
 v5.6  2026-12-01  OTV5 r171 (ROUTE.3) — send_adopted_alert(..., paper=None) passes meta mode LIVE / PAPER (paper None =
       config.PAPER_TRADING, the box's own mode; the broker reconcile that adopts runs on a live box only), so an
       adoption on a LIVE box is critical in notifications/alert_route v5.2 (sent direct AND written for control) and
@@ -461,7 +466,8 @@ class AlertManager:
     def send_blind_alert(self, instrument: str, snapshot: dict,
                          open_positions: Optional[list] = None,
                          paper: bool = True, blind_for_s: float = 0.0,
-                         drill: bool = False, managing: Optional[int] = None) -> bool:
+                         drill: bool = False, managing: Optional[int] = None,
+                         reraise: Optional[int] = None) -> bool:
         """The bot cannot see. Page immediately and log what caused it.
 
         `snapshot` is market_data.last_blindness() — the record written at the
@@ -495,6 +501,9 @@ class AlertManager:
         detail = " ".join(f"{k}={v}" for k, v in list(fields.items())[:3])
         msg = (f"\U0001F534 {tag}BOT IS BLIND | {instrument} | {why} | "
                f"blind {blind_for_s:.0f}s | {detail} | ")
+        if reraise is not None:
+            # r176 (FEED.16): a page sent into an open episode (main._blind_reraise) says so
+            msg += f"STILL BLIND {float(blind_for_s or 0) / 60.0:.0f} min (re-raise {int(reraise)}) | "
         if managing is not None:
             # r74 (BLIND.1): the bot is in a blind episode and STAYS UP - its own "stays up" note is folded in here
             # so a blind episode is ONE page (operator 2026-11-04 "Yes": fewer messages)
@@ -513,7 +522,8 @@ class AlertManager:
         return self._send(msg, code="BLD", meta={"cause": why, "open": n_open, "paper": bool(paper),
                                                  "drill": bool(drill), "detail": detail,
                                                  "blind_for_s": round(float(blind_for_s or 0), 1),
-                                                 "managing": None if managing is None else int(managing)})
+                                                 "managing": None if managing is None else int(managing),
+                                                 "reraise": None if reraise is None else int(reraise)})
 
     def send_sight_restored_alert(self, instrument: str, blind_for_s: float,
                                   cause: str = "", drill: bool = False) -> bool:

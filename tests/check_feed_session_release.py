@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_feed_session_release.py  v5.2
+tests/check_feed_session_release.py  v5.3
+v5.3  2026-12-04  OTV5 r176 (FEED.16; INCIDENT BLIND_20261203): S19 reads the new seed - 129.153.134.53, 23.20.208.187 and
+      54.92.131.205 (observed 2026-12-04); 52.6.43.252 (certificate not the host's on 2026-12-03, no TLS answer from
+      control 2026-12-04) and 184.195.238.144 (no TLS answer) are removed, as 54.204.44.247 was. Nothing else moves; the
+      FEED.16 behaviour is gated by tests/check_feed_node_rest.py.
 v5.2  2026-11-04  OTV5 r74 (FEED.15): control assigns the node (dtp tools/dxlink_assign.py writes data/dxlink_assign.json
       after the 09:15 wake; the operator, 2026-11-02: "if we have control over the connections, then spread them out";
       2026-11-03 "Yes to the proposal"):
@@ -16,6 +20,7 @@ v5.2  2026-11-04  OTV5 r74 (FEED.15): control assigns the node (dtp tools/dxlink
 v5.1  2026-11-03  OTV5 r70 (3): the recursive resolvers answer one node at a time while the zone's Route 53 nameservers
       answer the set, and 54.204.44.247 is no longer a dxlink node (timed out 11-02 evening, TLS failed 11-03):
   S19 the seed is 129.153.134.53, 184.195.238.144 and 52.6.43.252 (observed 2026-11-03); 54.204.44.247 is not in it
+      (v5.3, r176: 129.153.134.53, 23.20.208.187, 54.92.131.205, observed 2026-12-04)
   S21 every lookup also asks the authoritative nameservers (a local UDP server plays the system resolver and the
       zone's nameserver, with compressed answer names): the extra node follows the recursive answer, order kept; the
       NS set is cached (one NS query for two lookups); NodeBook's default resolver is _resolve_nodes; with the
@@ -655,8 +660,9 @@ def _seed_check(cf, A, B, C):
         for n in ast.walk(tree):
             if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs and ip_re.search(n.value):
                 found.append((rel, n.lineno, n.value[:40]))
-    want = {"129.153.134.53", "184.195.238.144", "52.6.43.252"}           # r70 (3): 54.204.44.247 removed 2026-11-03
-    ok = nodes == want and "54.204.44.247" not in nodes and d.get("observed") == "2026-11-03" and want <= cands \
+    want = {"129.153.134.53", "23.20.208.187", "54.92.131.205"}           # r176 (FEED.16): 2026-12-04
+    gone = {"54.204.44.247", "52.6.43.252", "184.195.238.144"}           # r70 (3) 2026-11-03; r176 2026-12-04
+    ok = nodes == want and not (gone & nodes) and d.get("observed") == "2026-12-04" and want <= cands \
         and not found
     return ok, "seed=%s observed=%s cands=%s literals=%s" % (sorted(nodes), d.get("observed"), sorted(cands), found)
 
