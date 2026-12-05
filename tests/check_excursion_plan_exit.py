@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_excursion_plan_exit.py  v5.2
+tests/check_excursion_plan_exit.py  v5.3
+v5.3  2026-12-04  OTV5 r181 (PAPER.1) — this check's paper fixtures pin the pre-r181 INSTANT paper fill
+      (execution/paper_fill.INSTANT = True, set right after the sys.path insert): since r181 a paper order fills only
+      when the market reaches its price (tests/check_paper_strict.py). Every assertion is unchanged.
 v5.2  2026-11-15  OTV5 r123 (HYG.27) — OT_RESTING_DB leaves the scratch env (r118 deleted execution/resting_orders.py, its only reader).
 v5.1  2026-11-14  OTV5 r113 (AM.7) — new. THE EXCURSION SEES THE TICK THE MANAGEMENT PLAN EXITS ON. NFLX 2026-11-13
       booked target_hit at 0.245 with mfe_premium 0.205: the management plan's CLOSE skipped exit_engine.evaluate(),
@@ -21,6 +24,8 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+import execution.paper_fill as _PF181                         # r181 (PAPER.1): this check's paper fixture pins
+_PF181.INSTANT = True                                           # the pre-r181 instant paper fill (every assertion unchanged)
 _TD = tempfile.mkdtemp(prefix="check_excursion_plan_exit_")
 for k, v in {"OT_TRADES_DB": "t.db", "OT_DERIVED_DB": "d.db", "OT_FEED_DB": "f.db", "OT_LOG_FILE": "bot.log",
              "OT_SIGNAL_JOURNAL_DIR": "sj", "OT_COUNTERFACTUAL_DIR": "cf",

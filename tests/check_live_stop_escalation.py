@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_live_stop_escalation.py  v5.5
+tests/check_live_stop_escalation.py  v5.6
+v5.6  2026-12-04  OTV5 r181 (PAPER.1) — this check's paper fixtures pin the pre-r181 INSTANT paper fill
+      (execution/paper_fill.INSTANT = True, set right after the sys.path insert): since r181 a paper order fills only
+      when the market reaches its price (tests/check_paper_strict.py). Every assertion is unchanged.
 v5.5  2026-12-04  OTV5 r178 (MARK.2) — LIVE.6 IS NOW A LADDER-PLAN RULE: Runaway and PARK post rapid mark orders (their plan
       files say PRICING = "mark"; a stop never goes to the bid or MARKET - tests/check_mark_rapid.py M4 / M6b). This
       check pins LIVE.6 and the walk for a plan priced by the ladder, so it sets runaway_plan.PRICING and
@@ -55,6 +58,8 @@ from zoneinfo import ZoneInfo
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+import execution.paper_fill as _PF181                         # r181 (PAPER.1): this check's paper fixture pins
+_PF181.INSTANT = True                                           # the pre-r181 instant paper fill (every assertion unchanged)
 os.environ.setdefault("OT_INSTRUMENT", "QQQ")
 _s = tempfile.mkdtemp(prefix="check_live_stop_escalation.")
 for _k, _f in (("OT_TRADES_DB", "trades.db"), ("OT_DERIVED_DB", "derived_store.db"),

@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_exit_quote.py  v5.2
+tests/check_exit_quote.py  v5.3
+v5.3  2026-12-04  OTV5 r181 (PAPER.1) — this check's paper fixtures pin the pre-r181 INSTANT paper fill
+      (execution/paper_fill.INSTANT = True, set right after the sys.path insert): since r181 a paper order fills only
+      when the market reaches its price (tests/check_paper_strict.py). Every assertion is unchanged.
 v5.2  2026-11-15  OTV5 r123 (HYG.27) — FIXTURES RE-POINTED (the Saturday brief 11-14 section 5 item 10): SweepCreditSpread -> IronCondorStrategy; what each check proves is unchanged; OT_RESTING_DB leaves the scratch env (r118 deleted execution/resting_orders.py, its only reader).
 v5.1  2026-11-11  OTV5 r107 (RETIRE.5 follow-up) — Q3/Q4 (the butterfly's composite exit quote) go with the generic fly path (position_manager v5.35). Q1, Q2 and Q5 unchanged.
 v5.0  2026-10-25  OTV5 r7 (SPLIT.1) — HEADER RESET AT THE LINEAGE SPLIT. Every entry below this line is the predecessor's history (cited by its own prefix); from here each change to this file counts v5.1, v5.2, ...
@@ -27,6 +30,8 @@ import tempfile
 
 _root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, _root)
+import execution.paper_fill as _PF181                         # r181 (PAPER.1): this check's paper fixture pins
+_PF181.INSTANT = True                                           # the pre-r181 instant paper fill (every assertion unchanged)
 for _sp in _glob.glob(os.path.join(_root, "venv", "lib", "python*", "site-packages")):
     if _sp not in sys.path:                                  # r106 venv bootstrap
         sys.path.insert(1, _sp)

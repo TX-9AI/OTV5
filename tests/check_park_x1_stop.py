@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_park_x1_stop.py  v5.2
+tests/check_park_x1_stop.py  v5.3
+v5.3  2026-12-04  OTV5 r181 (PAPER.1) — this check's paper fixtures pin the pre-r181 INSTANT paper fill
+      (execution/paper_fill.INSTANT = True, set right after the sys.path insert): since r181 a paper order fills only
+      when the market reaches its price (tests/check_paper_strict.py). Every assertion is unchanged.
 v5.2  2026-12-04  OTV5 r178 (MARK.2) — the LADDER is pinned for this check (execution/mark_order.PLAN_MODULE = {}): its Runaway / PARK records now post rapid mark orders by their plan files (PRICING = "mark"); the mechanics pinned here are the ladder plans' and every assertion is unchanged. The mark path: tests/check_mark_rapid.py.
 v5.1  2026-12-04  OTV5 r177 (ROUND.1) — X5 REWRITTEN TO THE NEW DIRECTION, NOT DELETED: the sale's mark 1.005 on 1.00 / 1.01
       rounds DOWN, toward the fill side (the operator 2026-12-04 reversed the 2026-08-24 "always round in our favour"
@@ -71,6 +74,8 @@ from zoneinfo import ZoneInfo
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+import execution.paper_fill as _PF181                         # r181 (PAPER.1): this check's paper fixture pins
+_PF181.INSTANT = True                                           # the pre-r181 instant paper fill (every assertion unchanged)
 # r178 (MARK.2): this check pins the LADDER-plan mechanics; Runaway / PARK now post rapid mark orders by their plan files
 # (tests/check_mark_rapid.py). An empty PLAN_MODULE prices every strategy by the ladder, as before r178.
 import execution.mark_order as _MO178

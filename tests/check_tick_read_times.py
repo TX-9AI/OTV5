@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_tick_read_times.py  v5.1
+tests/check_tick_read_times.py  v5.2
+v5.2  2026-12-04  OTV5 r181 (PAPER.1) — this check's paper fixtures pin the pre-r181 INSTANT paper fill
+      (execution/paper_fill.INSTANT = True, set right after the sys.path insert): since r181 a paper order fills only
+      when the market reaches its price (tests/check_paper_strict.py). Every assertion is unchanged.
 v5.1  2026-12-04  OTV5 r179 (LOG.4; record only) — T7 admits ONE import in utils/tick_reads: `from utils import
       predict_log` (begin() hands the ended tick to the predict log, REC-20261204-1), and only if utils/predict_log reads
       no env and names no broker module; every other T7 condition (no env, no file open, no config key, options_chain's
@@ -55,6 +58,8 @@ from zoneinfo import ZoneInfo
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+import execution.paper_fill as _PF181                         # r181 (PAPER.1): this check's paper fixture pins
+_PF181.INSTANT = True                                           # the pre-r181 instant paper fill (every assertion unchanged)
 os.environ.setdefault("OT_INSTRUMENT", "QQQ")
 _TD = tempfile.mkdtemp(prefix="check_tick_read_times_")
 for _k, _f in (("OT_TRADES_DB", "t.db"), ("OT_DERIVED_DB", "d.db"), ("OT_FEED_DB", "f.db"),

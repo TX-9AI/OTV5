@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_blind_reacquire.py  v5.0
+tests/check_blind_reacquire.py  v5.1
+v5.1  2026-12-04  OTV5 r181 (PAPER.1) — this check's paper fixtures pin the pre-r181 INSTANT paper fill
+      (execution/paper_fill.INSTANT = True, set right after the sys.path insert): since r181 a paper order fills only
+      when the market reaches its price (tests/check_paper_strict.py). Every assertion is unchanged.
 v5.0  2026-11-22  OTV5 r146 (BLND.1, partial; the before-cash audit 2026-11-22 F3) — new. AFTER A BLIND EPISODE, NO
       OPENING ORDER ON THE TICK THAT FIRST SEES AGAIN; ENTRIES ARE ELIGIBLE FROM THE NEXT TICK, ON CURRENT 1m BARS. The
       operator, 2026-09-30: "The plan should have to reacquire a valid trigger after sight restored"; 2026-11-22: "I think
@@ -47,6 +50,8 @@ from zoneinfo import ZoneInfo
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+import execution.paper_fill as _PF181                         # r181 (PAPER.1): this check's paper fixture pins
+_PF181.INSTANT = True                                           # the pre-r181 instant paper fill (every assertion unchanged)
 os.environ.setdefault("OT_INSTRUMENT", "QQQ")
 _TD = tempfile.mkdtemp(prefix="check_blind_reacquire_")
 for _k, _f in (("OT_TRADES_DB", "t.db"), ("OT_DERIVED_DB", "d.db"), ("OT_FEED_DB", "f.db"),

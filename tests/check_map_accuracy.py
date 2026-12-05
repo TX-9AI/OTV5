@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""tests/check_map_accuracy.py — v5.3
+"""tests/check_map_accuracy.py — v5.4
+v5.4  2026-12-04  OTV5 r181 (PAPER.1) — R1b's literal-argument exemptions gain "paper_orders": s3_push's new paper_orders
+      stage reads it through push_table(..., "paper_orders", ...), the same real read as circuit_breaker_events.
 v5.3  2026-11-22  OTV5 r148 (BOXF.1) — _unit_scripts reads only the FILES directly under deploy/: deploy/box_flags/ is a
       folder (the per-box flag files, utils/box_flags), and opening it as a unit file raised IsADirectoryError. No unit
       lives in a subfolder; every check is unchanged.
@@ -176,7 +178,9 @@ def main():
                         and t not in ("candles", "trades",
                                       # r279: push_table(..., "circuit_breaker_events", ...) is a
                                       # REAL read (s3_push.py, the circuit_breaker stage), now resolved
-                                      "circuit_breaker_events"))
+                                      "circuit_breaker_events",
+                                      # r181 (PAPER.1): push_table(..., "paper_orders", ...), the paper_orders stage
+                                      "paper_orders"))
     check("R1b s3_push is credited with NOTHING it does not read",
           not not_pushed, "over-attributed: " + ", ".join(not_pushed))
 

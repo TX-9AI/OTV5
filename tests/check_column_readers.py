@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_column_readers.py  v5.0
+tests/check_column_readers.py  v5.1
+v5.1  2026-12-04  OTV5 r181 (PAPER.1) — this check's paper fixtures pin the pre-r181 INSTANT paper fill
+      (execution/paper_fill.INSTANT = True, set right after the sys.path insert): since r181 a paper order fills only
+      when the market reaches its price (tests/check_paper_strict.py). Every assertion is unchanged.
 v5.0  2026-11-27  OTV5 r170 (GATE.11) — new. WHAT A WRITER PUTS IN A STORE IS READ BACK, AND WHAT A READER NEEDS IS WRITTEN.
       tests/check_column_writers.py (r15) pins the writer side of `trades`: every column has a named writer. Nothing
       pinned the other half, the OTVpro gauntlet's class R4 gx_every_column_written (~/reviews/otvpro/GAUNTLET.md,
@@ -39,6 +42,8 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
+import execution.paper_fill as _PF181                         # r181 (PAPER.1): this check's paper fixture pins
+_PF181.INSTANT = True                                           # the pre-r181 instant paper fill (every assertion unchanged)
 _TD = tempfile.mkdtemp(prefix="check_column_readers_")
 for _k, _v in (("OT_TRADES_DB", "trades.db"), ("OT_DERIVED_DB", "derived_store.db"), ("OT_FEED_DB", "feed_store.db"),
                ("OT_LOG_FILE", "bot.log"), ("OT_SIGNAL_JOURNAL_DIR", "sj"), ("OT_COUNTERFACTUAL_DIR", "cf"),

@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_round_fill_side.py  v5.0
+tests/check_round_fill_side.py  v5.1
+v5.1  2026-12-04  OTV5 r181 (PAPER.1) — this check's paper fixtures pin the pre-r181 INSTANT paper fill
+      (execution/paper_fill.INSTANT = True, set right after the sys.path insert): since r181 a paper order fills only
+      when the market reaches its price (tests/check_paper_strict.py). Every assertion is unchanged.
 v5.0  2026-12-04  OTV5 r177 (ROUND.1) — new. EVERY ORDER PRICE SNAPPED TO THE TICK ROUNDS TOWARD THE FILL SIDE, THROUGH
       ONE HELPER (execution/tick_size.snap_fill). REVERSES the 2026-08-24 operator rule "always round in our favour"
       (buy DOWN / sell UP). LIVE 2026-12-04 SOFI: a SELL close with mark 0.075 (0.07 / 0.08) posted 0.08 - above the
@@ -44,6 +47,8 @@ from types import SimpleNamespace
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+import execution.paper_fill as _PF181                         # r181 (PAPER.1): this check's paper fixture pins
+_PF181.INSTANT = True                                           # the pre-r181 instant paper fill (every assertion unchanged)
 import logging                                                           # noqa: E402
 logging.disable(logging.CRITICAL)
 

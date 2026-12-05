@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_live_exit_paths.py  v5.4
+tests/check_live_exit_paths.py  v5.5
+v5.5  2026-12-04  OTV5 r181 (PAPER.1) — this check's paper fixtures pin the pre-r181 INSTANT paper fill
+      (execution/paper_fill.INSTANT = True, set right after the sys.path insert): since r181 a paper order fills only
+      when the market reaches its price (tests/check_paper_strict.py). Every assertion is unchanged.
 v5.4  2026-11-15  OTV5 r123 (HYG.27) — FIXTURES RE-POINTED (the Saturday brief 11-14 section 5 item 10): SweepCreditSpread -> IronCondorStrategy; what each check proves is unchanged; OT_RESTING_DB leaves the scratch env (r118 deleted execution/resting_orders.py, its only reader).
 v5.3  2026-11-11  OTV5 r107 (RETIRE.5 follow-up) — L3b-L3d and L5a (the butterfly's live and paper close) go with the generic fly path
       (exit_engine v5.18, position_manager v5.35). L3a (the stop is declared walk) and every single / vertical / tent check unchanged.
@@ -47,6 +50,8 @@ from zoneinfo import ZoneInfo
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+import execution.paper_fill as _PF181                         # r181 (PAPER.1): this check's paper fixture pins
+_PF181.INSTANT = True                                           # the pre-r181 instant paper fill (every assertion unchanged)
 os.environ.setdefault("OT_INSTRUMENT", "QQQ")
 _s = tempfile.mkdtemp(prefix="check_live_exit_paths.")
 for _k, _f in (("OT_TRADES_DB", "trades.db"), ("OT_DERIVED_DB", "derived_store.db"),

@@ -1,5 +1,12 @@
 """
-database/trade_logger.py  v5.12
+database/trade_logger.py  v5.13
+v5.13 2026-12-04  OTV5 r181 (PAPER.1; REC-20261204-4) — ONE NEW TABLE, paper_orders (append-only, id AUTOINCREMENT): one
+      row per PAPER order, entries and exits, written by execution/paper_fill.record through the new log_paper_order -
+      ts, symbol, kind (entry / exit), strategy, option_symbol, trade_id (exits), reason, pricing (mark / ladder), side,
+      order_id (PAPER-...), n (the order's place in its call), posted, bid_at_post / ask_at_post / quote_why (the quote
+      it was priced on), filled (0 / 1, the strict-fill rule), seconds_to_fill, fill_bid / fill_ask (the quote that
+      reached it), deadline_s, post_epoch, detail. Record only: nothing reads it to decide. The trades table, its
+      columns and every existing read are unchanged; s3_push ships the table (datatype paper_order).
 v5.12 2026-11-30  OTV5 r168 (FILL.5; REC-20261130-7; the operator, 2026-11-30: "Yes to all. And if our fill rate & timing
       are eroding P&L it will be a top priority to improve it.") — THIRTEEN NEW TRAILING COLUMNS, THE ENTRY'S TIMING AND
       THE BROKER'S IDS, RECORD ONLY (no default on any: every existing row, and every row a path does not capture - a
@@ -556,6 +563,33 @@ class TradeLogger:
         reason          TEXT,
         session_losses  INTEGER,
         notes           TEXT
+    );
+
+    -- r181 (PAPER.1): one row per PAPER order (entries and exits), its strict-fill outcome. Append-only.
+    CREATE TABLE IF NOT EXISTS paper_orders (
+        id              INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts              TEXT,
+        symbol          TEXT,
+        kind            TEXT,
+        strategy        TEXT,
+        option_symbol   TEXT,
+        trade_id        TEXT,
+        reason          TEXT,
+        pricing         TEXT,
+        side            TEXT,
+        order_id        TEXT,
+        n               INTEGER,
+        posted          REAL,
+        bid_at_post     REAL,
+        ask_at_post     REAL,
+        quote_why       TEXT,
+        filled          INTEGER,
+        seconds_to_fill REAL,
+        fill_bid        REAL,
+        fill_ask        REAL,
+        deadline_s      REAL,
+        post_epoch      REAL,
+        detail          TEXT
     );
 
     """
@@ -1421,6 +1455,18 @@ class TradeLogger:
                 (event_time, reason, session_losses, notes)
                 VALUES (?, ?, ?, ?)
             """, (ts_for_db(), reason, session_losses, notes))
+
+    PAPER_ORDER_COLS = ("ts", "symbol", "kind", "strategy", "option_symbol", "trade_id", "reason", "pricing", "side",
+                        "order_id", "n", "posted", "bid_at_post", "ask_at_post", "quote_why", "filled",
+                        "seconds_to_fill", "fill_bid", "fill_ask", "deadline_s", "post_epoch", "detail")
+
+    def log_paper_order(self, row: dict) -> None:
+        """r181 (PAPER.1) — append one paper order's strict-fill outcome to paper_orders (execution/paper_fill.record).
+        Unknown keys are ignored; a missing key writes NULL."""
+        cols = self.PAPER_ORDER_COLS
+        with self._db() as conn:
+            conn.execute("INSERT INTO paper_orders (%s) VALUES (%s)" % (", ".join(cols), ", ".join("?" * len(cols))),
+                         tuple(row.get(c) for c in cols))
 
     def _get_field(self, trade_id: str, field: str):
         with self._db() as conn:

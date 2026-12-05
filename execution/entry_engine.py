@@ -1,5 +1,16 @@
 """
-execution/entry_engine.py  v5.17
+execution/entry_engine.py  v5.18
+v5.18 2026-12-04  OTV5 r181 (PAPER.1; REC-20261204-4) — A PAPER ENTRY FILLS ONLY WHEN THE ASK REACHES ITS POSTED PRICE,
+      AND AN UNFILLED PAPER ORDER TAKES LIVE'S UNFILLED PATH. _paper_fill_single no longer books at once: it prices
+      exactly as the live walk does (a mark plan: _mark_quote + mark_order.mark_limit, nothing posted on a stale quote;
+      a ladder plan: _fresh_quote + _walk_price on a PAPER: registry key, refused rungs, the terminal mark rung), rests
+      each order on live's clock through execution/paper_fill.rest (MARK_ORDER_DEADLINE_S / _rung_deadline, the 2 s
+      poll, the cancel race) against the streamed quote tape, books it AT THE POSTED PRICE only when an ask <= that
+      price arrived at or after the post (paper_fill.strict_fills), and otherwise re-posts under the SAME _walk_stop
+      (window, MAX_ORDERS_PER_TICK, tick budget) and hands back to the next tick (None, "", 0 - enter() records
+      nothing, as for a live miss). One paper_orders row per order (paper_fill.record). The timing ledger now times a
+      paper walk like a live one (_timing_rung / _timing_outcome; _timing_columns books the paper walk's real submit
+      instant and steps). Partial fills are not modelled. _place_single_leg's live body is byte-identical.
 v5.17 2026-12-04  OTV5 r178 (MARK.2) — A MARK-PRICED PLAN'S LIVE ENTRY IS RAPID MARK ORDERS, NOT THE LADDER (the operator,
       2026-12-04: "I think rapid firing Mark orders to open and close is better than what we're doing"). When the
       signal's plan file says PRICING = "mark" (execution/mark_order.pricing_for: Runaway, PARK), _place_single_leg
@@ -274,8 +285,9 @@ repo-wide v3.0 bump: Yahoo-Finance purge & data stream
 Order types:
   - Single-leg (ORB, SweepReversal): MARKET order, fill price read back from
     the broker's fills (bounded confirmation poll).
-Paper mode: books limit_ladder.paper_fill_price (the mark by default;
-mark ± PAPER_FILL_SLIPPAGE_PCT when the stress knob is set). No real order.
+Paper mode (r181 PAPER.1): posts live's price and books it only when the ask
+reaches it (execution/paper_fill, strict fill); unfilled orders take live's
+re-post / give-up path. No real order.
 """
 # v-obs2 (2026-07-24) — entry record now also stores swept_level_name + level_strength.
 
@@ -309,6 +321,7 @@ from execution import order_guard as _guard                          # B2
 from execution import buying_power as _bp                            # F5
 from execution import order_router as _router                       # r161 (LANE.1): the one paper / live decision
 from execution import mark_order as _MO                              # r178 (MARK.2): rapid mark orders, plan-file choice
+from execution import paper_fill as _PF                              # r181 (PAPER.1): paper fills only when reached
 from config import (
     PAPER_TRADING, PAPER_FILL_SLIPPAGE_PCT,
     CONTRACT_MULTIPLIER, INSTRUMENT,
@@ -424,6 +437,19 @@ class EntryEngine:
         except Exception as exc:                                # noqa: BLE001
             _timing_warn("outcome", exc)
 
+    def _timing_unpost(self, signal) -> None:
+        """r181 (PAPER.1) — a paper order that live would never have posted (the previous order filled in its cancel
+        race, seen late): its event and step come off the ledger."""
+        try:
+            t = _TIMING.get(self._timing_key(signal))
+            if t is None:
+                return
+            if t["events"]:
+                t["events"].pop()
+            t["steps"] = max(0, int(t.get("steps") or 0) - 1)
+        except Exception as exc:                                # noqa: BLE001
+            _timing_warn("unpost", exc)
+
     def _timing_end(self, signal) -> None:
         """The walk is over without a fill (its window ended): its fire does not carry to a later walk."""
         try:
@@ -442,8 +468,10 @@ class EntryEngine:
                 return {}
             now_ts, now_m = ts_for_db(), time.monotonic()
             fill_ts, fill_m = t.get("fill_ts") or now_ts, t.get("fill_mono") or now_m
-            if self.paper_trading:
+            if self.paper_trading and t.get("submit_mono") is None:
                 sub_ts, sub_m, steps = fill_ts, fill_m, 1
+            elif self.paper_trading:                            # r181 (PAPER.1): a strict paper walk is timed as live
+                sub_ts, sub_m, steps = t.get("submit_ts"), t.get("submit_mono"), int(t.get("steps") or 0)
             else:
                 sub_ts, sub_m, steps = t.get("submit_ts"), t.get("submit_mono"), int(t.get("steps") or 0)
             mark = t.get("mark")
@@ -1241,8 +1269,147 @@ class EntryEngine:
             logger.warning(f"Working-order page failed to send: {e}")
 
     def _paper_fill_single(self, signal: OptionsSignal,
-                           contracts: int) -> Tuple[float, str, int]:
-        """v3.8: books the MARK, matching the live mark-limit entry.
+                           contracts: int) -> Tuple[Optional[float], str, int]:
+        """r181 (PAPER.1) — THE PAPER ENTRY, STRICT FILL. Returns (fill_price, order_id, filled_qty) like the live walk;
+        (None, "", 0) = no fill this call (enter() records nothing and the strategy re-fires per its plan, as after a
+        live miss).
+
+        Priced as live prices (r177 / r178): a mark plan posts mark_order.mark_limit of a quote under 2 s old
+        (_mark_quote; none -> nothing posts); a ladder plan walks _walk_price on its own PAPER: registry key from the
+        streamed quote (_fresh_quote; a contract with no streamer symbol: the tick's quote). Each order rests on live's
+        clock (paper_fill.rest: MARK_ORDER_DEADLINE_S or _rung_deadline, the LIVE_FILL_POLL_SECONDS grid, the cancel
+        race) and FILLS, AT THE POSTED PRICE, only when an ask at or below it arrives at or after the post
+        (paper_fill.strict_fills). A miss re-posts under live's own _walk_stop (window, MAX_ORDERS_PER_TICK, budget).
+        Partial fills are not modelled: a paper order fills whole or not at all."""
+        if _PF.INSTANT:                                         # a check pinning the pre-r181 instant paper fill
+            return self._paper_fill_instant(signal, contracts)
+        contract = getattr(signal, "contract", None)
+        symbol = str(getattr(contract, "symbol", "") or "")
+        strategy = str(getattr(signal, "strategy_name", "") or "")
+        mid = float(signal.entry_premium or 0.0)
+        if mid <= 0:
+            logger.warning("[PAPER] single-leg entry: no mark to price the limit — skipping this pass")
+            return None, "", 0
+        _bid, _ask = self._quote_of(contract)
+        _sym = str(getattr(contract, "streamer_symbol", "") or "")
+        _mark = _MO.is_mark(strategy)
+        _qwhy = "the tick's quote"
+        if _mark:
+            _q = self._mark_quote(contract)
+            if _q is None:
+                logger.info("[PAPER mark] %s BUY not posted — no quote under %.0f s old; the next tick offers it again",
+                            symbol, _MO.MARK_QUOTE_MAX_AGE_S)
+                return None, "", 0
+            _bid, _ask, _qwhy = _q
+        elif _sym:
+            _q = self._fresh_quote(contract)
+            if _q is None:
+                logger.info("[PAPER ladder] %s BUY not posted — no fresh streamed quote; the next tick offers it again",
+                            symbol)
+                return None, "", 0
+            _bid, _ask = _q
+            _qwhy = "streamed quote " + self._age_txt(_FRESH_EPOCH.get(_sym))
+        mid = round((_bid + _ask) / 2.0, 4) if _ask > 0 else mid
+        from execution import ladder_registry as _lr
+        _key = _lr.intent_key(_PF.PAPER_KEY_PREFIX + symbol, "open", "single")
+        _t0 = time.monotonic()
+        _budget = self._walk_budget_s()
+        _deadline = _MO.MARK_ORDER_DEADLINE_S if _mark else self._rung_deadline()
+        _pricing = "mark" if _mark else "ladder"
+        _n = 0
+        pending = None                  # the last missed order, its cancel race not yet settled (paper_fill.settle)
+
+        def _row(o, outcome):
+            _PF.record("entry", "buy", o.limit, (o.bid, o.ask), o.qwhy, outcome, o.n, _deadline, strategy=strategy,
+                       option_symbol=symbol, pricing=_pricing, order_id=o.oid)
+
+        def _booked(o, outcome):
+            _row(o, outcome)
+            self._timing_outcome(signal, _SN(filled=True, net_price=float(o.limit), order_id=o.oid,
+                                             quantity=int(contracts), detail=outcome.detail, working_order_id=None,
+                                             fill_ids=None))
+            self._walk_done(_key)
+            logger.info("[PAPER] %s BUY filled @ %.2f, %.1f s after its post (%s)", symbol, o.limit, outcome.seconds,
+                        outcome.detail)
+            return float(o.limit), o.oid, int(contracts)
+
+        while True:
+            _n += 1
+            if _mark:
+                limit, _why = _MO.mark_limit(_bid, _ask, "buy", INSTRUMENT), "mark (rapid mark order)"
+                if limit is None:
+                    logger.info("[PAPER mark] %s BUY not posted — unusable quote %.2f / %.2f", symbol, _bid, _ask)
+                    if pending is not None:
+                        _ph = _PF.settle(pending.window, time, wait=True)
+                        if _ph is not None:
+                            return _booked(pending, _ph)
+                        _row(pending, pending.out)
+                    return None, "", 0
+            else:
+                limit, _why = self._walk_price(_key, "buy", _bid, _ask, INSTRUMENT, mid)
+            if pending is not None:     # before the next post: did the last order fill in its cancel race?
+                _ph = _PF.settle(pending.window, time, wait=False)
+                if _ph is not None:
+                    return _booked(pending, _ph)
+            cur = _SN(limit=float(limit), bid=_bid, ask=_ask, qwhy=_qwhy, n=_n,
+                      oid=f"PAPER-{uuid.uuid4().hex[:8].upper()}", window=None, out=None)
+            logger.info("[PAPER %s] %s BUY %s @ %.2f — %s (bid %.2f / ask %.2f)%s", _pricing, symbol, "single", limit,
+                        _why, _bid, _ask, f" [order {_n} of this tick]" if _n > 1 else "")
+            self._timing_rung(signal, cur.oid, limit, _bid, _ask)
+            out = _PF.rest("buy", limit, (_bid, _ask), _deadline, streamer_symbol=_sym, clock=time,
+                           reread=lambda: self._quote_of(contract), touch=lambda: _hb_touch("paper entry"),
+                           prior=pending.window if pending is not None else None)
+            if pending is not None:
+                _ph = out.prior_hit or _PF.settle(pending.window, time, wait=True)
+                if _ph is not None:     # live filled the last order in its cancel race: this one was never posted
+                    self._timing_unpost(signal)
+                    return _booked(pending, _ph)
+                _row(pending, pending.out)
+                pending = None
+            if out.filled:
+                return _booked(cur, out)
+            cur.window, cur.out = out.window, out
+            fill = _SN(filled=False, net_price=None, order_id=cur.oid, quantity=0, detail=out.detail,
+                       working_order_id=None, fill_ids=None)
+            self._timing_outcome(signal, fill)
+            if not _mark:
+                self._walk_refused(_key, limit)
+            pending = cur
+            _stop, _end = self._walk_stop(signal, limit, _why, _bid, _ask, fill, _t0, _budget, mark=_mark, n=_n)
+            if _stop:
+                _ph = _PF.settle(pending.window, time, wait=True)
+                if _ph is not None:
+                    return _booked(pending, _ph)
+                _row(pending, pending.out)
+                if _end:
+                    self._walk_done(_key)
+                    self._timing_end(signal)
+                logger.info("[PAPER %s] %s %s %.2f NOT FILLED (%s) — %s; %s", _pricing, symbol,
+                            "order" if _mark else "rung", limit, out.detail, _stop,
+                            "the walk is over" if _end else "the next order on the next tick")
+                return None, "", 0
+            _hb_touch("paper entry")
+            if _mark:
+                _mq = self._mark_quote(contract)
+            else:
+                _mq = self._fresh_quote(contract)
+                if _mq is not None:
+                    _mq = (_mq[0], _mq[1], "streamed quote " + self._age_txt(_FRESH_EPOCH.get(_sym)))
+            if _mq is None:
+                _ph = _PF.settle(pending.window, time, wait=True)
+                if _ph is not None:
+                    return _booked(pending, _ph)
+                _row(pending, pending.out)
+                logger.info("[PAPER %s] %s %s %.2f NOT FILLED — no fresh quote; the next order on the next tick",
+                            _pricing, symbol, "order" if _mark else "rung", limit)
+                return None, "", 0
+            _bid, _ask, _qwhy = _mq
+            mid = round((_bid + _ask) / 2.0, 4)
+
+    def _paper_fill_instant(self, signal: OptionsSignal,
+                            contracts: int) -> Tuple[float, str, int]:
+        """r181 (PAPER.1): the pre-r181 paper entry, kept ONLY for checks that pin it (paper_fill.INSTANT = True;
+        False on every box). v3.8: books the MARK, matching the live mark-limit entry.
 
         Was mark * (1 + PAPER_FILL_SLIPPAGE_PCT) — modelling the market order
         that live no longer sends. Under the mark-limit policy live either

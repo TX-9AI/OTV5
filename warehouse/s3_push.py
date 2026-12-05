@@ -1,5 +1,9 @@
 """
-warehouse/s3_push.py  v5.11
+warehouse/s3_push.py  v5.12
+v5.12 2026-12-04  OTV5 r181 (PAPER.1) — a "paper_orders" stage right after "circuit_breaker": push_table ships trades.db
+      paper_orders (one row per paper order and its strict-fill outcome, execution/paper_fill) as datatype paper_order,
+      ts column "ts", the same per-row content-hash ledger as circuit_breaker_events. A store without the table (a
+      pre-r181 trades.db) pushes nothing, as push_table already does. No other stage changes.
 v5.11 2026-12-04  OTV5 r179 (LOG.4; record only) — THE FOUR PREDICT-LOG SERIES SHIP WITH THEIR SIBLINGS (REC-20261204-1).
       SERIES_TABLES gains flush_series and forming_bar_series (feed_store.db, the candle feed's flush lattice and forming
       1m row); DERIVED_SERIES_TABLES gains tick_series and marks_read_series (derived_store.db, every main-loop tick and
@@ -1882,6 +1886,9 @@ def main(argv=None) -> int:
             ("circuit_breaker", lambda: push_table(
                 s3, BUCKET, TRADES_DB, "circuit_breaker_events", "event_time",
                 "circuit_breaker", t_ledger, me, counters)),
+            # r181 (PAPER.1): every paper order's strict-fill outcome (trades.db paper_orders), for the paper fill rate.
+            ("paper_orders", lambda: push_table(
+                s3, BUCKET, TRADES_DB, "paper_orders", "ts", "paper_order", t_ledger, me, counters)),
             ("eod", lambda: push_whole_files(s3, BUCKET, eod_items, "eod", misc, counters, me=me)),
             ("ohlc", lambda: push_whole_files(
                 s3, BUCKET, discover(OHLC_ROOT, ".csv"), "ohlc", misc, counters, me=me)),

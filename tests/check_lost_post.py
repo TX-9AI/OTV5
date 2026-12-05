@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_lost_post.py  v5.1
+tests/check_lost_post.py  v5.2
+v5.2  2026-12-04  OTV5 r181 (PAPER.1) — this check's paper fixtures pin the pre-r181 INSTANT paper fill
+      (execution/paper_fill.INSTANT = True, set right after the sys.path insert): since r181 a paper order fills only
+      when the market reaches its price (tests/check_paper_strict.py). Every assertion is unchanged.
 v5.1  2026-12-04  OTV5 r178 (MARK.2) — the LADDER is pinned for this check (execution/mark_order.PLAN_MODULE = {}): its Runaway / PARK records now post rapid mark orders by their plan files (PRICING = "mark"); the mechanics pinned here are the ladder plans' and every assertion is unchanged. The mark path: tests/check_mark_rapid.py.
 v5.0  2026-11-16  OTV5 r127 (LOP.1, FA.1; the cold audit 2026-11-15, critical) — NEW. A place_order THAT RAISES NEVER LETS
       THE SAME INTENT POST A SECOND ORDER BESIDE A LIVE ONE.
@@ -42,6 +45,8 @@ sys.path.insert(0, ROOT)
 import execution.mark_order as _MO178
 _MO178.PLAN_MODULE = {}
 sys.path.insert(0, os.path.join(ROOT, "tests"))
+import execution.paper_fill as _PF181                         # r181 (PAPER.1): this check's paper fixture pins
+_PF181.INSTANT = True                                           # the pre-r181 instant paper fill (every assertion unchanged)
 os.environ.setdefault("OT_INSTRUMENT", "QQQ")
 import config                                                         # noqa: E402
 config.LOG_FILE = os.path.join(tempfile.mkdtemp(prefix="check_lost_post_"), "bot.log")

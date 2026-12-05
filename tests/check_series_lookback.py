@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-# tests/check_series_lookback.py — v5.1
+# tests/check_series_lookback.py — v5.2
+# v5.2  2026-12-04  OTV5 r181 (PAPER.1) — L3 reviews one new reader: execution/paper_fill.quotes_between reads one
+#   contract's quote_series between a paper order's post and now / its cancel (seconds; at most an order's deadline,
+#   LIVE_FILL_DEADLINE_SECONDS 8 s, plus one poll), bounded below on ts_epoch. Eight read sites now.
 # v5.1  2026-10-31  OTV5 r66 (RET.1) — THE FOUR TICK TABLES ARE KEPT ONE DAY ON THE BOX, AND NO TRADING OR
 #   INDICATOR CODE READS THEM OLDER THAN TODAY. The operator, 2026-10-31, on GOOGL's disk (92%, feed_store.db
 #   1.78G, quote_series 745M of it): "On googl can we delete everything already stored in the warehouse & then
@@ -45,8 +48,9 @@ READERS = {
     ("analysis/tape_at_level.py", "measure"): "since_epoch = the signal's break ts, else now-900 (record-only)",
     ("derived/anchors.py", "aggressor_share"): "secs (300 s)",
     ("derived/surface.py", "derive"): "now-120 s and now-LOOKBACK_S (900 s)",
+    ("execution/paper_fill.py", "quotes_between"): "t0 = a paper order's post .. t1 = now / its cancel (seconds; r181)",
 }
-READER_SITES = 7      # derived/surface.derive holds two reads
+READER_SITES = 8      # derived/surface.derive holds two reads; r181: + paper_fill.quotes_between
 # function name -> (positional index of the window argument, keyword name)
 CALLS = {
     "aggression": (2, "window_s"),

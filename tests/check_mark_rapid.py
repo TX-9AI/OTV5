@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_mark_rapid.py  v5.0
+tests/check_mark_rapid.py  v5.1
+v5.1  2026-12-04  OTV5 r181 (PAPER.1) — M5 compares the price paper POSTS (its first paper_orders row) with live's post:
+      since r181 a paper order fills only when the market reaches it (execution/paper_fill), so a sale on a zero bid or a
+      buy below the ask is posted and not booked. The paper entry reads the streamed quote (set first, under 2 s old)
+      as live does. Every assertion's prices are unchanged.
 v5.0  2026-12-04  OTV5 r178 (MARK.2) — new. RUNAWAY AND PARK ENTRIES AND EXITS ARE RAPID MARK ORDERS, NOT THE LADDER.
       The operator, 2026-12-04: "I think rapid firing Mark orders to open and close is better than what we're doing";
       "Our ladder isn't saving any money if it's walking rungs on a tape that's moving against us"; "losing exits post
@@ -22,7 +26,7 @@ market when asked: a working buy fills at its limit once the ask is at or below 
   M4  a stop never goes to the bid: hard_stop on 1.00 / 1.20 over three passes posts only LIMIT 1.10 (never the bid
       1.00, never MARKET), as do runaway_thesis_dead and park_stop; the 90 s still-unfilled CRITICAL page still fires
       (and alert_route classes it critical)
-  M5  paper books the same price live posts: entry SOFI 0.06 / 0.07 -> 0.07 (live's first post 0.07); close 0.07 /
+  M5  paper posts the same price live posts (r181: its first paper_orders row; it books it only when reached): entry SOFI 0.06 / 0.07 -> 0.07 (live's first post 0.07); close 0.07 /
       0.08 -> 0.07 (live's first close post 0.07); a sweep of quotes: paper == mark_limit == the live post
   M6  THE SOFI 2026-12-04 SEQUENCE: the 09:49:33 entry BUY on 0.06 / 0.07 posts 0.07 (r177's ladder: 0.06, the opener);
       the 09:51:22 hard_stop_20% close on 0.07 / 0.08 posts 0.07 and keeps posting 0.07 (r177: 0.07, 0.07, then LIVE.6
@@ -456,29 +460,54 @@ def m4():
 
 
 # ── M5 ───────────────────────────────────────────────────────────────────────
+def _paper_posted(fn):
+    """r181 (PAPER.1): the price of the FIRST paper order fn() posts (trades.db paper_orders), whatever its fill."""
+    c = sqlite3.connect(os.environ["OT_TRADES_DB"])
+    try:
+        m0 = c.execute("SELECT COALESCE(MAX(id), 0) FROM paper_orders").fetchone()[0]
+    except sqlite3.Error:
+        m0 = None
+    c.close()
+    fn()
+    if m0 is None:
+        return None
+    c = sqlite3.connect(os.environ["OT_TRADES_DB"])
+    r = c.execute("SELECT posted FROM paper_orders WHERE id > ? ORDER BY id LIMIT 1", (m0,)).fetchone()
+    c.close()
+    return None if r is None else round(float(r[0]), 4)
+
+
+def _paper_in(bid, ask):
+    set_quote(STREAM, bid, ask)
+    return _paper_posted(lambda: EE.EntryEngine(paper_trading=True)._place_single_leg(signal(contract(bid, ask)), 1))
+
+
+def _paper_out(bid, ask, reason, mark):
+    r = record()
+    r["_exit_bid"], r["_exit_ask"] = bid, ask
+    r.pop("_mark_legs", None)
+    r.pop("_mark_epoch", None)
+    return _paper_posted(lambda: XE.ExitEngine(paper_trading=True).place_exit_order(r, reason, mark))
+
+
 def m5():
     _setup()
-    pe = EE.EntryEngine(paper_trading=True)
-    paper_in = pe._paper_fill_single(signal(contract(0.06, 0.07)), 1)[0]
+    paper_in = _paper_in(0.06, 0.07)
     b = CountingBroker()
     enter(b, [(0, 0.06, 0.07)])
     live_in = posts(b)[0] if posts(b) else None
     _setup(EXIT_ET)
-    rec = record()
-    rec["_exit_bid"], rec["_exit_ask"] = 0.07, 0.08
-    rec.pop("_mark_legs", None)
-    rec.pop("_mark_epoch", None)
-    paper_out = XE.ExitEngine(paper_trading=True).place_exit_order(rec, "hard_stop_20% pnl=-30.0%", 0.075).fill_price
+    paper_out = _paper_out(0.07, 0.08, "hard_stop_20% pnl=-30.0%", 0.075)
     b2 = CountingBroker()
     close_passes(b2, record(), "hard_stop_20% pnl=-30.0%", 1, [(0, 0.07, 0.08)])
     live_out = posts(b2)[0] if posts(b2) else None
-    check("M5a paper books what live posts: entry 0.06/0.07 -> paper 0.07 = live 0.07; close 0.07/0.08 -> paper 0.07 = "
+    check("M5a paper posts what live posts: entry 0.06/0.07 -> paper 0.07 = live 0.07; close 0.07/0.08 -> paper 0.07 = "
           "live 0.07", paper_in == live_in == 0.07 and paper_out == live_out == 0.07,
           f"entry paper {paper_in} live {live_in}; close paper {paper_out} live {live_out}")
     bad = []
     for bid, ask in ((0.00, 0.05), (0.06, 0.07), (0.07, 0.08), (1.00, 1.01), (2.98, 3.03), (3.40, 3.50), (12.31, 12.48)):
         _setup()
-        pp = pe._paper_fill_single(signal(contract(bid, ask)), 1)[0]
+        pp = _paper_in(bid, ask)
         b = CountingBroker()
         enter(b, [(0, bid, ask)])
         lp = posts(b)[0] if posts(b) else None
@@ -486,18 +515,15 @@ def m5():
         if not (pp == lp == ml):
             bad.append(("buy", bid, ask, pp, lp, ml))
         _setup(EXIT_ET)
-        r = record()
-        r["_exit_bid"], r["_exit_ask"] = bid, ask
-        r.pop("_mark_legs", None)
-        r.pop("_mark_epoch", None)
-        po = XE.ExitEngine(paper_trading=True).place_exit_order(r, "runaway_fizzle: x", round((bid + ask) / 2, 4)).fill_price
+        po = _paper_out(bid, ask, "runaway_fizzle: x", round((bid + ask) / 2, 4))
         b2 = CountingBroker()
         close_passes(b2, record(), "runaway_fizzle: x", 1, [(0, bid, ask)])
         lo = posts(b2)[0] if posts(b2) else None
         ms = MO.mark_limit(bid, ask, "sell", "SOFI")
         if not (po == lo == ms):
             bad.append(("sell", bid, ask, po, lo, ms))
-    check("M5b over a sweep of quotes, buy and sell: paper == live's posted price == mark_limit", not bad, f"{bad}")
+    check("M5b over a sweep of quotes, buy and sell: paper's posted price == live's posted price == mark_limit", not bad,
+          f"{bad}")
 
 
 # ── M6 ───────────────────────────────────────────────────────────────────────

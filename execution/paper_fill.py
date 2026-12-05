@@ -1,0 +1,275 @@
+"""
+execution/paper_fill.py  v5.0
+v5.0  2026-12-04  OTV5 r181 (PAPER.1) — new. PAPER FILLS ONLY WHEN THE MARKET REACHES THE POSTED PRICE (strict fill).
+      REC-20261204-4, approved 2026-12-04: "PAPER STRICT FILL: the paper engine fills only when the opposite quote
+      reaches the posted price (the studies' strict-fill model), so paper misses where live misses". From Mon 12-07
+      every box is PAPER and paper must forecast cash honestly: live went 2 of 15 while paper filled ~48% more trades,
+      because paper filled every order at once at its own price (LIVE_PAPER_GAP_20261204). r178 (MARK.2) made paper
+      book the PRICE live posts; this makes paper fill only when the market actually trades through that price.
+
+THE RULE (every paper order: entries and exits, every strategy, single leg):
+  * a BUY posted at P fills, at P, only when an ASK <= P is seen at or after the post; a SELL posted at P fills, at P,
+    only when a BID >= P is seen at or after the post - strict_fills(). The fill price is the posted price, never
+    better (no price improvement is modelled).
+  * the quotes are the stream live prices on: the quote the order was priced on (the quote at the post), then every
+    Quote event the candle feed stored for that contract after the post (feed_store.db quote_series, the full-fidelity
+    tape, ts_epoch = the event's arrival) and its chain_marks row. Local reads only - no broker call, ever.
+  * the order rests on live's own clock (rest()): read at the post, then every LIVE_FILL_POLL_SECONDS until its
+    deadline (MARK_ORDER_DEADLINE_S = 2 s for a mark order, the rung / close deadline for a ladder plan), then it is
+    cancelled at that instant and the next order posts at once - live's cadence, order for order. The feed stores
+    quotes up to FLUSH_INTERVAL_S (2 s) late, so the tail of a missed order's window is judged when it is stored
+    (settle(): live's cancel race): during the next order's rest, or, after the last order of a call, by waiting at
+    most SETTLE_MAX_S for the store to pass the cancel. A late-seen touch means live would have filled that order and
+    posted nothing after it: the earlier order is booked and the later one never existed.
+  * an unfilled paper order is handled by the SAME code path as an unfilled live order: entry_engine re-posts at the
+    new mark / next rung, under the same stops (_walk_stop: the window, MAX_ORDERS_PER_TICK, the tick budget) and
+    hands back to the next tick; exit_engine re-posts inside the pass (MARK.2's loop: MAX_ORDERS_PER_TICK, one tick
+    budget) and the position stays open until a close fills. A stale quote posts nothing, as live.
+  * NOT MODELLED, stated plainly: partial fills (a paper order fills whole or not at all), queue position (a buy
+    resting AT the bid is not filled by a seller hitting it - only the ask reaching it fills it) and size at the touch.
+    The end-of-day 15:55 cross (EOD.1, the operator's 2026-09-26 paper rule) still books its mark / settled best case.
+
+RECORD (so the scoreboard can show the paper fill rate): one trades.db paper_orders row per paper order -
+database/trade_logger.log_paper_order: posted price, the quote at the post (bid / ask / why), filled 0 / 1, seconds
+to fill (the arrival of the quote that reached it, from the post), the quote that filled it, the order's place in its
+call (n), its deadline, kind (entry / exit), strategy, contract, trade id (exits), reason. Pushed by s3_push
+(datatype paper_order). Never raises; a failed write never touches the order.
+
+SHARED WITH LIVE: the price (mark_order.mark_limit / the ladder / exit_engine._exit_limit + _round_to_tick), the
+quote rules (mark_order.quote_fresh, entry_engine._mark_quote / _fresh_quote, exit_engine._post_mark), the stops and
+the clock constants are the live functions themselves. The fill decision has no live twin to share (the broker
+decides a live fill); tests/check_paper_strict.py drives the live loop against a broker whose market fills with this
+same strict_fills() and requires paper and live to post the same prices and fill / miss the same orders.
+"""
+
+from __future__ import annotations
+
+import logging
+import sqlite3
+import time as _time
+from types import SimpleNamespace
+from typing import Callable, List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
+
+STRICT_EPS = 1e-9                 # float tolerance on the price comparison (prices are on a cent / nickel grid)
+# THE PRE-r181 INSTANT PAPER FILL, FOR CHECKS ONLY. False on every box (no config, env or configure.sh key). A check
+# whose fixture uses the paper engine as a harness and pins the old instant fill sets it True (the r178 precedent:
+# mark_order.PLAN_MODULE = {} pins the ladder); entry_engine._paper_fill_instant / the old simulated close then run.
+INSTANT = False
+PAPER_KEY_PREFIX = "PAPER:"       # a paper ladder walk's ladder_registry key never collides with a live walk's
+
+_WARNED: set = set()
+
+
+def _warn_once(where: str, exc) -> None:
+    if where not in _WARNED:
+        _WARNED.add(where)
+        logger.debug("paper_fill (%s) skipped: %s: %s - the order is unaffected", where, type(exc).__name__, exc)
+
+
+def strict_fills(side: str, posted, bid, ask) -> bool:
+    """THE STRICT FILL DECISION. A buy at `posted` fills when ask > 0 and ask <= posted; a sell when bid > 0 and
+    bid >= posted. side 'buy' | 'sell' (else ValueError). Unreadable numbers: False."""
+    sd = str(side or "").strip().lower()
+    if sd not in ("buy", "sell"):
+        raise ValueError("strict_fills: side must be 'buy' or 'sell', got %r" % (side,))
+    try:
+        p, b, a = float(posted), float(bid or 0.0), float(ask or 0.0)
+    except (TypeError, ValueError):
+        return False
+    if not (p == p and b == b and a == a) or p <= 0:
+        return False
+    if sd == "buy":
+        return a > 0 and a <= p + STRICT_EPS
+    return b > 0 and b >= p - STRICT_EPS
+
+
+def first_touch(side: str, posted, quotes) -> Optional[Tuple[float, float, float]]:
+    """The first (ts, bid, ask) in time order that strict_fills, or None."""
+    for q in sorted(quotes, key=lambda r: float(r[0])):
+        if strict_fills(side, posted, q[1], q[2]):
+            return float(q[0]), float(q[1] or 0.0), float(q[2] or 0.0)
+    return None
+
+
+def quotes_between(streamer_symbol: str, t0: float, t1: float,
+                   db_path: Optional[str] = None) -> List[Tuple[float, float, float]]:
+    """[(ts_epoch, bid, ask)] the feed stored for one contract with t0 <= arrival <= t1: every quote_series event and
+    the chain_marks row when its update falls inside. READ-ONLY, local; [] on any failure or no symbol."""
+    out: List[Tuple[float, float, float]] = []
+    if not streamer_symbol:
+        return out
+    try:
+        if db_path is None:
+            from utils.paths import feed_db_path
+            db_path = feed_db_path()
+        c = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.0)
+        try:
+            try:
+                out.extend((float(r[0]), float(r[1] or 0.0), float(r[2] or 0.0)) for r in c.execute(
+                    "SELECT ts_epoch, bid_price, ask_price FROM quote_series WHERE streamer_symbol = ? "
+                    "AND ts_epoch >= ? AND ts_epoch <= ? ORDER BY ts_epoch", (streamer_symbol, t0, t1)))
+            except sqlite3.Error as exc:
+                _warn_once("quote_series", exc)
+            try:
+                r = c.execute("SELECT updated_epoch, bid, ask FROM chain_marks WHERE streamer_symbol = ?",
+                              (streamer_symbol,)).fetchone()
+                if r is not None and r[0] is not None and t0 <= float(r[0]) <= t1:
+                    out.append((float(r[0]), float(r[1] or 0.0), float(r[2] or 0.0)))
+            except sqlite3.Error as exc:
+                _warn_once("chain_marks", exc)
+        finally:
+            c.close()
+    except Exception as exc:                                   # noqa: BLE001
+        _warn_once("quotes_between", exc)
+    return out
+
+
+def _poll_s() -> float:
+    try:
+        import config as _c
+        return max(0.0, float(getattr(_c, "LIVE_FILL_POLL_SECONDS", 2.0)))
+    except Exception:                                          # noqa: BLE001
+        return 2.0
+
+
+SETTLE_MAX_S = 2.5               # the feed flushes every FLUSH_INTERVAL_S (2 s); the longest a window waits to be seen
+SETTLE_STEP_S = 0.25
+
+
+def flushed_through(db_path: Optional[str] = None) -> float:
+    """The arrival instant the feed store is complete up to: the newest chain_marks update (any contract) or the newest
+    flush's start (r179 flush_series), whichever is later. A flush drains the whole buffer, so every quote that arrived
+    before this instant is stored. 0.0 when unreadable."""
+    best = 0.0
+    try:
+        if db_path is None:
+            from utils.paths import feed_db_path
+            db_path = feed_db_path()
+        c = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.0)
+        try:
+            for q in ("SELECT MAX(updated_epoch) FROM chain_marks", "SELECT MAX(start_epoch) FROM flush_series"):
+                try:
+                    r = c.execute(q).fetchone()
+                    if r and r[0] is not None:
+                        best = max(best, float(r[0]))
+                except sqlite3.Error:
+                    pass
+        finally:
+            c.close()
+    except Exception as exc:                                   # noqa: BLE001
+        _warn_once("flushed_through", exc)
+    return best
+
+
+def _filled(posted, t_post, ts, b, a, how) -> SimpleNamespace:
+    return SimpleNamespace(filled=True, seconds=round(max(0.0, float(ts) - float(t_post)), 3), fill_bid=b, fill_ask=a,
+                           detail=f"paper strict fill @ {float(posted):.2f} ({how})", t_post=t_post, window=None,
+                           prior_hit=None)
+
+
+def settle(window, clock=None, wait: bool = True, db_path: Optional[str] = None) -> Optional[SimpleNamespace]:
+    """The cancel race of a missed order, decided once its whole window is stored: did a quote that arrived between
+    its post and its cancel reach it? (live: the order filled while the cancel was in flight). wait=True sleeps (on
+    `clock`, SETTLE_STEP_S at a time, at most SETTLE_MAX_S) until the store is complete past the cancel; wait=False
+    reads what is stored now. The filled outcome, or None (a miss, or no streamed contract to read)."""
+    if window is None or not window.sym:
+        return None
+    clk = clock if clock is not None else _time
+    if wait:
+        waited = 0.0
+        while flushed_through(db_path) < window.t_cancel and waited < SETTLE_MAX_S:
+            clk.sleep(SETTLE_STEP_S)
+            waited += SETTLE_STEP_S
+    hit = first_touch(window.side, window.posted, quotes_between(window.sym, window.t_post, window.t_cancel, db_path))
+    if hit is None:
+        return None
+    return _filled(window.posted, window.t_post, hit[0], hit[1], hit[2],
+                   f"reached before the cancel: {hit[1]:.2f} / {hit[2]:.2f}")
+
+
+def rest(side: str, posted: float, quote_at_post: Tuple[float, float], deadline_s: float,
+         streamer_symbol: str = "", clock=None, reread: Optional[Callable[[], Optional[Tuple[float, float]]]] = None,
+         db_path: Optional[str] = None, touch: Optional[Callable[[], None]] = None,
+         prior=None) -> SimpleNamespace:
+    """Rest ONE paper order on live's clock and say whether the market reached it.
+
+    Live's grid (order_confirm.confirm_order_fill / the close's poll loop): read at the post, then every
+    LIVE_FILL_POLL_SECONDS; at the first read past the deadline the order is cancelled and read dead at once, and the
+    next order posts. Paper keeps that cadence exactly: a miss returns at the cancel with its `window` (side, posted,
+    t_post, t_cancel, sym) for the caller to settle() - the feed stores quotes up to FLUSH_INTERVAL_S late, so the
+    last part of a window is judged once it is stored, while the next order already rests. `prior` is the previous
+    order's unsettled window: if a quote that reached IT turns up during this rest, live would have filled that order
+    in its cancel race and never posted this one - the outcome says so (prior_hit) and this order did not exist.
+
+    Returns SimpleNamespace(filled, seconds, fill_bid, fill_ask, detail, t_post, window, prior_hit). `clock` supplies
+    monotonic / time / sleep (the calling engine's `time`, so a test's fake clock drives both); `reread` is the
+    current quote when the contract has no streamer symbol (each read sees it as a quote arriving at that instant)."""
+    clk = clock if clock is not None else _time
+    poll = _poll_s() or 0.5                                    # a 0 s grid would spin; live's is 2 s
+    t_post = float(clk.time())
+    m0 = float(clk.monotonic())
+    b0, a0 = (float(quote_at_post[0] or 0.0), float(quote_at_post[1] or 0.0)) if quote_at_post else (0.0, 0.0)
+    if strict_fills(side, posted, b0, a0):                    # read 1, at the post: a marketable price fills now
+        return _filled(posted, t_post, t_post, b0, a0, f"marketable at the post: {b0:.2f} / {a0:.2f}")
+    deadline = m0 + float(deadline_s)
+    while True:
+        if touch is not None:
+            try:
+                touch()
+            except Exception:                                  # noqa: BLE001
+                pass
+        clk.sleep(poll)                                        # the next read on live's 2 s grid
+        now = float(clk.time())
+        if prior is not None:
+            ph = settle(prior, clk, wait=False, db_path=db_path)
+            if ph is not None:
+                return SimpleNamespace(filled=False, seconds=None, fill_bid=None, fill_ask=None, t_post=t_post,
+                                       window=None, prior_hit=ph,
+                                       detail="never posted: the previous order filled in its cancel race")
+        qs = quotes_between(streamer_symbol, t_post, now, db_path) if streamer_symbol else []
+        if not streamer_symbol and reread is not None:
+            try:
+                q = reread()
+                if q is not None:
+                    qs.append((now, float(q[0] or 0.0), float(q[1] or 0.0)))
+            except Exception as exc:                           # noqa: BLE001
+                _warn_once("reread", exc)
+        hit = first_touch(side, posted, qs)
+        if hit is not None:
+            return _filled(posted, t_post, hit[0], hit[1], hit[2],
+                           f"the market reached it: {hit[1]:.2f} / {hit[2]:.2f}")
+        if float(clk.monotonic()) >= deadline:
+            break
+    t_cancel = float(clk.time())                               # cancelled here and read dead at once, as live
+    return SimpleNamespace(filled=False, seconds=None, fill_bid=None, fill_ask=None, t_post=t_post, prior_hit=None,
+                           window=SimpleNamespace(side=side, posted=float(posted), t_post=t_post, t_cancel=t_cancel,
+                                                  sym=str(streamer_symbol or "")),
+                           detail=(f"not filled: the {'ask' if side == 'buy' else 'bid'} did not reach "
+                                   f"{float(posted):.2f} in {t_cancel - t_post:.1f} s (paper strict fill)"))
+
+
+def record(kind: str, side: str, posted: float, quote_at_post, quote_why: str, outcome, n: int, deadline_s: float,
+           strategy: str = "", option_symbol: str = "", trade_id: str = "", reason: str = "",
+           pricing: str = "", order_id: str = "", symbol: str = "") -> None:
+    """One paper_orders row (trades.db). Never raises."""
+    try:
+        from database.trade_logger import get_trade_logger
+        from utils.time_utils import ts_for_db
+        if not symbol:
+            from config import INSTRUMENT as symbol            # noqa: N811
+        b, a = (quote_at_post or (None, None))[:2]
+        get_trade_logger().log_paper_order({
+            "ts": ts_for_db(), "symbol": str(symbol or ""), "kind": str(kind), "strategy": str(strategy or ""),
+            "option_symbol": str(option_symbol or ""), "trade_id": str(trade_id or "") or None,
+            "reason": str(reason or "")[:120] or None, "pricing": str(pricing or "") or None, "side": str(side),
+            "order_id": str(order_id or "") or None, "n": int(n), "posted": float(posted),
+            "bid_at_post": None if b is None else float(b), "ask_at_post": None if a is None else float(a),
+            "quote_why": str(quote_why or "")[:120] or None, "filled": 1 if outcome.filled else 0,
+            "seconds_to_fill": outcome.seconds, "fill_bid": outcome.fill_bid, "fill_ask": outcome.fill_ask,
+            "deadline_s": float(deadline_s), "post_epoch": float(getattr(outcome, "t_post", 0.0) or 0.0),
+            "detail": str(outcome.detail or "")[:160],
+        })
+    except Exception as exc:                                   # noqa: BLE001
+        _warn_once("record", exc)

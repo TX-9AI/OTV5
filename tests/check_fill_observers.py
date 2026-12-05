@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_fill_observers.py  v5.3
+tests/check_fill_observers.py  v5.4
+v5.4  2026-12-04  OTV5 r181 (PAPER.1) — this check's paper fixtures pin the pre-r181 INSTANT paper fill
+      (execution/paper_fill.INSTANT = True, set right after the sys.path insert): since r181 a paper order fills only
+      when the market reaches its price (tests/check_paper_strict.py). Every assertion is unchanged.
 v5.3  2026-11-15  OTV5 r123 (HYG.27) — OT_RESTING_DB leaves the scratch env (r118 deleted execution/resting_orders.py, its only reader).
 v5.2  2026-11-08  OTV5 r76 (RETIRE.1) — O1 drops the VOLT and ORB cases (both trades removed; EXCLUDED is the Hunt alone); the other five unchanged.
 v5.1  2026-10-31  OTV5 r68 (CFG.5) — O1's RESTING-ROW CASE LEAVES WITH THE RESTING STOP (deleted; the operator, 2026-10-31: "Resting
@@ -36,6 +39,8 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+import execution.paper_fill as _PF181                         # r181 (PAPER.1): this check's paper fixture pins
+_PF181.INSTANT = True                                           # the pre-r181 instant paper fill (every assertion unchanged)
 _TD = tempfile.mkdtemp(prefix="check_fill_observers_")
 for k, v in {"OT_TRADES_DB": "t.db", "OT_DERIVED_DB": "d.db", "OT_FEED_DB": "f.db", "OT_LOG_FILE": "bot.log",
              "OT_SIGNAL_JOURNAL_DIR": "sj", "OT_COUNTERFACTUAL_DIR": "cf"}.items():

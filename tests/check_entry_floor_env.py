@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_entry_floor_env.py  v5.0
+tests/check_entry_floor_env.py  v5.1
+v5.1  2026-12-04  OTV5 r181 (PAPER.1) — this check's paper fixtures pin the pre-r181 INSTANT paper fill
+      (execution/paper_fill.INSTANT = True, set right after the sys.path insert): since r181 a paper order fills only
+      when the market reaches its price (tests/check_paper_strict.py). Every assertion is unchanged.
 v5.0  2026-10-30  OTV5 r59 (ENT.1) — born with the fix.
 
 ENTRY_OPEN_ET MUST HOLD ON THE PRODUCTION CLOCK. entries_open() applied the
@@ -26,6 +29,8 @@ import os, sys
 from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import execution.paper_fill as _PF181                         # r181 (PAPER.1): this check's paper fixture pins
+_PF181.INSTANT = True                                           # the pre-r181 instant paper fill (every assertion unchanged)
 FAILURES: list = []
 
 def check(name, ok, detail=""):

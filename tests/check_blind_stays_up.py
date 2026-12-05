@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_blind_stays_up.py  v5.0
+tests/check_blind_stays_up.py  v5.1
+v5.1  2026-12-04  OTV5 r181 (PAPER.1) — this check's paper fixtures pin the pre-r181 INSTANT paper fill
+      (execution/paper_fill.INSTANT = True, set right after the sys.path insert): since r181 a paper order fills only
+      when the market reaches its price (tests/check_paper_strict.py). Every assertion is unchanged.
 v5.0  2026-11-04  OTV5 r74 (BLIND.1) — A BLIND BOT STAYS UP AND KEEPS MANAGING ITS OPEN POSITIONS.
 
 2026-11-02 the AMZN and GOOGL optionsbot processes exited 5 times ("Too many errors — shutting down"; AMZN 10:12, 10:24,
@@ -35,6 +38,8 @@ import types
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+import execution.paper_fill as _PF181                         # r181 (PAPER.1): this check's paper fixture pins
+_PF181.INSTANT = True                                           # the pre-r181 instant paper fill (every assertion unchanged)
 FAILED = []
 
 

@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_entry_ladder_5s.py — v5.0
+tests/check_entry_ladder_5s.py — v5.1
+v5.1  2026-12-04  OTV5 r181 (PAPER.1) — this check's paper fixtures pin the pre-r181 INSTANT paper fill
+      (execution/paper_fill.INSTANT = True, set right after the sys.path insert): since r181 a paper order fills only
+      when the market reaches its price (tests/check_paper_strict.py). Every assertion is unchanged.
 v5.0  2026-11-20  OTV5 r133 (D2 + D3) — new. THE LIVE ENTRY WALK POSTS ITS NEXT RUNG AS SOON AS THE LAST ONE IS READ
       DEAD, INSIDE ONE TICK, AND THE CONTRACT IS FROZEN FOR THE WALK'S LIFE. The forward-edge study 2026-11-20 (D2, D3;
       ~/reviews/studies/forward_edge_20261120/REPORT.md). The operator, 2026-11-20: "If the ladder was fast enough to
@@ -54,6 +57,8 @@ from types import SimpleNamespace
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
+import execution.paper_fill as _PF181                         # r181 (PAPER.1): this check's paper fixture pins
+_PF181.INSTANT = True                                           # the pre-r181 instant paper fill (every assertion unchanged)
 _TD = tempfile.mkdtemp(prefix="check_entry_ladder_5s.")
 for _k, _v in (("OT_TRADES_DB", "t.db"), ("OT_DERIVED_DB", "d.db"),
                ("OT_FEED_DB", "f.db"), ("OT_COUNTERFACTUAL_DIR", "cf"), ("OT_LOG_FILE", "bot.log"),

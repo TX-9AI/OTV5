@@ -1,5 +1,18 @@
 """
-execution/exit_engine.py  v5.33
+execution/exit_engine.py  v5.34
+v5.34  2026-12-04  OTV5 r181 (PAPER.1; REC-20261204-4) — A PAPER SINGLE-LEG CLOSE FILLS ONLY WHEN THE MARKET REACHES ITS
+      POSTED PRICE, AND AN UNFILLED PAPER CLOSE TAKES LIVE'S UNFILLED PATH. place_exit_order's paper branch hands every
+      single-leg close but the 15:55 cross to NEW _paper_close_strict: the price is live's own (_post_mark's re-read
+      with MARK.2's 2 s quote rule - a stale quote posts nothing -, then _exit_limit + _round_to_tick exactly as
+      _close_single_leg posts; a ladder plan's stop mirrors LIVE.6's touch / MARKET steps through _stop_unfilled, with
+      no page), each order rests on live's clock through execution/paper_fill.rest (MARK_ORDER_DEADLINE_S for a mark
+      plan, LIVE_FILL_DEADLINE_SECONDS for a ladder plan; the 2 s poll; re-posted at the cancel as live, its window settled
+      once the feed has stored it - paper_fill.settle) against the streamed quote tape,
+      and books AT THE POSTED PRICE only when a bid >= it (a sale; a buy-back: an ask <= it) arrived at or after the
+      post. A mark plan re-posts at once at the new mark inside the pass (MAX_ORDERS_PER_TICK, one tick budget - the
+      _mark_close_loop's limits); a ladder plan posts one order per pass. A miss returns confirmed=False and the
+      position stays open (position_manager retries next tick, as live). One paper_orders row per order. The 15:55
+      cross (EOD.1) and spreads / tents book as before. Partial fills are not modelled. No live line changed.
 v5.33  2026-12-04  OTV5 r178 (MARK.2) — A MARK-PRICED PLAN'S LIVE SINGLE-LEG CLOSE IS RAPID MARK ORDERS, EVERY EXIT REASON,
       THE STOPS INCLUDED (the operator, 2026-12-04: "rapid firing Mark orders to open and close"; "losing exits post at
       the mark, never walk to the bid"). For a record whose strategy's plan file says PRICING = "mark" (Runaway,
@@ -1119,6 +1132,8 @@ import json
 import logging
 import re
 import time
+import uuid                                                    # r181 (PAPER.1): paper order ids
+from types import SimpleNamespace                              # r181 (PAPER.1)
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Optional, List, Tuple
@@ -1156,6 +1171,7 @@ from utils.time_utils import _epoch_s as _bar_epoch                             
 from utils.time_utils import ET as _ET                                              # r62 (BRK.18)
 from execution.limit_ladder import limit_at_mark, hard_close_order_mode
 from execution import mark_order as _MO                        # r178 (MARK.2): rapid mark orders, plan-file choice
+from execution import paper_fill as _PF                        # r181 (PAPER.1): paper fills only when reached
 # v4.21 (AUDIT F1): the binding v4.20 forgot. `is_trend_participation` was
 # called in _evaluate_condor_leg and never imported — NameError on every condor
 # leg evaluation. `is_credit_vertical` routes the dispatch (F2).
@@ -3839,6 +3855,10 @@ class ExitEngine:
                     logger.info(f"[PAPER] EOD settled close {trade_id[:8]} @ {lim:.2f} at the cross ({_w})")
                     return self._stamp_exit_latency(record, FillResult(
                         confirmed=True, fill_price=float(lim), detail="paper eod settled best case"))
+            # r181 (PAPER.1) — every single-leg close but the 15:55 cross fills only when the market reaches its price.
+            if ("hard_close" not in (reason or "").lower() and self._paper_strict_shape(record)
+                    and not _PF.INSTANT):                       # INSTANT: a check pinning the pre-r181 paper close
+                return self._stamp_exit_latency(record, self._paper_close_strict(record, reason, float(mark_price)))
             # r177 (ROUND.1) — a SINGLE-LEG paper close books what live posts at the mark: the mark on the grid,
             # TOWARD THE FILL SIDE (a sale DOWN, a buy-back UP, never past the opposite quote). Spreads / tents as before.
             mark_price = self._paper_close_price(record, float(mark_price))
@@ -5134,6 +5154,140 @@ class ExitEngine:
                 f"working at the broker; NO new close posts until the broker's book is read (adopt, or confirmed "
                 f"absent with the position still held)")
         return placed
+
+    # ─── r181 (PAPER.1) — THE PAPER CLOSE, STRICT FILL ───────────────────────
+    @staticmethod
+    def _paper_strict_shape(record: TradeRecord) -> bool:
+        """True for a single-leg record (the shape every paper close but a spread / tent has). Never raises."""
+        try:
+            return not (is_tent(record) or bool(record.get("is_condor_leg"))
+                        or record.get("strategy") == "IronCondorStrategy"
+                        or (record.get("short_symbol") and record.get("long_symbol")))
+        except Exception:                                      # noqa: BLE001
+            return False
+
+    def _paper_post_price(self, record: TradeRecord, reason: str, mark: float, side: str):
+        """(price, why, crossing) a paper single-leg close posts THIS order: _close_single_leg's own pricing -
+        _exit_limit then _round_to_tick on the stashed quote. A ladder plan's stop after LIVE_STOP_AT_BID_AFTER
+        unfilled orders posts the touch (bid / ask), after LIVE_STOP_MARKET_AFTER it crosses (paper: at the touch, the
+        price a market order meets); a mark plan never escalates (r178). No page. price None: nothing to post."""
+        qb, qa = self._exit_quote(record)
+        if not self._mark_priced(record):
+            try:
+                if self._exit_policy(record, reason) == "floor":
+                    n = int(record.get("_stop_unfilled") or 0)
+                    if n >= int(getattr(_cfg, "LIVE_STOP_AT_BID_AFTER", 2)):
+                        touch = qb if side == "sell" else qa
+                        mkt = n >= int(getattr(_cfg, "LIVE_STOP_MARKET_AFTER", 3))
+                        if not touch or touch <= 0:
+                            return None, f"stop escalation: {n} unfilled, no {'bid' if side == 'sell' else 'ask'}", mkt
+                        return float(touch), (f"stop escalation: {n} unfilled - "
+                                              f"{'MARKET (at the touch)' if mkt else 'at the touch'} {touch:.2f}"), mkt
+            except Exception as exc:                           # noqa: BLE001
+                logger.debug("[PAPER] stop escalation unreadable (%s) - posting as before", exc)
+        lim, why = self._exit_limit(record, reason, mark, side, "single")
+        return self._round_to_tick(lim, record, single_leg=True, side=side, bid=qb, ask=qa), why, False
+
+    def _paper_close_strict(self, record: TradeRecord, reason: str, mark_price: Optional[float]) -> FillResult:
+        """r181 (PAPER.1) — post at live's price, rest on live's clock, fill only when the market reaches the price
+        (execution/paper_fill). A mark plan re-posts at once inside this pass under _mark_close_loop's limits; a ladder
+        plan posts one order per pass. Unfilled: confirmed=False, the position stays open. Never posts on a stale quote."""
+        tid = str(record.get("trade_id", ""))[:8]
+        side = "buy" if record.get("is_short_position") else "sell"
+        mk = self._mark_priced(record)
+        _key = _stop_key(reason)
+        if record.get("_stop_reason") != _key:                 # LIVE.6's count is per stop reason (r139 EXIT.15)
+            record["_stop_unfilled"] = 0
+            record["_stop_reason"] = _key
+        try:
+            budget = float(getattr(_cfg, "POLL_INTERVAL_SECONDS", 15) or 15)
+        except (TypeError, ValueError):
+            budget = 15.0
+        poll = max(0.0, float(getattr(_cfg, "LIVE_FILL_POLL_SECONDS", 2.0)))
+        deadline = (_MO.MARK_ORDER_DEADLINE_S if mk
+                    else float(getattr(_cfg, "LIVE_FILL_DEADLINE_SECONDS", 8.0)))
+        legs = record.get("_mark_legs") or []
+        sym = str(legs[0][0]) if len(legs) == 1 else ""
+        pricing = "mark" if mk else "ladder"
+        t0 = time.monotonic()
+        n = 0
+        pending = None                  # the last missed order, its cancel race not yet settled (paper_fill.settle)
+
+        def _row(o, outcome):
+            _PF.record("exit", side, o.posted, (o.bid, o.ask), o.why, outcome, o.n, o.deadline,
+                       strategy=str(record.get("strategy") or ""), option_symbol=str(record.get("option_symbol") or ""),
+                       trade_id=str(record.get("trade_id") or ""), reason=reason, pricing=pricing, order_id=o.oid,
+                       symbol=str(record.get("symbol") or ""))
+
+        def _booked(o, outcome):
+            _row(o, outcome)
+            self._exit_walk_done(record)
+            logger.info(f"[PAPER] close {tid} filled @ {o.posted:.2f}, {outcome.seconds:.1f} s after its post "
+                        f"({outcome.detail})")
+            return FillResult(confirmed=True, fill_price=float(o.posted), detail=f"paper strict fill: {outcome.detail}")
+
+        def _missed(detail):
+            """The pass ends unfilled: the last order's cancel race is settled first (it may have filled)."""
+            if pending is not None:
+                ph = _PF.settle(pending.window, time, wait=True)
+                if ph is not None:
+                    return _booked(pending, ph)
+                _row(pending, pending.out)
+                if not mk:
+                    self._exit_walk_refused(record, pending.posted)
+                    self._count_stop_attempt(record, reason)
+            return FillResult(confirmed=False, detail=detail)
+
+        while True:
+            n += 1
+            m = self._post_mark(record, mark_price)
+            stale = record.pop("_exit_quote_stale", None)
+            if m is None or m <= 0:
+                why = (f"no quote under {_MO.MARK_QUOTE_MAX_AGE_S:.0f} s old ({stale})" if stale else "no mark")
+                logger.info(f"[PAPER] {tid}: close not posted - {why}; the next pass re-reads")
+                return _missed(f"paper: {why}; nothing posted")
+            posted, why, crossing = self._paper_post_price(record, reason, float(m), side)
+            qb, qa = self._exit_quote(record)
+            if posted is None:
+                logger.info(f"[PAPER] {tid}: close not posted - {why}")
+                return _missed(f"paper: {why}; nothing posted")
+            if pending is not None:     # before the next post: did the last order fill in its cancel race?
+                ph = _PF.settle(pending.window, time, wait=False)
+                if ph is not None:
+                    return _booked(pending, ph)
+            cur = SimpleNamespace(posted=float(posted), bid=qb, ask=qa, why=why, n=n,
+                                  deadline=(0.0 if crossing else deadline),
+                                  oid=f"PAPER-{uuid.uuid4().hex[:8].upper()}", window=None, out=None)
+            record["_exit_last_limit"] = posted
+            logger.info(f"[PAPER] single CLOSE {tid} {side.upper()} @ {posted:.2f} — {why} (bid {qb:.2f} / ask "
+                        f"{qa:.2f})" + (f" [order {n} of this pass]" if n > 1 else ""))
+            out = _PF.rest(side, posted, (qb, qa), cur.deadline, streamer_symbol=sym, clock=time,
+                           reread=lambda: self._exit_quote(record), touch=lambda: _hb_touch("paper close"),
+                           prior=pending.window if pending is not None else None)
+            if pending is not None:
+                ph = out.prior_hit or _PF.settle(pending.window, time, wait=True)
+                if ph is not None:      # live filled the last order in its cancel race: this one was never posted
+                    return _booked(pending, ph)
+                _row(pending, pending.out)
+                pending = None
+            if out.filled:
+                return _booked(cur, out)
+            record["_exit_escalated"] = 1                       # N.5: the close did not simply fill
+            cur.window, cur.out = out.window, out
+            pending = cur
+            if not mk:
+                logger.info(f"[PAPER] close {tid} @ {posted:.2f} not filled ({out.detail}) - the next pass re-prices")
+                return _missed(out.detail)
+            used = time.monotonic() - t0
+            if n >= _MO.MAX_ORDERS_PER_TICK or used + _MO.MARK_ORDER_DEADLINE_S + poll > budget:
+                logger.info(f"[PAPER mark] {tid}: close order {n} not filled ({out.detail}); "
+                            f"{'the per-tick ceiling' if n >= _MO.MAX_ORDERS_PER_TICK else 'the tick budget'} - "
+                            f"the next mark order on the next tick")
+                return _missed(out.detail)
+            _hb_touch("paper mark close")
+            logger.info(f"[PAPER mark] {tid}: close order {n} not filled - re-posting now at the current mark")
+            if legs:
+                mark_price = None                              # _post_mark re-reads the store; no tick mark carries
 
     @classmethod
     def _paper_close_price(cls, record: TradeRecord, mark: float) -> float:

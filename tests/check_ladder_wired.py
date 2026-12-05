@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_ladder_wired.py  v5.3
+tests/check_ladder_wired.py  v5.4
+v5.4  2026-12-04  OTV5 r181 (PAPER.1) — L5 RE-STATED: a paper order now fills only when the market reaches its price
+      (execution/paper_fill), so a ladder plan's paper entry walks the ladder like live - on its OWN registry key
+      (paper_fill.PAPER_KEY_PREFIX + the contract), never a live walk's. L5 now proves that: the paper walk's only
+      intent_key is the PAPER: one, and the pinned pre-r181 instant path (_paper_fill_instant) touches no ladder.
 v5.3  2026-11-15  OTV5 r123 (HYG.27) — FIXTURES RE-POINTED (the Saturday brief 11-14 section 5 item 10): ORBStrategy -> RunawayContinuation; what each check proves is unchanged.
 v5.2  2026-11-11  OTV5 r107 (RETIRE.5 follow-up) — L1b and L5's butterfly path go with the generic fly entry (entry_engine v5.2). L1a, L1c and L5 on the single leg unchanged.
 v5.1  2026-11-08  OTV5 r76 (RETIRE.1) — L10 RE-POINTED (WA 38.4): the second-leg sweep is removed, so the condor still authorizes a side and no
@@ -34,7 +38,8 @@ against $126/trade round-trip friction — half the half-spread is ~$31/trade.
 Run:  python3 tests/check_ladder_wired.py
 """
 from __future__ import annotations
-import ast, os, sys
+import ast
+import re, os, sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -98,10 +103,14 @@ lr.clear(K3)
 check("L4b a filled walk is cleared (no stale ratchet)", lr.active() == 0)
 
 # ── L5 — paper is untouched ──────────────────────────────────────────────────
-paper_fns = [n for n in ("_paper_fill_single",)]                  # r107: _paper_fill_butterfly removed
-leaked = [f for f in paper_fns
+# r181 (PAPER.1): the strict paper walk uses the ladder on its own PAPER: key; the instant path touches none.
+_pw = fns.get("_paper_fill_single", "")
+_keys = re.findall(r"intent_key\(([^,]+),", _pw)
+leaked = [f for f in ("_paper_fill_instant",)
           if "ladder_registry" in fns.get(f, "") or "_walk_price" in fns.get(f, "")]
-check("L5 no PAPER path touches the ladder", not leaked, f"{leaked}")
+check("L5 a PAPER walk never shares a live walk: its only ladder key is PAPER_KEY_PREFIX + the contract; the instant "
+      "path touches no ladder", _keys == ["_PF.PAPER_KEY_PREFIX + symbol"] and not leaked and "_paper_fill_instant" in fns,
+      f"keys={_keys} leaked={leaked}")
 
 # ── L6 — the rung deadline is a slice ────────────────────────────────────────
 import config

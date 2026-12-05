@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_runaway_cap_adopted.py  v5.1
+tests/check_runaway_cap_adopted.py  v5.2
+v5.2  2026-12-04  OTV5 r181 (PAPER.1) — this check's paper fixtures pin the pre-r181 INSTANT paper fill
+      (execution/paper_fill.INSTANT = True, set right after the sys.path insert): since r181 a paper order fills only
+      when the market reaches its price (tests/check_paper_strict.py). Every assertion is unchanged.
 v5.1  2026-11-29  OTV5 r165 (PARK-LIVE.1; live only) — C5: PARK JOINS THE ADOPTED COUNT (QQQ's PARK goes live; the operator,
       2026-11-29: "Yes"). C5 drives the REAL main._attempt_park at 11:01 ET on a LIVE box (the signal call intercepted,
       the gate's plan skip recorded): an ADOPTED row entered this session on this box refuses PARK at the one-per-session
@@ -51,6 +54,8 @@ from zoneinfo import ZoneInfo
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+import execution.paper_fill as _PF181                         # r181 (PAPER.1): this check's paper fixture pins
+_PF181.INSTANT = True                                           # the pre-r181 instant paper fill (every assertion unchanged)
 os.environ.setdefault("OT_INSTRUMENT", "QQQ")
 _TD = tempfile.mkdtemp(prefix="check_runaway_cap_adopted_")
 for _k, _f in (("OT_TRADES_DB", "t.db"), ("OT_DERIVED_DB", "d.db"), ("OT_FEED_DB", "f.db"),

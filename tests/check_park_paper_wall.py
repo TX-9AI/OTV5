@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_park_paper_wall.py  v5.2
+tests/check_park_paper_wall.py  v5.3
+v5.3  2026-12-04  OTV5 r181 (PAPER.1) — this check's paper fixtures pin the pre-r181 INSTANT paper fill
+      (execution/paper_fill.INSTANT = True, set right after the sys.path insert): since r181 a paper order fills only
+      when the market reaches its price (tests/check_paper_strict.py). Every assertion is unchanged.
 v5.2  2026-11-28  OTV5 r172 (BOXF.6) — SPX GETS ITS OWN FILE, deploy/box_flags/SPX `park = paper_only` (the operator,
       2026-11-25: "I want park paperwalled until we enable it on the cash side, which is potentially January, if ever";
       SPX goes cash last). W11 now reads BOTH real files (QQQ park = on since r165 PARK-LIVE.1; SPX park = paper_only;
@@ -88,6 +91,8 @@ from zoneinfo import ZoneInfo
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+import execution.paper_fill as _PF181                         # r181 (PAPER.1): this check's paper fixture pins
+_PF181.INSTANT = True                                           # the pre-r181 instant paper fill (every assertion unchanged)
 SYM = sys.argv[sys.argv.index("--symbol") + 1].upper() if "--symbol" in sys.argv else "QQQ"   # v5.1 (W12)
 os.environ["OT_INSTRUMENT"] = SYM
 _TD = tempfile.mkdtemp(prefix="check_park_paper_wall_")
