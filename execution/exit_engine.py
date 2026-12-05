@@ -1,5 +1,19 @@
 """
-execution/exit_engine.py  v5.32
+execution/exit_engine.py  v5.33
+v5.33  2026-12-04  OTV5 r178 (MARK.2) — A MARK-PRICED PLAN'S LIVE SINGLE-LEG CLOSE IS RAPID MARK ORDERS, EVERY EXIT REASON,
+      THE STOPS INCLUDED (the operator, 2026-12-04: "rapid firing Mark orders to open and close"; "losing exits post at
+      the mark, never walk to the bid"). For a record whose strategy's plan file says PRICING = "mark" (Runaway,
+      PARK; _mark_priced, single legs only): _exit_limit posts limit_at_mark of the CURRENT mark toward the fill side (a
+      sale DOWN, never below the bid) for every policy but eod_resting - no walk, no opener; _stop_escalation returns
+      None (LIVE.6's bid / MARKET steps are off: SOFI 12-04's stop would have re-posted 0.07, never sold the bid 0.06);
+      _post_mark takes only a quote under 2 s old (mark_order.quote_fresh; re-read twice 0.5 s apart; still old ->
+      nothing posts this pass, no NO MARK page); NEW _mark_close_loop runs the unchanged pass with a 2 s order deadline
+      (MARK_ORDER_DEADLINE_S; _confirm_and_book_live_exit_pass takes deadline_s) and re-posts AT ONCE at the new mark
+      after an unfilled or partial dead order, until it fills or hands back to the next tick (a kept order, a
+      rejection / refusal, no fresh quote, the tick budget, MAX_ORDERS_PER_TICK = 4); the per-order "NOT FILLED by
+      deadline" page is a log line for these closes (the 90 s still-unfilled CRITICAL page is unchanged). The 15:55
+      cross, the partial / lost-reply / kept-order / give-up paths and every "ladder" plan are unchanged; paper books
+      _paper_close_price (the same limit_at_mark + _round_to_tick). Gate tests/check_mark_rapid.py.
 v5.32  2026-12-04  OTV5 r177 (ROUND.1) — EVERY CLOSE PRICE IS SNAPPED TOWARD THE FILL SIDE THROUGH tick_size.snap_fill,
       THE ONE HELPER. LIVE 2026-12-04 SOFI: a SELL close at mark 0.075 posted 0.08 (limit_at_mark -> tick_size.snap, the
       2026-08-24 "always round in our favour" rule) and missed twice, then LIVE.6 sold at the bid 0.06. The operator,
@@ -1141,6 +1155,7 @@ from utils.time_utils import closed_pos as _closed_pos, closed_part as _closed_p
 from utils.time_utils import _epoch_s as _bar_epoch                                 # r52 (HUNT.15)
 from utils.time_utils import ET as _ET                                              # r62 (BRK.18)
 from execution.limit_ladder import limit_at_mark, hard_close_order_mode
+from execution import mark_order as _MO                        # r178 (MARK.2): rapid mark orders, plan-file choice
 # v4.21 (AUDIT F1): the binding v4.20 forgot. `is_trend_participation` was
 # called in _evaluate_condor_leg and never imported — NameError on every condor
 # leg evaluation. `is_credit_vertical` routes the dispatch (F2).
@@ -4083,12 +4098,67 @@ class ExitEngine:
         else:
             record.pop("_live_exit_pricing", None)
         try:
+            if self._mark_priced(record):
+                return self._mark_close_loop(record, reason, mark_price)   # r178 (MARK.2)
             return self._confirm_and_book_live_exit_pass(record, reason, mark_price)
         finally:
             self._exit_state_save(record)
 
+    # ─── r178 (MARK.2) — RAPID MARK CLOSES ────────────────────────────────────
+    # A mark-priced plan's single-leg close (PRICING = "mark" in its plan file: Runaway, PARK), EVERY exit reason, the
+    # stops included: post at the CURRENT mark (_post_mark: a quote under 2 s old, re-read; _exit_limit: the mark toward
+    # the fill side), rest MARK_ORDER_DEADLINE_S = 2 s, cancel and resolve the race in the unchanged pass, then post
+    # again AT ONCE at the new mark - inside this one call, until it fills or a stop hands the close back to the next
+    # tick: a kept order (cancel unconfirmed / unreadable / a lost reply), a rejection or refusal, no fresh quote, the
+    # end-of-day hold, the tick budget (one POLL_INTERVAL_SECONDS) or MAX_ORDERS_PER_TICK. No walk, no LIVE.6 bid or
+    # MARKET step (_stop_escalation is off); the 90 s still-unfilled CRITICAL page (_close_watch_end) is unchanged and
+    # the 15:55 cross still crosses. Broker calls per order: one place, <= 4 status reads, one cancel.
+    @staticmethod
+    def _mark_priced(record: TradeRecord) -> bool:
+        """r178 — True for a SINGLE-LEG record whose strategy's plan file says PRICING = "mark". Never raises."""
+        try:
+            if (is_tent(record) or bool(record.get("is_condor_leg"))
+                    or record.get("strategy") == "IronCondorStrategy"
+                    or (record.get("short_symbol") and record.get("long_symbol"))):
+                return False
+            return _MO.is_mark(record.get("strategy"))
+        except Exception:                                      # noqa: BLE001
+            return False
+
+    def _mark_close_loop(self, record: TradeRecord, reason: str,
+                         mark_price: Optional[float]) -> FillResult:
+        t0 = time.monotonic()
+        try:
+            budget = float(getattr(_cfg, "POLL_INTERVAL_SECONDS", 15) or 15)
+        except (TypeError, ValueError):
+            budget = 15.0
+        poll = max(0.0, float(getattr(_cfg, "LIVE_FILL_POLL_SECONDS", 2.0)))
+        tid = str(record.get("trade_id", ""))[:8]
+        n = 0
+        while True:
+            n += 1
+            res = self._confirm_and_book_live_exit_pass(record, reason, mark_price,
+                                                        deadline_s=_MO.MARK_ORDER_DEADLINE_S)
+            if res.confirmed:
+                return res
+            det = str(res.detail or "")
+            dead = det.startswith("not filled") or det.startswith("partial ")
+            if not dead or record.get("_live_exit_order_id") is not None:
+                return res                                     # a kept order, a refusal, no quote, a hold: next tick
+            used = time.monotonic() - t0
+            if n >= _MO.MAX_ORDERS_PER_TICK or used + _MO.MARK_ORDER_DEADLINE_S + poll > budget:
+                logger.info(f"[mark] {tid}: close order {n} unfilled ({det}); "
+                            f"{'the per-tick ceiling' if n >= _MO.MAX_ORDERS_PER_TICK else 'the tick budget'} "
+                            f"({used:.0f} s of {budget:.0f} s) - the next mark order on the next tick")
+                return res
+            _hb_touch("mark close")
+            logger.info(f"[mark] {tid}: close order {n} unfilled ({det}) - re-posting now at the current mark")
+            if record.get("_mark_legs"):
+                mark_price = None                              # _post_mark re-reads the store; no tick mark carries
+
     def _confirm_and_book_live_exit_pass(self, record: TradeRecord, reason: str,
-                                         mark_price: Optional[float]) -> FillResult:
+                                         mark_price: Optional[float],
+                                         deadline_s: Optional[float] = None) -> FillResult:
         """LIVE close with broker fill-confirmation.
 
         Books ONLY on a broker-confirmed fill at the broker's actual fill price.
@@ -4208,6 +4278,12 @@ class ExitEngine:
             # read, no broker call), and only when the quote itself is under EXIT_QUOTE_MAX_AGE_S old. No fresh mark
             # -> the no-mark close (before the cross nothing posts and it pages once; at the cross it crosses).
             mark_price = self._post_mark(record, mark_price)
+            _stale = record.pop("_exit_quote_stale", None)          # r178 (MARK.2): a mark close's 2 s quote rule
+            if _stale and mark_price is None and hard_close_order_mode(now_et()) != "market":
+                logger.info(f"[mark] {trade_id[:8]}: close not posted - {_stale}; the next pass re-reads")
+                return FillResult(confirmed=False, partial=done_qty > 0,
+                                  detail=f"mark: no quote under {_MO.MARK_QUOTE_MAX_AGE_S:.0f} s old ({_stale}); "
+                                         f"nothing posted")
             placed = self._submit_live_close(record, remaining, mark_price,
                                              reason=reason)
             _refused = record.pop("_exit_refused", None)
@@ -4237,7 +4313,8 @@ class ExitEngine:
 
         # ── 2. Poll to a bounded deadline; cancel-and-resolve on timeout ─────
         poll     = max(0.0, float(getattr(_cfg, "LIVE_FILL_POLL_SECONDS", 2.0)))
-        deadline = time.monotonic() + float(getattr(_cfg, "LIVE_FILL_DEADLINE_SECONDS", 30.0))
+        deadline = time.monotonic() + float(deadline_s if deadline_s is not None      # r178: a mark order's 2 s
+                                            else getattr(_cfg, "LIVE_FILL_DEADLINE_SECONDS", 30.0))
         cancel_requested = False
         _pre_read = None                     # r139 (EXIT.18): the read taken after a cancel that raised
         while True:
@@ -4562,11 +4639,16 @@ class ExitEngine:
             self._exit_walk_refused(record, float(record.get("_exit_last_limit") or 0.0))
         except Exception:                                      # noqa: BLE001
             pass
-        self._alert_live_exit_once(
-            trade_id, "unfilled",
-            f"LIVE close NOT FILLED by deadline {trade_id[:8]} (order {order_id} "
-            f"ended {placed.status}, zero fills) — position stays OPEN; "
-            f"re-pricing and retrying")
+        if self._mark_priced(record):
+            # r178 (MARK.2): a 2 s mark order that missed is the rapid loop's normal step, not news; the 90 s
+            # still-unfilled net (_close_watch_end, CRITICAL) pages a close that keeps missing.
+            logger.info(f"[mark] {trade_id[:8]}: close order {order_id} ended {placed.status}, zero fills")
+        else:
+            self._alert_live_exit_once(
+                trade_id, "unfilled",
+                f"LIVE close NOT FILLED by deadline {trade_id[:8]} (order {order_id} "
+                f"ended {placed.status}, zero fills) — position stays OPEN; "
+                f"re-pricing and retrying")
         return FillResult(confirmed=False, order_id=str(order_id),
                           detail=f"not filled ({placed.status}); re-price and retry")
 
@@ -4619,52 +4701,82 @@ class ExitEngine:
             from data.options_chain import OT_CHAIN_STALE_S as _limit
         except Exception:                                      # noqa: BLE001
             _limit = 120.0
-        now = _epoch_now()                                     # r169 (CLOCK.1)
+        # r178 (MARK.2): a mark-priced close takes only a quote under MARK_QUOTE_MAX_AGE_S (2 s; an unchanged row on a
+        # live stream passes - mark_order.quote_fresh), re-read MARK_QUOTE_REREADS times MARK_REREAD_SLEEP_S apart;
+        # still old -> _exit_quote_stale is set and nothing posts this pass (the pass returns, no NO MARK page).
+        _mk = self._mark_priced(record)
         tid = str(record.get("trade_id", ""))[:8]
-        if legs:
-            rows = _stored_marks([s for s, _ in legs])
+        _why = ""
+        for _attempt in range(1 + (_MO.MARK_QUOTE_REREADS if _mk else 0)):
+            if _attempt:
+                time.sleep(_MO.MARK_REREAD_SLEEP_S)
+            now = _epoch_now()                                 # r169 (CLOCK.1)
+            if legs:
+                rows = _stored_marks([s for s, _ in legs])
+                try:
+                    got = []
+                    for sym, coef in legs:
+                        r = rows.get(sym)
+                        if r is None:
+                            got = None
+                            break
+                        bid, ask, upd = float(r[0] or 0.0), float(r[1] or 0.0), float(r[2] or 0.0)
+                        m = (bid + ask) / 2 if bid > 0 and ask > 0 else (bid or ask)
+                        if not (0 < m < 1e6):
+                            got = None
+                            break
+                        got.append((float(coef), bid, ask, m, upd))
+                except (TypeError, ValueError):
+                    got = None
+                if got:
+                    oldest = min(g[4] for g in got)
+                    age = max(0.0, now - oldest)
+                    if _mk:
+                        _ok, _why = _MO.quote_fresh(oldest, _MO.stream_epoch(), now)
+                    else:
+                        _ok = age <= _limit
+                    if _ok:
+                        mark = sum(c * m for c, _, _, m, _ in got)
+                        bid = sum(c * (b if c > 0 else a) for c, b, a, _, _ in got)
+                        ask = sum(c * (a if c > 0 else b) for c, b, a, _, _ in got)
+                        if len(got) > 1:
+                            bid, ask = max(0.0, bid), max(0.0, ask)
+                        if ask > 0:
+                            record["_exit_bid"], record["_exit_ask"] = round(bid, 4), round(ask, 4)
+                            record["_exit_q_seq"] = int(record.get("_px_seq") or 0)
+                            record["_exit_q_mono"] = time.monotonic()
+                        record["_mark_epoch"] = oldest
+                        record["_exit_mark_age_s"] = round(age, 1)
+                        logger.info(f"[ladder] {tid}: close priced off the stored mark {mark:.4f} (quote {age:.1f} s old; "
+                                    f"the tick priced {mark_price})" + (f" [mark: {_why}]" if _mk else ""))
+                        return float(mark)
+                elif _mk:
+                    _why = "no stored quote for the close's legs"
             try:
-                got = []
-                for sym, coef in legs:
-                    r = rows.get(sym)
-                    if r is None:
-                        got = None
-                        break
-                    bid, ask, upd = float(r[0] or 0.0), float(r[1] or 0.0), float(r[2] or 0.0)
-                    m = (bid + ask) / 2 if bid > 0 and ask > 0 else (bid or ask)
-                    if not (0 < m < 1e6):
-                        got = None
-                        break
-                    got.append((float(coef), bid, ask, m, upd))
+                if ep is not None and 0 <= now - float(ep) <= _limit and mark_price is not None:
+                    if _mk:
+                        _ok, _why = _MO.quote_fresh(float(ep), _MO.stream_epoch(), now)
+                    else:
+                        _ok = True
+                    if _ok:
+                        record["_exit_mark_age_s"] = round(now - float(ep), 1)
+                        logger.info(f"[ladder] {tid}: close priced off the tick's mark {mark_price} "
+                                    f"(quote {now - float(ep):.1f} s old; no newer stored row)"
+                                    + (f" [mark: {_why}]" if _mk else ""))
+                        return mark_price
+                elif not _mk and ep is not None and 0 <= now - float(ep) <= _limit:
+                    record["_exit_mark_age_s"] = round(now - float(ep), 1)
+                    logger.info(f"[ladder] {tid}: close priced off the tick's mark {mark_price} "
+                                f"(quote {now - float(ep):.1f} s old; no newer stored row)")
+                    return mark_price
+                age_txt = f"{now - float(ep):.1f} s old" if ep is not None else "no quote time"
             except (TypeError, ValueError):
-                got = None
-            if got:
-                oldest = min(g[4] for g in got)
-                age = max(0.0, now - oldest)
-                if age <= _limit:
-                    mark = sum(c * m for c, _, _, m, _ in got)
-                    bid = sum(c * (b if c > 0 else a) for c, b, a, _, _ in got)
-                    ask = sum(c * (a if c > 0 else b) for c, b, a, _, _ in got)
-                    if len(got) > 1:
-                        bid, ask = max(0.0, bid), max(0.0, ask)
-                    if ask > 0:
-                        record["_exit_bid"], record["_exit_ask"] = round(bid, 4), round(ask, 4)
-                        record["_exit_q_seq"] = int(record.get("_px_seq") or 0)
-                        record["_exit_q_mono"] = time.monotonic()
-                    record["_mark_epoch"] = oldest
-                    record["_exit_mark_age_s"] = round(age, 1)
-                    logger.info(f"[ladder] {tid}: close priced off the stored mark {mark:.4f} (quote {age:.1f} s old; "
-                                f"the tick priced {mark_price})")
-                    return float(mark)
-        try:
-            if ep is not None and 0 <= now - float(ep) <= _limit:
-                record["_exit_mark_age_s"] = round(now - float(ep), 1)
-                logger.info(f"[ladder] {tid}: close priced off the tick's mark {mark_price} "
-                            f"(quote {now - float(ep):.1f} s old; no newer stored row)")
-                return mark_price
-            age_txt = f"{now - float(ep):.1f} s old" if ep is not None else "no quote time"
-        except (TypeError, ValueError):
-            age_txt = "unreadable quote time"
+                age_txt = "unreadable quote time"
+        if _mk:
+            record["_exit_quote_stale"] = _why or age_txt
+            logger.info(f"[mark] {tid}: no close quote under {_MO.MARK_QUOTE_MAX_AGE_S:.0f} s old after "
+                        f"{_MO.MARK_QUOTE_REREADS} re-reads ({_why or age_txt})")
+            return None
         if ("stale-mark", tid) not in _telemetry_logged:
             _telemetry_logged.add(("stale-mark", tid))
             logger.warning(f"[ladder] {tid}: no current mark for the close ({age_txt}, over the feed's "
@@ -4909,6 +5021,16 @@ class ExitEngine:
         # the complex-order increment rule is measured.
         _grid = dict(symbol=str(record.get("symbol", "") or ""), side=side,
                      bid=bid or 0.0, ask=ask or 0.0) if structure == "single" else dict(side=side)
+        if self._mark_priced(record):
+            # r178 (MARK.2): a mark-priced plan's close - every reason, the stops included - is the CURRENT mark
+            # toward the fill side (a sale DOWN, never below the bid). No walk, no opener. The price is
+            # mark_order.mark_limit of the two-sided quote - (bid + ask) / 2, a zero bid included - so paper
+            # (_paper_close_price) and live price one function of one quote; no usable quote -> limit_at_mark(mark).
+            px = (_MO.mark_limit(bid, ask, side, str(record.get("symbol", "") or ""))
+                  if structure == "single" and ask > 0 else None)
+            if px is None:
+                px = limit_at_mark(mark, floor=self._tick_for(record), **_grid)
+            return px, f"{policy} — mark (rapid mark order)"
         if policy == "floor" or ask <= 0:
             # No walk: mark, re-priced at mark every tick until it fills.
             return limit_at_mark(mark, floor=self._tick_for(record), **_grid),                 f"{policy} — mark, no walk"
@@ -5025,8 +5147,13 @@ class ExitEngine:
                 return mark
             side = "buy" if record.get("is_short_position") else "sell"
             b, a = cls._exit_quote(record)
-            px = limit_at_mark(mark, floor=cls._tick_for(record), symbol=str(record.get("symbol", "") or ""),
-                               side=side, bid=b or 0.0, ask=a or 0.0)
+            px = None
+            if cls._mark_priced(record) and a > 0:
+                # r178 (MARK.2): a mark-priced plan books what its rapid mark order posts (_exit_limit's mark_limit).
+                px = _MO.mark_limit(b, a, side, str(record.get("symbol", "") or ""))
+            if px is None:
+                px = limit_at_mark(mark, floor=cls._tick_for(record), symbol=str(record.get("symbol", "") or ""),
+                                   side=side, bid=b or 0.0, ask=a or 0.0)
             return cls._round_to_tick(px, record, single_leg=True, side=side, bid=b or 0.0, ask=a or 0.0)
         except Exception as exc:                               # noqa: BLE001
             logger.debug("[PAPER] close price snap skipped (%s) - the mark", exc)
@@ -5096,6 +5223,8 @@ class ExitEngine:
         try:
             if self._exit_policy(record, reason) != "floor":
                 return None
+            if self._mark_priced(record):
+                return None        # r178 (MARK.2): a mark-priced stop re-posts at the mark; never the bid, never MARKET
             n = int(record.get("_stop_unfilled") or 0)
             at_bid = int(getattr(_cfg, "LIVE_STOP_AT_BID_AFTER", 2))
             at_mkt = int(getattr(_cfg, "LIVE_STOP_MARKET_AFTER", 3))

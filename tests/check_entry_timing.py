@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-tests/check_entry_timing.py — v5.0
+tests/check_entry_timing.py — v5.1
+v5.1  2026-12-04  OTV5 r178 (MARK.2) — the LADDER is pinned for this check (execution/mark_order.PLAN_MODULE = {}): its Runaway / PARK records now post rapid mark orders by their plan files (PRICING = "mark"); the mechanics pinned here are the ladder plans' and every assertion is unchanged. The mark path: tests/check_mark_rapid.py.
 v5.0  2026-11-30  OTV5 r168 (FILL.5; REC-20261130-7) — new. THE ENTRY IS TIMED AND ITS BROKER IDS ARE KEPT, RECORD ONLY.
       The exit side has been timed since N.5 (exit_submit_ts .. exit_mark_at_trigger); the entry side was not, and no
       broker fill id was stored anywhere (~/reviews/cash_test_20261204/DATA_AUDIT_20261130.md). The operator,
@@ -49,6 +50,10 @@ from types import SimpleNamespace
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+# r178 (MARK.2): this check pins the LADDER-plan mechanics; Runaway / PARK now post rapid mark orders by their plan files
+# (tests/check_mark_rapid.py). An empty PLAN_MODULE prices every strategy by the ladder, as before r178.
+import execution.mark_order as _MO178
+_MO178.PLAN_MODULE = {}
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 _TD = tempfile.mkdtemp(prefix="check_entry_timing.")
 for _k, _v in (("OT_TRADES_DB", "t.db"), ("OT_DERIVED_DB", "d.db"),

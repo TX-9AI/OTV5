@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-tests/check_lost_post.py  v5.0
+tests/check_lost_post.py  v5.1
+v5.1  2026-12-04  OTV5 r178 (MARK.2) — the LADDER is pinned for this check (execution/mark_order.PLAN_MODULE = {}): its Runaway / PARK records now post rapid mark orders by their plan files (PRICING = "mark"); the mechanics pinned here are the ladder plans' and every assertion is unchanged. The mark path: tests/check_mark_rapid.py.
 v5.0  2026-11-16  OTV5 r127 (LOP.1, FA.1; the cold audit 2026-11-15, critical) — NEW. A place_order THAT RAISES NEVER LETS
       THE SAME INTENT POST A SECOND ORDER BESIDE A LIVE ONE.
 
@@ -36,6 +37,10 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+# r178 (MARK.2): this check pins the LADDER-plan mechanics; Runaway / PARK now post rapid mark orders by their plan files
+# (tests/check_mark_rapid.py). An empty PLAN_MODULE prices every strategy by the ladder, as before r178.
+import execution.mark_order as _MO178
+_MO178.PLAN_MODULE = {}
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 os.environ.setdefault("OT_INSTRUMENT", "QQQ")
 import config                                                         # noqa: E402

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-tests/check_entry_suspect_block.py  v5.0
+tests/check_entry_suspect_block.py  v5.1
+v5.1  2026-12-04  OTV5 r178 (MARK.2) — the LADDER is pinned for this check (execution/mark_order.PLAN_MODULE = {}): its Runaway / PARK records now post rapid mark orders by their plan files (PRICING = "mark"); the mechanics pinned here are the ladder plans' and every assertion is unchanged. The mark path: tests/check_mark_rapid.py.
 v5.0  2026-11-20  OTV5 r135 (GUARD.1; the live-readiness audit 2026-11-20 C3 + I3, live only) — NEW. NO SECOND OPENING
       ORDER WHILE AN EARLIER ONE'S FATE IS UNKNOWN, AND THE UNKNOWN IS RESOLVED ON THE NEXT TICK UNDER ITS OWN STRATEGY.
       The operator, 2026-11-20: "Yes, let's fix it smartly."
@@ -51,6 +52,10 @@ from types import SimpleNamespace
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+# r178 (MARK.2): this check pins the LADDER-plan mechanics; Runaway / PARK now post rapid mark orders by their plan files
+# (tests/check_mark_rapid.py). An empty PLAN_MODULE prices every strategy by the ladder, as before r178.
+import execution.mark_order as _MO178
+_MO178.PLAN_MODULE = {}
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 _TD = tempfile.mkdtemp(prefix="check_entry_suspect_block_")
 for _k, _v in (("OT_TRADES_DB", "t.db"), ("OT_DERIVED_DB", "d.db"), ("OT_FEED_DB", "f.db"),

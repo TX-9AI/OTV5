@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""tests/check_buying_power.py  v5.2
+"""tests/check_buying_power.py  v5.3
+v5.3  2026-12-04  OTV5 r178 (MARK.2) — the LADDER is pinned for this check (execution/mark_order.PLAN_MODULE = {}): its Runaway / PARK records now post rapid mark orders by their plan files (PRICING = "mark"); the mechanics pinned here are the ladder plans' and every assertion is unchanged. The mark path: tests/check_mark_rapid.py.
 v5.2  2026-11-11  OTV5 r107 (RETIRE.5 follow-up) — P3 RE-POINTED (WA 38.4): _place_butterfly is removed with the generic fly entry, so P3 pins it gone; P2, P4-P6 unchanged.
 v5.1  2026-11-08  OTV5 r76 (RETIRE.1) — P5 RE-POINTED (WA 38.4): the ORB standing offer (_place_standing_offer) is removed with the ORB trade, so P5 pins
       it gone; P2-P4 and P6 (single leg, fly, credit vertical, paper) unchanged.
@@ -32,6 +33,10 @@ import types
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+# r178 (MARK.2): this check pins the LADDER-plan mechanics; Runaway / PARK now post rapid mark orders by their plan files
+# (tests/check_mark_rapid.py). An empty PLAN_MODULE prices every strategy by the ladder, as before r178.
+import execution.mark_order as _MO178
+_MO178.PLAN_MODULE = {}
 PROBLEMS = []
 
 

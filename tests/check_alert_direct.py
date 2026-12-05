@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-tests/check_alert_direct.py  v5.0
+tests/check_alert_direct.py  v5.1
+v5.1  2026-12-04  OTV5 r178 (MARK.2) — the LADDER is pinned for this check (execution/mark_order.PLAN_MODULE = {}): its Runaway / PARK records now post rapid mark orders by their plan files (PRICING = "mark"); the mechanics pinned here are the ladder plans' and every assertion is unchanged. The mark path: tests/check_mark_rapid.py.
 v5.0  2026-12-01  OTV5 r171 (ROUTE.3) — new. EMERGENCIES REACH THE OPERATOR FROM THE BOX AND FROM CONTROL; THE BOX
       SAYS WHEN CONTROL STOPS ACKING. The operator, 2026-12-01: "The routine ones should come from you & the emergency
       ones should come to us both at the same so if anything happens to you (AWS problem, etc) I won't be left in the
@@ -56,6 +57,10 @@ from datetime import datetime, timezone
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+# r178 (MARK.2): this check pins the LADDER-plan mechanics; Runaway / PARK now post rapid mark orders by their plan files
+# (tests/check_mark_rapid.py). An empty PLAN_MODULE prices every strategy by the ladder, as before r178.
+import execution.mark_order as _MO178
+_MO178.PLAN_MODULE = {}
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 _TMP = tempfile.mkdtemp(prefix="check_alert_direct-")
 CHOICE = os.path.join(_TMP, "capture.choice")

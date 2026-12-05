@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""tests/check_buyback_side.py  v5.2
+"""tests/check_buyback_side.py  v5.3
+v5.3  2026-12-04  OTV5 r178 (MARK.2) — the LADDER is pinned for this check (execution/mark_order.PLAN_MODULE = {}): its Runaway / PARK records now post rapid mark orders by their plan files (PRICING = "mark"); the mechanics pinned here are the ladder plans' and every assertion is unchanged. The mark path: tests/check_mark_rapid.py.
 v5.2  2026-12-04  OTV5 r177 (ROUND.1) — B3 REWRITTEN TO THE NEW DIRECTION, NOT DELETED: a buy-back's mark rounds TOWARD THE
       FILL SIDE (UP, never above the ask; the operator 2026-12-04 reversed the 2026-08-24 "always round in our favour"
       rule), so the nickel-grid floor stop at mark 1.125 posts 1.15 (the ask; was 1.10). It still proves the close is
@@ -49,6 +50,10 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+# r178 (MARK.2): this check pins the LADDER-plan mechanics; Runaway / PARK now post rapid mark orders by their plan files
+# (tests/check_mark_rapid.py). An empty PLAN_MODULE prices every strategy by the ladder, as before r178.
+import execution.mark_order as _MO178
+_MO178.PLAN_MODULE = {}
 os.environ.setdefault("OT_INSTRUMENT", "SYN")
 PROBLEMS = []
 

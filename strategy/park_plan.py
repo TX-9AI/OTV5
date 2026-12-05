@@ -1,5 +1,10 @@
 """
-strategy/park_plan.py  v5.10
+strategy/park_plan.py  v5.11
+v5.11 2026-12-04  OTV5 r178 (MARK.2) — PRICING = "mark": this plan's entries AND exits (every exit reason, the stops
+      included) are RAPID MARK ORDERS (execution/mark_order): the current mark of a quote under 2 s old, snapped toward
+      the fill side, a 2 s rest, cancel, re-post at the new mark; no opener rung, no better-than-mark rung, no bid or
+      MARKET escalation for a stop. "ladder" here restores the r104 / r133 walk and LIVE.6. The operator, 2026-12-04:
+      "I think rapid firing Mark orders to open and close is better than what we're doing". Nothing else changes.
 v5.10 2026-12-04  OTV5 r177 (ROUND.1) — PARK'S PREMIUM IS THE MARK ON THE GRID TOWARD THE FILL SIDE: tick_size.snap_fill(
       (bid + ask) / 2, "buy", the underlying's tick, the quote) - a buy rounds UP to the tick, never above the ask (was
       FLOORED to the cent, v5.2 / r224 FLY.1, the 2026-08-24 "always round in our favour" rule). The operator,
@@ -109,6 +114,10 @@ from strategy.plan import Plan
 from utils.time_utils import parse_hm as _hm
 
 logger = logging.getLogger(__name__)
+
+# r178 (MARK.2) — how this plan's orders are priced: "mark" (rapid mark orders, execution/mark_order) | "ladder"
+# (the r104 / r133 walk). Read by execution.mark_order.pricing_for; no config or env key.
+PRICING = "mark"
 
 _ET_ZONE = "America/New_York"
 MIN_ASK = float(config.PARK_MIN_ASK)

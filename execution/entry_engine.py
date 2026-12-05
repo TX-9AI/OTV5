@@ -1,5 +1,18 @@
 """
-execution/entry_engine.py  v5.16
+execution/entry_engine.py  v5.17
+v5.17 2026-12-04  OTV5 r178 (MARK.2) — A MARK-PRICED PLAN'S LIVE ENTRY IS RAPID MARK ORDERS, NOT THE LADDER (the operator,
+      2026-12-04: "I think rapid firing Mark orders to open and close is better than what we're doing"). When the
+      signal's plan file says PRICING = "mark" (execution/mark_order.pricing_for: Runaway, PARK), _place_single_leg
+      prices every order at mark_order.mark_limit (the current mark, snapped toward the fill side by r177's snap_fill:
+      a buy UP, never above the ask) of a quote under 2 s old (_mark_quote: refused and re-read twice 0.5 s apart; an
+      unchanged row passes only on a live stream), rests it MARK_ORDER_DEADLINE_S = 2 s through the unchanged
+      confirm_order_fill (cancel + race), and re-posts AT ONCE at the new mark until it fills or a stop ends the call:
+      a rejection / no id, an unconfirmed cancel (the order guard), the entry window ending (the walk cleared), no
+      fresh quote, the tick budget (2 s + one poll per order) or MAX_ORDERS_PER_TICK = 4. No opener, no rung, no ratchet
+      (the registry is not touched), no 'mark rung refused' hand-back. One balance read per call, re-read only when a
+      re-post needs more than it covered. Paper books mark_limit of the same quote. A "ladder" plan (and every
+      strategy with no plan pricing) walks exactly as v5.16. The re-fire / expiry logic, the one-per-session latch, the
+      D3 pin, the guard, the lost-post path and the timing ledger are unchanged. Gate tests/check_mark_rapid.py.
 v5.16 2026-12-04  OTV5 r177 (ROUND.1) — THE ENTRY'S MARK PRICES SNAP TOWARD THE FILL SIDE (a buy UP to the tick, never
       above the ask) through tick_size.snap_fill, the one helper: _walk_price's no-quote fallback passes side, the grid
       symbol and the quote to limit_at_mark (was the cent grid, nearest), and the PAPER fill books
@@ -295,6 +308,7 @@ from data.tasty_client import get_session, get_account, TastyClientError, sdk_re
 from execution import order_guard as _guard                          # B2
 from execution import buying_power as _bp                            # F5
 from execution import order_router as _router                       # r161 (LANE.1): the one paper / live decision
+from execution import mark_order as _MO                              # r178 (MARK.2): rapid mark orders, plan-file choice
 from config import (
     PAPER_TRADING, PAPER_FILL_SLIPPAGE_PCT,
     CONTRACT_MULTIPLIER, INSTRUMENT,
@@ -940,7 +954,18 @@ class EntryEngine:
             # already makes; local, no broker call) and build the walk on it. None: nothing posts this call - the
             # walk's own rule when a fresh quote is missing after a refusal. No streamer symbol: the tick's (r132).
             _sym = str(getattr(signal.contract, "streamer_symbol", "") or "")
-            if _sym:
+            # r178 (MARK.2): the plan file decides - "mark" posts rapid mark orders (no opener, no rungs), "ladder" walks.
+            _mark = _MO.is_mark(getattr(signal, "strategy_name", ""))
+            if _mark:
+                _q = self._mark_quote(signal.contract)
+                if _q is None:
+                    logger.info("[mark] %s BUY not posted — no quote under %.0f s old (re-read %d x); the next tick "
+                                "offers it again", symbol, _MO.MARK_QUOTE_MAX_AGE_S, _MO.MARK_QUOTE_REREADS)
+                    return None, "", 0
+                _bid, _ask, _qwhy = _q
+                mid = round((_bid + _ask) / 2.0, 4)
+                logger.info("[mark] %s priced on the streamed quote %.2f / %.2f (%s)", symbol, _bid, _ask, _qwhy)
+            elif _sym:
                 _tq = (_bid, _ask, self._age_txt(getattr(signal.contract, "quote_epoch", 0.0)))
                 _q = self._fresh_quote(signal.contract)
                 if _q is None:
@@ -958,6 +983,7 @@ class EntryEngine:
             _t0 = time.monotonic()                                      # r133 D2: the call's budget clock
             _budget = self._walk_budget_s()
             _n = 0
+            _bp_ok = 0.0                                                # r178 (MARK.2): the largest need the last read covered
             while True:                                                 # r133 D2: rung after rung, bounded
                 _n += 1
                 _ok, _gwhy = _guard.clear_to_post(_key, session, account)   # B2
@@ -970,15 +996,24 @@ class EntryEngine:
                 # every entry on the non-penny grid (QQQ 3.40/3.50: [3.40], not [3.42..3.45]).
                 # Exits pass record["symbol"] = INSTRUMENT; the entry now does too. The walk
                 # KEY above stays the contract's.
-                limit, _why = self._walk_price(_key, "buy", _bid, _ask, INSTRUMENT, mid)
-                _bok, _bwhy = _bp.affordable(float(limit) * int(contracts) * 100.0,
-                                             session, account, f"single-leg {symbol}")   # F5
-                if not _bok:
-                    logger.warning("[bp] single-leg %s not posted: %s", symbol, _bwhy)
-                    return None, "", 0
-                logger.info("[ladder] %s BUY %s @ %.2f — %s (bid %.2f / ask %.2f)%s",
-                            symbol, "single", limit, _why, _bid, _ask,
-                            f" [rung {_n} of this tick]" if _n > 1 else "")
+                if _mark:
+                    # r178 (MARK.2): THE CURRENT MARK, toward the fill side (a buy UP, never above the ask) - no opener.
+                    limit, _why = _MO.mark_limit(_bid, _ask, "buy", INSTRUMENT), "mark (rapid mark order)"
+                    if limit is None:
+                        logger.info("[mark] %s BUY not posted — unusable quote %.2f / %.2f", symbol, _bid, _ask)
+                        return None, "", 0
+                else:
+                    limit, _why = self._walk_price(_key, "buy", _bid, _ask, INSTRUMENT, mid)
+                _need = float(limit) * int(contracts) * 100.0
+                if not (_mark and _bp_ok > 0 and _need <= _bp_ok + 1e-9):   # r178: a re-post the last read covers
+                    _bok, _bwhy = _bp.affordable(_need, session, account, f"single-leg {symbol}")   # F5
+                    if not _bok:
+                        logger.warning("[bp] single-leg %s not posted: %s", symbol, _bwhy)
+                        return None, "", 0
+                    _bp_ok = _need
+                logger.info("[%s] %s BUY %s @ %.2f — %s (bid %.2f / ask %.2f)%s",
+                            "mark" if _mark else "ladder", symbol, "single", limit, _why, _bid, _ask,
+                            f" [{'order' if _mark else 'rung'} {_n} of this tick]" if _n > 1 else "")
                 order = NewOrder(
                     time_in_force = OrderTimeInForce.DAY,
                     order_type    = OrderType.LIMIT,
@@ -998,8 +1033,9 @@ class EntryEngine:
 
                 fill = confirm_order_fill(session, account, response.order,
                                           [(symbol, 1, +1)],
-                                          what=f"single-leg entry (LADDER {limit:.2f} — {_why})",
-                                          deadline_s=self._rung_deadline())
+                                          what=f"single-leg entry ({'MARK' if _mark else 'LADDER'} {limit:.2f} — {_why})",
+                                          deadline_s=(_MO.MARK_ORDER_DEADLINE_S if _mark
+                                                      else self._rung_deadline()))   # r178: 2 s per mark order
                 self._timing_outcome(signal, fill)                      # r168 FILL.5: record only
                 if fill.filled and fill.net_price is not None:
                     # A fill — during the rest OR during the cancel race — is the
@@ -1012,7 +1048,8 @@ class EntryEngine:
                 # it is off the table for good (rule 1) and the next rung is
                 # priced against a fresh quote (rule 2). An entry that never
                 # fills still costs nothing.
-                self._walk_refused(_key, limit)
+                if not _mark:
+                    self._walk_refused(_key, limit)                     # r178: a mark order has no rung to refuse
                 _dead, _placed = _placed, None
                 if fill.working_order_id:
                     # r133 — THE CANCEL WAS NOT CONFIRMED (or the fills were unreadable):
@@ -1024,17 +1061,31 @@ class EntryEngine:
                     logger.info("[ladder] %s rung %.2f REFUSED (%s) — cancel unconfirmed; "
                                 "the instrument is held by the order guard", symbol, limit, fill.detail)
                     return None, "", 0
-                _stop, _end = self._walk_stop(signal, limit, _why, _bid, _ask, fill, _t0, _budget)
+                _stop, _end = self._walk_stop(signal, limit, _why, _bid, _ask, fill, _t0, _budget,
+                                              mark=_mark, n=_n)
                 if _stop:
                     if _end:
                         self._walk_done(_key)
                         _PINS.pop(_pid, None)
                         self._timing_end(signal)                        # r168 FILL.5
-                    logger.info("[ladder] %s rung %.2f REFUSED (%s) — %s; %s", symbol, limit,
-                                fill.detail, _stop,
-                                "the walk is over" if _end else "next rung on the next tick")
+                    logger.info("[%s] %s %s %.2f REFUSED (%s) — %s; %s", "mark" if _mark else "ladder", symbol,
+                                "order" if _mark else "rung", limit, fill.detail, _stop,
+                                "the walk is over" if _end else
+                                ("the next mark order on the next tick" if _mark else "next rung on the next tick"))
                     return None, "", 0
                 _hb_touch("entry ladder")
+                if _mark:
+                    # r178 (MARK.2): RE-POST AT ONCE at the NEW current mark, from a quote under 2 s old.
+                    _mq = self._mark_quote(signal.contract)
+                    if _mq is None:
+                        logger.info("[mark] %s order %.2f REFUSED (%s) — no quote under %.0f s old; the next mark "
+                                    "order on the next tick", symbol, limit, fill.detail, _MO.MARK_QUOTE_MAX_AGE_S)
+                        return None, "", 0
+                    logger.info("[mark] %s order %.2f REFUSED (%s) — re-posting now at the mark of %.2f / %.2f (%s)",
+                                symbol, limit, fill.detail, _mq[0], _mq[1], _mq[2])
+                    _bid, _ask = _mq[0], _mq[1]
+                    mid = round((_bid + _ask) / 2.0, 4)
+                    continue
                 _q = self._fresh_quote(signal.contract)
                 if _q is None:
                     logger.info("[ladder] %s rung %.2f REFUSED (%s) — no fresh streamed quote; "
@@ -1072,22 +1123,72 @@ class EntryEngine:
         return {"fn": _fn, "basis": [(symbol, 1, +1)],
                 "strategy": str(getattr(signal, "strategy_name", "") or "")}
 
-    def _walk_stop(self, signal, limit, why, bid, ask, fill, t0, budget) -> Tuple[str, bool]:
-        """(why the walk hands back to the tick, or "", and whether the walk is OVER). r133 D2."""
+    def _walk_stop(self, signal, limit, why, bid, ask, fill, t0, budget,
+                   mark: bool = False, n: int = 0) -> Tuple[str, bool]:
+        """(why the walk hands back to the tick, or "", and whether the walk is OVER). r133 D2.
+
+        r178 (MARK.2) — mark=True (a rapid mark order): there is no terminal rung (every order IS the mark), so a
+        refused order re-posts at the new mark; the rejection / no-id / window stops are the same; the tick budget
+        counts one mark cycle (MARK_ORDER_DEADLINE_S rest + one poll for the cancel to read dead) and at most
+        MAX_ORDERS_PER_TICK orders post per call."""
         detail = str(getattr(fill, "detail", "") or "")
         if detail.startswith("rejected"):
-            return "the broker rejected the rung", False
+            return ("the broker rejected the order" if mark else "the broker rejected the rung"), False
         if not getattr(fill, "order_id", None):
             return "no order id came back", False
-        if self._is_mark_rung(limit, why, bid, ask):
+        if (not mark) and self._is_mark_rung(limit, why, bid, ask):
             return "the mark rung was refused (the terminal rung; the next tick re-offers it)", False
         ok, w = self._window_open(getattr(signal, "strategy_name", ""))
         if not ok:
             return w, w.startswith("its entry window")
         used = time.monotonic() - t0
+        if mark:
+            if n >= _MO.MAX_ORDERS_PER_TICK:
+                return f"{n} mark orders this tick (the per-tick ceiling)", False
+            cycle = _MO.MARK_ORDER_DEADLINE_S + self._poll_s()
+            if used + cycle > budget:
+                return f"the tick budget ({used:.0f} s of {budget:.0f} s used)", False
+            return "", False
         if used + self._rung_deadline() > budget:
             return f"the tick budget ({used:.0f} s of {budget:.0f} s used)", False
         return "", False
+
+    @staticmethod
+    def _poll_s() -> float:
+        """r178 — the broker poll grid (config.LIVE_FILL_POLL_SECONDS), read at call time."""
+        try:
+            import config as _c
+            return max(0.0, float(getattr(_c, "LIVE_FILL_POLL_SECONDS", 2.0)))
+        except Exception:                                      # noqa: BLE001
+            return 2.0
+
+    @staticmethod
+    def _mark_quote(contract) -> Optional[Tuple[float, float, str]]:
+        """r178 (MARK.2) — (bid, ask, why) of the freshest streamed quote, or None. A quote over MARK_QUOTE_MAX_AGE_S
+        (2 s) old is refused and re-read MARK_QUOTE_REREADS times, MARK_REREAD_SLEEP_S apart (mark_order.quote_fresh:
+        an unchanged row passes only while the stream itself is live). Local reads only (feed_store.db), no broker
+        call. A contract with no streamer symbol is judged on the tick's own quote and its quote_epoch."""
+        sym = str(getattr(contract, "streamer_symbol", "") or "")
+        last = ""
+        for attempt in range(1 + _MO.MARK_QUOTE_REREADS):
+            if sym:
+                q = EntryEngine._fresh_quote(contract)
+                ep = _FRESH_EPOCH.get(sym, 0.0) if q is not None else 0.0
+            else:
+                b, a = EntryEngine._quote_of(contract)
+                q = (b, a) if (a > 0 and 0 <= b <= a) else None
+                ep = float(getattr(contract, "quote_epoch", 0.0) or 0.0)
+            if q is not None:
+                ok, why = _MO.quote_fresh(ep, _MO.stream_epoch(), time.time())
+                if ok:
+                    return float(q[0]), float(q[1]), why
+                last = why
+            else:
+                last = "no usable streamed quote"
+            if attempt < _MO.MARK_QUOTE_REREADS:
+                time.sleep(_MO.MARK_REREAD_SLEEP_S)
+        logger.info("[mark] %s quote refused: %s", sym or getattr(contract, "symbol", "?"), last)
+        return None
 
     def _record_kwargs(self, signal) -> dict:
         """The record fields that come from the SIGNAL, not from the fill.
@@ -1151,8 +1252,13 @@ class EntryEngine:
         execution/limit_ladder.paper_fill_price."""
         # r177 (ROUND.1): the mark on the grid TOWARD THE FILL SIDE (a buy UP, never above the ask) - what live posts.
         _b, _a = self._quote_of(getattr(signal, "contract", None))
-        fill_price = paper_fill_price(float(signal.entry_premium or 0.0), floor=0.01,
-                                      symbol=INSTRUMENT, side="buy", bid=_b, ask=_a)
+        fill_price = None
+        if _MO.is_mark(getattr(signal, "strategy_name", "")):
+            # r178 (MARK.2): a mark-priced plan books mark_limit() of the same quote - the price its live order posts.
+            fill_price = _MO.mark_limit(_b, _a, "buy", INSTRUMENT)
+        if fill_price is None:
+            fill_price = paper_fill_price(float(signal.entry_premium or 0.0), floor=0.01,
+                                          symbol=INSTRUMENT, side="buy", bid=_b, ask=_a)
         return fill_price, f"PAPER-{uuid.uuid4().hex[:8].upper()}", contracts
 
 

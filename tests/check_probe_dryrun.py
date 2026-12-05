@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-tests/check_probe_dryrun.py  v5.1
+tests/check_probe_dryrun.py  v5.2
+v5.2  2026-12-04  OTV5 r178 (MARK.2) — the LADDER is pinned for this check (execution/mark_order.PLAN_MODULE = {}): its Runaway / PARK records now post rapid mark orders by their plan files (PRICING = "mark"); the mechanics pinned here are the ladder plans' and every assertion is unchanged. The mark path: tests/check_mark_rapid.py.
 v5.1  2026-11-24  OTV5 r157 (PRB.2 upgrade) — THE PROBE DRY-RUNS THE BOT'S OWN ORDERS, ON AN EXPIRY STILL TRADING, AND
       ITS GUARDS HOLD (tools/probe_order_dryrun v5.2; the operator, 2026-11-24: "Go ahead"). D1-D5 unchanged; new,
       driven, no network:
@@ -134,6 +135,10 @@ def driven_checks():
         os.environ.setdefault(_k, os.path.join(_td, _v))
     os.environ["OT_INSTRUMENT"] = "QQQ"
     sys.path.insert(0, _root)
+    # r178 (MARK.2): this check pins the LADDER-plan mechanics; Runaway / PARK now post rapid mark orders by their plan files
+    # (tests/check_mark_rapid.py). An empty PLAN_MODULE prices every strategy by the ladder, as before r178.
+    import execution.mark_order as _MO178
+    _MO178.PLAN_MODULE = {}
     try:
         import importlib.util
         spec = importlib.util.spec_from_file_location("probe_order_dryrun",

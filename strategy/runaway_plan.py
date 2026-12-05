@@ -1,5 +1,10 @@
 """
-strategy/runaway_plan.py  v5.2
+strategy/runaway_plan.py  v5.3
+v5.3  2026-12-04  OTV5 r178 (MARK.2) — PRICING = "mark": this plan's entries AND exits (every exit reason, the stops
+      included) are RAPID MARK ORDERS (execution/mark_order): the current mark of a quote under 2 s old, snapped toward
+      the fill side, a 2 s rest, cancel, re-post at the new mark; no opener rung, no better-than-mark rung, no bid or
+      MARKET escalation for a stop. "ladder" here restores the r104 / r133 walk and LIVE.6. The operator, 2026-12-04:
+      "I think rapid firing Mark orders to open and close is better than what we're doing". Nothing else changes.
 v5.2  2026-10-31  OTV5 r68 (CFG.5) — THE OT_RUNAWAY_END IMPORT-TIME NOTICE IS GONE: config v5.10 fixes Runaway's end at 10:30
       and reads no key (the operator, 2026-10-31: "10&11–defaults are fine, take them out"), so there is no set or refused
       value to name. The end itself (config.RUNAWAY_CUTOFF_ET) is unchanged.
@@ -93,6 +98,10 @@ from strategy.runaway_continuation import (
 from utils.math_utils import safe_float
 
 logger = logging.getLogger(__name__)
+
+# r178 (MARK.2) — how this plan's orders are priced: "mark" (rapid mark orders, execution/mark_order) | "ladder"
+# (the r104 / r133 walk). Read by execution.mark_order.pricing_for; no config or env key.
+PRICING = "mark"
 
 # ── GATE CATEGORIES AS DATA (WA §36) — the plan's own values ────────────────
 GATES = {

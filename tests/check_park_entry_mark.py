@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-tests/check_park_entry_mark.py  v5.4
+tests/check_park_entry_mark.py  v5.5
+v5.5  2026-12-04  OTV5 r178 (MARK.2) — the LADDER is pinned for this check (execution/mark_order.PLAN_MODULE = {}): its Runaway / PARK records now post rapid mark orders by their plan files (PRICING = "mark"); the mechanics pinned here are the ladder plans' and every assertion is unchanged. The mark path: tests/check_mark_rapid.py.
 v5.4  2026-12-04  OTV5 r177 (ROUND.1) — REWRITTEN TO THE NEW DIRECTION, NOT DELETED: the mark 1.265 rounds TOWARD THE FILL
       SIDE - a buy UP to the tick, 1.27, never above the ask 1.56 (the operator 2026-12-04 reversed the 2026-08-24 "always
       round in our favour" rule that floored it to 1.26). M1 / M2 / M4 / M6 read 1.27 (POST); M3 floor($1,050 / 127.00)
@@ -54,6 +55,10 @@ from zoneinfo import ZoneInfo
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+# r178 (MARK.2): this check pins the LADDER-plan mechanics; Runaway / PARK now post rapid mark orders by their plan files
+# (tests/check_mark_rapid.py). An empty PLAN_MODULE prices every strategy by the ladder, as before r178.
+import execution.mark_order as _MO178
+_MO178.PLAN_MODULE = {}
 _TD = tempfile.mkdtemp(prefix="check_park_entry_mark.")
 for _k, _v in (("OT_TRADES_DB", "t.db"), ("OT_DERIVED_DB", "d.db"),
                ("OT_FEED_DB", "f.db"), ("OT_COUNTERFACTUAL_DIR", "cf"), ("OT_LOG_FILE", "bot.log"),

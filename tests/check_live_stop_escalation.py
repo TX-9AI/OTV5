@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_live_stop_escalation.py  v5.4
+tests/check_live_stop_escalation.py  v5.5
+v5.5  2026-12-04  OTV5 r178 (MARK.2) — LIVE.6 IS NOW A LADDER-PLAN RULE: Runaway and PARK post rapid mark orders (their plan
+      files say PRICING = "mark"; a stop never goes to the bid or MARKET - tests/check_mark_rapid.py M4 / M6b). This
+      check pins LIVE.6 and the walk for a plan priced by the ladder, so it sets runaway_plan.PRICING and
+      park_plan.PRICING = "ladder" (the plan-file choice) before E1-E16; every assertion is unchanged.
 v5.4  2026-12-04  OTV5 r177 (ROUND.1) — E8-E13 REWRITTEN TO THE NEW DIRECTION, NOT DELETED: on the one-tick book 1.00 / 1.01
       the mark 1.005 of a SALE now rounds DOWN, toward the fill side (the operator 2026-12-04 reversed the 2026-08-24
       "always round in our favour" rule that rounded it UP to 1.01 - SOFI 12-04's missed 0.08), so the floor
@@ -110,6 +114,8 @@ def main():
     import execution.exit_engine as EE
     import database.trade_logger as TL
     from execution import ladder_registry as LR
+    from strategy import runaway_plan as _RP, park_plan as _PP     # r178 (MARK.2): LIVE.6 is the ladder plans' rule
+    _RP.PRICING = _PP.PRICING = "ladder"
 
     now = D.datetime(2026, 11, 13, 10, 40, 5, tzinfo=ET)
     EE.now_et = lambda: now

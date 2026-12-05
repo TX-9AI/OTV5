@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-tests/check_entry_fresh_rung1.py — v5.0
+tests/check_entry_fresh_rung1.py — v5.1
+v5.1  2026-12-04  OTV5 r178 (MARK.2) — the LADDER is pinned for this check (execution/mark_order.PLAN_MODULE = {}): its Runaway / PARK records now post rapid mark orders by their plan files (PRICING = "mark"); the mechanics pinned here are the ladder plans' and every assertion is unchanged. The mark path: tests/check_mark_rapid.py.
 v5.0  2026-11-26  OTV5 r162 (FILL.4; the before-cash audit 2026-11-22 F4, the cash-readiness review 2026-11-25) — new.
       THE FIRST RUNG OF A LIVE ENTRY IS PRICED ON THE STREAMED QUOTE AS IT STANDS AT POSTING, NOT THE TICK'S COPY.
       2026-11-25: SPX PARK 7010P priced rung 1 on the tick's 29.7 / 29.9 (3.4 s old) against a streamed 29.2 / 29.5 -
@@ -48,6 +49,10 @@ from types import SimpleNamespace
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+# r178 (MARK.2): this check pins the LADDER-plan mechanics; Runaway / PARK now post rapid mark orders by their plan files
+# (tests/check_mark_rapid.py). An empty PLAN_MODULE prices every strategy by the ladder, as before r178.
+import execution.mark_order as _MO178
+_MO178.PLAN_MODULE = {}
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 _TD = tempfile.mkdtemp(prefix="check_entry_fresh_rung1.")
 for _k, _v in (("OT_TRADES_DB", "t.db"), ("OT_DERIVED_DB", "d.db"),
