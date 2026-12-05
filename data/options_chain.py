@@ -1,5 +1,6 @@
 """
-data/options_chain.py  v5.3
+data/options_chain.py  v5.4
+v5.4  2026-12-04  OTV5 r179 (LOG.4; record only) — EVERY chain_marks READ IS RECORDED (REC-20261204-1). _read_marks hands its read epoch, the store epoch, the rows the SELECT returned and the symbols asked to utils/predict_log.marks_read (one buffered marks_read_series row, tagged with the tick in progress; wrapped). The SELECT, the floor, every quote, greek and return are unchanged; nothing decides on it.
 v5.3  2026-11-22  OTV5 r147 (QTIME.1; record only) — THE CHAIN SAYS WHEN ITS QUOTES WERE READ. OptionsChain gains marks_read_epoch (the clock _read_marks already reads for its OT_CHAIN_STALE_S floor, now kept) and marks_store_epoch (the newest updated_epoch among the chain_marks rows that same SELECT returned: the store's refresh point, no second read); _read_marks leaves both on the fetcher (_marks_read) and fetch_chain copies them onto the chain it builds (0.0 unknown). The rows read, the floor, every quote, greek and mark, and every return are unchanged; nothing decides on the new fields (utils/tick_reads records them).
 v5.2  2026-11-21  OTV5 r139 (EXIT.17; the live exit polling audit 2026-11-21 S3) — OptionContract.quote_epoch: _read_marks carries each chain_marks row's updated_epoch on its quote and _apply_market_data puts it on the contract (0.0 unknown), so a live close can measure the quote's own age. Every other field, the 120 s OT_CHAIN_STALE_S refusal and the mark rule are unchanged.
 v5.1  2026-11-14  OTV5 r119 (HYG §5.5, HYG.24) — OptionsChainFetcher.get_iv_rank goes (uncalled). No caller anywhere (OTV5 code, tests, tools, docs, dtp: token scan + grep on r118). Nothing else changes; the module's behaviour is identical.
@@ -635,6 +636,11 @@ class OptionsChainFetcher:
                 " updated_epoch FROM chain_marks WHERE updated_epoch >= ?", (floor,))
             rows = {r[0]: r for r in cur.fetchall()}
             self._marks_read = (_read_at, _store_epoch(rows))  # r147 (QTIME.1): record only
+            try:                                                # r179 (LOG.4): record only - every chain_marks read
+                from utils import predict_log as _pl
+                _pl.marks_read(_read_at, self._marks_read[1], len(rows), len(streamer_symbols or ()))
+            except Exception:                                   # noqa: BLE001
+                pass
         except sqlite3.OperationalError as e:
             # table absent (feed still on <= v3.3) or db missing entirely
             self._db_ro = None

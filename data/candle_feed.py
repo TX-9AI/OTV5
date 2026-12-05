@@ -1,5 +1,15 @@
 """
-data/candle_feed.py  v5.11
+data/candle_feed.py  v5.12
+v5.12 2026-12-04  OTV5 r179 (LOG.4; record only) — THE FLUSH LATTICE AND THE FORMING 1m ROW ARE RECORDED (REC-20261204-1;
+      the operator, 2026-12-04: "Yes. We absolutely have to leverage our predictive compute edge"). A FlushLog
+      (utils/predict_log) per CandleFeed: run() calls fire(now) the instant `now - last_flush >= FLUSH_INTERVAL_S` fires
+      and connected() at each new connection (last_flush = 0.0); _flush calls begin(self.buffer) before it consumes the
+      buffer (the box's own INSTRUMENT 1m rows it is about to upsert), writes the rows of EARLIER flushes inside its own
+      transaction just before the commit (FeedStore.append_flush_log: no extra commit, the store's own lock) and calls
+      done(n) after the commit (the commit epoch: when a reader can first see the rows). New tables flush_series and
+      forming_bar_series (created on first write; 09:15-16:05 ET weekdays). Every call is wrapped and the buffers are
+      bounded (drop and count); the candles, chain marks, series, heartbeat, the cadence and every subscription are
+      unchanged.
 v5.11 2026-12-04  OTV5 r176 (FEED.16) — A FAILED dxLink NODE RESTS ITS FULL 5 MIN, A FRESH DNS ANSWER BEATS A STALE LIST IN
       RTH, AND A NODE WHOSE CERTIFICATE IS NOT dxFeed's IS DROPPED FOR THE DAY (INCIDENT BLIND_20261203; REC-20261203-7,
       -8). 2026-12-03 09:37:34 ET node 129.153.134.53 (control's assignment for NFLX, LIVE, and SPX) dropped its sockets
@@ -2192,6 +2202,14 @@ class FeedStore:
             " idx, ev_time, sequence, price, underlying_price, delta, gamma,"
             " dividend, interest) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", rows)
 
+    def append_flush_log(self, plog) -> int:
+        """r179 (LOG.4): the FlushLog's buffered rows, inside the flush transaction, under the store's lock. Never raises."""
+        try:
+            with self._lock:
+                return plog.write(self.conn)
+        except Exception:                                       # noqa: BLE001
+            return 0
+
     def _append_many(self, sql, rows) -> int:
         """Shared append. Never raises — a lost observation must not stall
         the tape (same rule as the series writes)."""
@@ -2246,6 +2264,11 @@ class CandleFeed:
     def __init__(self, store: FeedStore):
         self.store = store
         self.dx_symbol = _dxfeed_symbol()
+        try:                                     # r179 (LOG.4): record only - the flush lattice + the forming 1m row
+            from utils.predict_log import FlushLog
+            self._plog = FlushLog(INSTRUMENT)
+        except Exception:                                       # noqa: BLE001
+            self._plog = None
         # (dxfeed_symbol, interval) -> store symbol name
         self.symbol_map: Dict[Tuple[str, str], str] = {}
         # (dx_sym, interval, start, extended_trading_hours)
@@ -2989,6 +3012,12 @@ class CandleFeed:
                         len(new), len(self._chain_subscribed), expiry)
 
     def _flush(self):
+        _pl = getattr(self, "_plog", None)                      # r179 (LOG.4): record only, never raises into the flush
+        try:
+            if _pl is not None:
+                _pl.begin(self.buffer)
+        except Exception:                                       # noqa: BLE001
+            _pl = None
         rows: List[Tuple] = []
         for bucket in self.buffer.values():
             rows.extend(bucket.values())
@@ -3025,8 +3054,15 @@ class CandleFeed:
         except Exception as exc:                                # noqa: BLE001
             logger.warning("series append failed (%d greeks, %d quotes): %s "
                            "— raw tape unaffected", len(gs), len(qs), exc)
+        if _pl is not None:                                     # r179 (LOG.4): earlier flushes' rows, this transaction
+            self.store.append_flush_log(_pl)
         self.store.heartbeat()
         self.store.commit()
+        try:
+            if _pl is not None:
+                _pl.done(len(rows), len(q), len(g))
+        except Exception:                                       # noqa: BLE001
+            pass
         return len(rows) + len(q) + len(g)
 
     def _log_backfill_depth(self):
@@ -3206,6 +3242,10 @@ class CandleFeed:
                         limit_level, limit_holds = None, 0
                     last_flush = 0.0
                     last_prune = _time.time()
+                    try:                                            # r179 (LOG.4): the lattice restarts here
+                        self._plog.connected()
+                    except Exception:                               # noqa: BLE001
+                        pass
                     # ── 🔴 MANIFOLD PART 2 (2026-08-22) — SUBSCRIBE THE REST ─
                     # Five event types the SDK offers that this feed never
                     # asked for. Each is subscribed INDEPENDENTLY and wrapped,
@@ -3295,6 +3335,10 @@ class CandleFeed:
                             logger.debug("aux stream drain: %s", exc)
                         now = _time.monotonic()
                         if now - last_flush >= FLUSH_INTERVAL_S:
+                            try:                                    # r179 (LOG.4): the flush instant, record only
+                                self._plog.fire(now)
+                            except Exception:                       # noqa: BLE001
+                                pass
                             await self._reconcile_chain_subs(streamer)
                             # r72 — rides the flush cadence, so the check costs
                             # one indexed COUNT every ~15s and only inside the

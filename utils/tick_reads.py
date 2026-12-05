@@ -1,5 +1,11 @@
 """
-utils/tick_reads.py  v5.0
+utils/tick_reads.py  v5.1
+v5.1  2026-12-04  OTV5 r179 (LOG.4; record only) — EVERY TICK IS RECORDED, NOT ONLY THE ONES THAT WRITE A plan_tick ROW
+      (REC-20261204-1). begin() first hands the record of the tick just ended (its start and its chain read) and the new
+      tick's start to utils/predict_log.tick_begin, which buffers one tick_series row and batch-writes on its own
+      connection (bounded, never raises, never waits more than predict_log.BUSY_S). The records this module keeps,
+      latest() / adopted() and everything that reads them are unchanged; the "no file or database access" line below
+      holds for this module itself - the write is predict_log's.
 v5.0  2026-11-22  OTV5 r147 (QTIME.1) — new. RECORD WHEN EACH TICK READ ITS QUOTES. Record only: nothing here is read
       by any decision. The operator, 2026-11-22: "Yes to both" (the WS.15 pricer's one unrecorded input).
 
@@ -53,6 +59,11 @@ def _pos(v) -> Optional[float]:
 def begin(tick_start) -> None:
     """The top of a main-loop tick: a new record with only the tick's start (the reads are not made yet)."""
     global _LATEST
+    try:                                                        # r179 (LOG.4): record only - the tick just ended
+        from utils import predict_log as _pl
+        _pl.tick_begin(dict(_LATEST), tick_start)
+    except Exception:                                           # noqa: BLE001
+        pass
     try:
         _LATEST = {"tick_start_epoch": _pos(tick_start), "marks_read_epoch": None, "marks_store_epoch": None}
     except Exception:                                           # noqa: BLE001

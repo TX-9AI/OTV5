@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_tick_read_times.py  v5.0
+tests/check_tick_read_times.py  v5.1
+v5.1  2026-12-04  OTV5 r179 (LOG.4; record only) — T7 admits ONE import in utils/tick_reads: `from utils import
+      predict_log` (begin() hands the ended tick to the predict log, REC-20261204-1), and only if utils/predict_log reads
+      no env and names no broker module; every other T7 condition (no env, no file open, no config key, options_chain's
+      r146 SQL count) is unchanged.
 v5.0  2026-11-22  OTV5 r147 (QTIME.1; record only) — new. EVERY TICK RECORDS WHEN IT READ ITS QUOTES, ON THE ROWS THAT
       ALREADY FLOW TO S3. The operator, 2026-11-22: "Yes to both" (the WS.15 pricer's one unrecorded input: the bot reads
       bid/ask from the feed store's chain_marks, refreshed every FLUSH_INTERVAL_S = 2 s, so a tick's mark is 0-4 s old
@@ -515,12 +519,24 @@ def main():
             if isinstance(n, ast.Import):
                 imps |= {a.name.split(".")[0] for a in n.names}
             elif isinstance(n, ast.ImportFrom):
+                if n.module == "utils" and [a.name for a in n.names] == ["predict_log"]:
+                    continue                                    # r179 (LOG.4): the record-only predict log, checked below
                 imps.add((n.module or "").split(".")[0])
         code = ast.unparse(tree)
+        _pl_p = os.path.join(ROOT, "utils", "predict_log.py")
+        _pl = open(_pl_p, encoding="utf-8").read() if os.path.exists(_pl_p) else ""
+        _pl_mods = set()
+        for n in ast.walk(ast.parse(_pl or "pass")):
+            if isinstance(n, ast.Import):
+                _pl_mods |= {x.name for x in n.names}
+            elif isinstance(n, ast.ImportFrom):
+                _pl_mods.add(n.module or "")
+        _pl_ok = ("environ" not in _pl and not any(m.split(".")[0] in ("execution", "tastytrade", "broker")
+                                                   or "tasty_client" in m for m in _pl_mods))
         cfg = open(os.path.join(ROOT, "config.py"), encoding="utf-8").read()
         oc = open(os.path.join(ROOT, "data", "options_chain.py"), encoding="utf-8").read()
         n_exec = oc.count(".execute(")
-        ok7 = (imps <= {"__future__", "typing"} and "environ" not in code and "open(" not in code
+        ok7 = (imps <= {"__future__", "typing"} and _pl_ok and "environ" not in code and "open(" not in code
                and "TICK_READ" not in cfg and "tick_reads" not in cfg and n_exec == R146_SQL_EXECUTES)
         d7 = f"imports={sorted(imps)} cfg_key={'TICK_READ' in cfg} options_chain .execute( count={n_exec}"
     except Exception as exc:                                    # noqa: BLE001

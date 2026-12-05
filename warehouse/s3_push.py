@@ -1,5 +1,12 @@
 """
-warehouse/s3_push.py  v5.10
+warehouse/s3_push.py  v5.11
+v5.11 2026-12-04  OTV5 r179 (LOG.4; record only) — THE FOUR PREDICT-LOG SERIES SHIP WITH THEIR SIBLINGS (REC-20261204-1).
+      SERIES_TABLES gains flush_series and forming_bar_series (feed_store.db, the candle feed's flush lattice and forming
+      1m row); DERIVED_SERIES_TABLES gains tick_series and marks_read_series (derived_store.db, every main-loop tick and
+      every chain_marks read). Same push_series path (high-water on ts_epoch, which utils/predict_log writes as the INSERT
+      time, so a row written a flush late is never behind the mark), the same allow-list (each row carries the box's
+      symbol), the same SERIES_LAG drain accounting; they land under raw/<table>/ (not raw/derived_*: that is
+      push_derived's CDC namespace). retention_purge v5.x purges them on the same clamp.
 v5.10 2026-11-08  OTV5 r98 (CAP.6) — A DAILY BAR IS FILED UNDER ITS OWN SESSION. dxFeed stamps a 1d candle at 00:00 UTC
       of its session date; push_candles took dt from that stamp in ET, which is 19:00/20:00 the evening BEFORE, so every
       daily bar landed one dt early (NVDA's 11-06 session close 186.68 sits in dt=2026-11-05). It misled the earnings
@@ -1169,7 +1176,8 @@ def push_candles(s3, bucket, db_path, ledger, me, counters=None):
 
 
 SERIES_TABLES = ("greeks_series", "quote_series", "prints", "last_trade",
-                 "session_summary", "theo_series", "underlying_series")
+                 "session_summary", "theo_series", "underlying_series",
+                 "flush_series", "forming_bar_series")           # r179 (LOG.4): utils/predict_log, record only
 
 # v4.3 — the lifecycle biographies. Mutating (plans transition, characters
 # close, snapshots replace), so CDC by rowid rather than a high-water mark.
@@ -1195,7 +1203,8 @@ SERIES_TABLES = ("greeks_series", "quote_series", "prints", "last_trade",
 # cadence would write ~1,560 rows per symbol-day to answer a question a few
 # hundred answers just as well. So this is a small stream, not a new SPX chain.
 DERIVED_SERIES_TABLES = ("fork_series", "indicator_series", "surface_series",
-                         "character_axis_sample")
+                         "character_axis_sample",
+                         "tick_series", "marks_read_series")     # r179 (LOG.4): utils/predict_log, record only
 
 DERIVED_TABLES = ("fire_snapshot", "strategy_note", "plan_ledger",
                   "plan_tick", "plan_check",

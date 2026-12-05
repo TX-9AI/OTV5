@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-warehouse/retention_purge.py  v5.4
+warehouse/retention_purge.py  v5.5
+v5.5  2026-12-04  OTV5 r179 (LOG.4; record only) — THE PREDICT-LOG SERIES HAVE A PURGE WITH THEIR PUSH (REC-20261204-1).
+      ARTIFACT_DAYS: flush_series 3, forming_bar_series 3 (feed_store.db; ~12,300 rows each per session); DERIVED_ARTIFACT_DAYS:
+      tick_series 20, marks_read_series 20 (derived_store.db; ~1,600-3,500 rows per session). Re-push windows like their
+      siblings, clamped to the push mark (_safe_cutoff): an unshipped row is never deleted. Measured at build (tests/
+      check_predict_log.py P8): ~3.0 MB per session for all four (flush 1.2, forming 1.4, tick 0.13, reads 0.28), so the box holds ~9 MB of the feed pair and ~8 MB of the derived pair.
 v5.4  2026-11-16  OTV5 r130 (VAC.1) — THE VACUUM AFTER THE PURGE RUNS ONLY ON A QUIET BOX, INSIDE A BOUND, AND SAYS WHAT
       IT DID ON THE BOX'S OWN DISK. AMD 2026-11-16: feed_store.db 1.83 GB, 52% of its pages free, after the 11-13 close
       whose purge the conductor killed at its 900 s per-box timeout; the verdict went to a tmpfs file the halt erased.
@@ -441,6 +446,9 @@ DERIVED_ARTIFACT_DAYS = {
     # history the BANDS need is a question for whoever fits them, and it is
     # answered from the warehouse rather than from the box.
     "character_axis_sample": 20,
+    # r179 (LOG.4) — utils/predict_log, record only; pushed by push_series ns=dseries with their siblings.
+    "tick_series":       20,
+    "marks_read_series": 20,
 }
 
 # 🔑 r255 — CDC LIFECYCLE TABLES, PUSHED BY `push_derived`, NOT `push_series`.
@@ -511,6 +519,8 @@ ARTIFACT_DAYS = {
     "theo_series":       3,
     "underlying_series": 3,
     "session_summary":   3,
+    "flush_series":      3,           # r179 (LOG.4): utils/predict_log, record only
+    "forming_bar_series": 3,           # r179 (LOG.4)
 }
 
 # 🔴 NEVER PURGED. Not configurable, not overridable.
