@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """
-tests/check_no_zero_price.py  v5.2
+tests/check_no_zero_price.py  v5.3
+v5.3  2026-12-04  OTV5 r177 (ROUND.1) — REWRITTEN TO THE NEW DIRECTION, NOT DELETED: the mark rung of a half-cent mark is
+      snapped TOWARD THE FILL SIDE (the 2026-08-24 "always round in our favour" rule reversed by the operator
+      2026-12-04), so Z4's three half-cent books gain the mark rung beyond the old in-our-favour one: 0.45 / 0.50 buy
+      [0.46, 0.47, 0.48] (was [0.46, 0.47]), sell [0.49, 0.48, 0.47]; 0.00 / 0.05 buy [0.01, 0.02, 0.03], sell
+      [0.04, 0.03, 0.02]; the on-grid 0.00 / 1.00 table is unchanged. Z6's fallback names its side (limit_at_mark's
+      side is required). Z1-Z3b and Z5 unchanged.
 v5.2  2026-11-15  OTV5 r123 (HYG.27) — OT_RESTING_DB leaves the scratch env (r118 deleted execution/resting_orders.py, its only reader).
 v5.1  2026-10-26  OTV5 r38 (HYG.18) — scratch no longer names dir="/var/tmp": mkdtemp honours TMPDIR, which boot_sweep and land.sh point
       at a per-run dir they remove (HYG.14), so a sweep leaves nothing behind (237 dirs had piled up on SOFI). No check changed.
@@ -107,11 +113,12 @@ t3b = rungs(0.00, 0.01, "buy", "QQQ")
 check("Z3b a table emptied by the zero skip holds exactly ONE increment", t3b == [0.01], f"rungs={t3b}")
 
 # ── Z4 the unchanged path, pinned from 892852b ───────────────────────────────
-GOLD = {("QQQ", 0.45, 0.50, "buy"): [0.46, 0.47], ("QQQ", 0.45, 0.50, "sell"): [0.49, 0.48],
-        ("QQQ", 0.00, 0.05, "buy"): [0.01, 0.02], ("QQQ", 0.00, 0.05, "sell"): [0.04, 0.03],
+# r177 (ROUND.1): a half-cent mark's terminal rung is the mark toward the fill side (buy UP, sell DOWN).
+GOLD = {("QQQ", 0.45, 0.50, "buy"): [0.46, 0.47, 0.48], ("QQQ", 0.45, 0.50, "sell"): [0.49, 0.48, 0.47],
+        ("QQQ", 0.00, 0.05, "buy"): [0.01, 0.02, 0.03], ("QQQ", 0.00, 0.05, "sell"): [0.04, 0.03, 0.02],
         ("QQQ", 0.00, 1.00, "sell"): [round(0.75 - 0.01 * i, 2) for i in range(24)] + [0.5]}
 bad = {k: rungs(k[1], k[2], k[3], k[0]) for k in GOLD if rungs(k[1], k[2], k[3], k[0]) != GOLD[k]}
-check("Z4 books that never touch zero price exactly as before", not bad, str(bad))
+check("Z4 books that never touch zero price: the r98 walk, the mark rung toward the fill side (r177)", not bad, str(bad))
 
 # ── Z5 the exit path, incl. a combo straddling zero ──────────────────────────
 z5 = []
@@ -135,7 +142,7 @@ check("Z5 the exit ladder (ladder_registry.price_for) never posts $0.00, combos 
 
 # ── Z6 dead book ─────────────────────────────────────────────────────────────
 dead = rungs(0.0, 0.0, "buy", "QQQ")
-fb = limit_at_mark(0.0, floor=0.01)
+fb = limit_at_mark(0.0, floor=0.01, side="buy")
 check("Z6 a dead 0.00/0.00 book gives no rung, and the fallback posts one tick",
       dead == [] and fb >= 0.01 - 1e-9, f"rungs={dead} fallback={fb}")
 

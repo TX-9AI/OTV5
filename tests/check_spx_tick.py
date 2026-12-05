@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-# tests/check_spx_tick.py  v5.0
+# tests/check_spx_tick.py  v5.1
+# v5.1  2026-12-04  OTV5 r177 (ROUND.1) — REWRITTEN TO THE NEW DIRECTION, NOT DELETED: _round_to_tick takes a REQUIRED
+#       side and snaps TOWARD THE FILL SIDE (a sale DOWN, a buy-back UP) through tick_size.snap_fill - was NEAREST (the
+#       2026-12-04 operator reversal of "always round in our favour"). The tick regimes T1-T5 assert are unchanged
+#       (SPX/SPXW single >= $3 dimes, < $3 nickels, a spread nickels, QQQ pennies); each is now read for both sides.
+#       The body is no longer byte-identical with otv4's gate (otv4 is frozen).
 # v5.0  2026-10-25  OTV5 r7 (SPLIT.1) — HEADER RESET AT THE LINEAGE SPLIT. Every entry below this line is the predecessor's history (cited by its own prefix); from here each change to this file counts v5.1, v5.2, ...
 # v1.0  2026-10-03  OTV4TEST r190 (AUD.1) — shared with otv4 TICK.1. Everything after the closing
 #       docstring is byte-identical with otv4's gate; these lines and the r106 venv bootstrap sit ABOVE
@@ -16,11 +21,12 @@ v1.0  2026-10-03  TICK.1 — AN SPX SINGLE-LEG CLOSE AT $3+ POSTS IN DIMES.
   Cboe: SPX/SPXW series trade in $0.05 below $3.00 and $0.10 at or above.
   ExitEngine._round_to_tick used $0.05 for SPX at every premium, so a live
   single-leg close at 12.35 would be rejected. Drives the REAL _round_to_tick.
-  T1  SPX single leg 12.37 -> 12.40 (the defect: 12.35)
-  T2  SPXW single leg 3.04 -> 3.00 (at the boundary, dimes)
-  T3  UNCHANGED: SPX single leg 2.37 -> 2.35 (below $3, nickels)
-  T4  UNCHANGED: SPX spread (not single_leg) 12.37 -> 12.35
-  T5  UNCHANGED: QQQ single leg 12.37 -> 12.37 (pennies)
+  (r177: each now read for BOTH sides, toward the fill side - a sale DOWN, a buy-back UP; was nearest)
+  T1  SPX single leg 12.37 -> sale 12.30 / buy-back 12.40 (dimes; the defect: 12.35)
+  T2  SPXW single leg 3.04 -> 3.00 / 3.10 (at the boundary, dimes)
+  T3  SPX single leg 2.37 -> 2.35 / 2.40 (below $3, nickels)
+  T4  SPX spread (not single_leg) 12.37 -> 12.35 / 12.40 (nickels)
+  T5  QQQ single leg 12.37 -> 12.37 (pennies, on the grid)
   BORN RED on otv4 2220461 at T1 T2 (no single_leg parameter there).
 
 Run:  python3 tests/check_spx_tick.py
@@ -39,25 +45,21 @@ def check(name, ok, detail=""):
         PROBLEMS.append(name)
 
 
-def rt(price, sym, single):
+def rt(price, sym, single, side):
     from execution.exit_engine import ExitEngine
-    try:
-        return ExitEngine._round_to_tick(price, {"symbol": sym}, single_leg=single)
-    except TypeError:
-        return ExitEngine._round_to_tick(price, {"symbol": sym})
+    return ExitEngine._round_to_tick(price, {"symbol": sym}, single_leg=single, side=side)
 
 
 def main():
-    got = rt(12.37, "SPX", True)
-    check("T1 SPX single leg 12.37 -> 12.40", abs(got - 12.40) < 1e-9, f"got {got}")
-    got = rt(3.04, "SPXW", True)
-    check("T2 SPXW single leg 3.04 -> 3.00", abs(got - 3.00) < 1e-9, f"got {got}")
-    got = rt(2.37, "SPX", True)
-    check("T3 UNCHANGED: SPX single leg 2.37 -> 2.35", abs(got - 2.35) < 1e-9, f"got {got}")
-    got = rt(12.37, "SPX", False)
-    check("T4 UNCHANGED: SPX spread 12.37 -> 12.35", abs(got - 12.35) < 1e-9, f"got {got}")
-    got = rt(12.37, "QQQ", True)
-    check("T5 UNCHANGED: QQQ single leg 12.37 -> 12.37", abs(got - 12.37) < 1e-9, f"got {got}")
+    for nm, px, sym, single, sell_want, buy_want in (
+            ("T1 SPX single leg 12.37 (dimes)", 12.37, "SPX", True, 12.30, 12.40),
+            ("T2 SPXW single leg 3.04 (at the boundary, dimes)", 3.04, "SPXW", True, 3.00, 3.10),
+            ("T3 SPX single leg 2.37 (below $3, nickels)", 2.37, "SPX", True, 2.35, 2.40),
+            ("T4 SPX spread 12.37 (not single_leg: nickels)", 12.37, "SPX", False, 12.35, 12.40),
+            ("T5 QQQ single leg 12.37 (pennies: on the grid, unchanged)", 12.37, "QQQ", True, 12.37, 12.37)):
+        s_got, b_got = rt(px, sym, single, "sell"), rt(px, sym, single, "buy")
+        check(f"{nm}: sale -> {sell_want:.2f}, buy-back -> {buy_want:.2f} (toward the fill side, r177)",
+              abs(s_got - sell_want) < 1e-9 and abs(b_got - buy_want) < 1e-9, f"got sell {s_got} buy {b_got}")
     print("=" * 60)
     if PROBLEMS:
         print(f"RED — {len(PROBLEMS)} failed: {PROBLEMS}")

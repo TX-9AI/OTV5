@@ -1,5 +1,13 @@
 """
-execution/entry_engine.py  v5.15
+execution/entry_engine.py  v5.16
+v5.16 2026-12-04  OTV5 r177 (ROUND.1) — THE ENTRY'S MARK PRICES SNAP TOWARD THE FILL SIDE (a buy UP to the tick, never
+      above the ask) through tick_size.snap_fill, the one helper: _walk_price's no-quote fallback passes side, the grid
+      symbol and the quote to limit_at_mark (was the cent grid, nearest), and the PAPER fill books
+      paper_fill_price(entry_premium, side "buy", the grid symbol INSTRUMENT, the contract's bid / ask) - what live posts
+      at the mark (was round(px, 2), nearest). REVERSES the 2026-08-24 "always round in our favour" rule: SOFI's live
+      entry 2026-12-04 on 0.06 / 0.07 (mark 0.065) posted 0.06 and missed; the operator, 2026-12-04: "Yes, investigate
+      it. Fix it." The walk, its timing and the ladder rules are entry_ladder's (v5.1). Gate
+      tests/check_round_fill_side.py.
 v5.15 2026-11-30  OTV5 r168 (FILL.5; REC-20261130-7; RECORD ONLY) — THE ENTRY IS TIMED AND ITS BROKER IDS ARE KEPT, so the
       first cash fills can be judged against the mark (the operator, 2026-11-30: "Yes to all. And if our fill rate &
       timing are eroding P&L it will be a top priority to improve it."). A module-level ledger _TIMING (in memory, per
@@ -741,7 +749,8 @@ class EntryEngine:
                 return float(got[0]), str(got[1])
         except Exception as exc:                               # noqa: BLE001
             logger.warning("[ladder] pricing failed (%s) — posting at mark", exc)
-        return limit_at_mark(mark_fallback, floor=0.01), "mark (no usable quote)"
+        return (limit_at_mark(mark_fallback, floor=0.01, symbol=symbol, side=side, bid=bid or 0.0, ask=ask or 0.0),
+                "mark (no usable quote)")                          # r177 (ROUND.1): toward the fill side
 
     @staticmethod
     def _walk_refused(key: str, price: float) -> None:
@@ -1140,7 +1149,10 @@ class EntryEngine:
         now make paper PESSIMISTIC on price while still being optimistic on
         fill rate. The honest residual gap is no-fill risk, not slippage; see
         execution/limit_ladder.paper_fill_price."""
-        fill_price = paper_fill_price(float(signal.entry_premium or 0.0), floor=0.01)
+        # r177 (ROUND.1): the mark on the grid TOWARD THE FILL SIDE (a buy UP, never above the ask) - what live posts.
+        _b, _a = self._quote_of(getattr(signal, "contract", None))
+        fill_price = paper_fill_price(float(signal.entry_premium or 0.0), floor=0.01,
+                                      symbol=INSTRUMENT, side="buy", bid=_b, ask=_a)
         return fill_price, f"PAPER-{uuid.uuid4().hex[:8].upper()}", contracts
 
 

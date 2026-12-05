@@ -1,5 +1,15 @@
 """
-execution/exit_engine.py  v5.31
+execution/exit_engine.py  v5.32
+v5.32  2026-12-04  OTV5 r177 (ROUND.1) — EVERY CLOSE PRICE IS SNAPPED TOWARD THE FILL SIDE THROUGH tick_size.snap_fill,
+      THE ONE HELPER. LIVE 2026-12-04 SOFI: a SELL close at mark 0.075 posted 0.08 (limit_at_mark -> tick_size.snap, the
+      2026-08-24 "always round in our favour" rule) and missed twice, then LIVE.6 sold at the bid 0.06. The operator,
+      2026-12-04: "Yes, investigate it. Fix it." _round_to_tick takes a REQUIRED side (and the exit quote): a buy-back
+      rounds UP, a sale DOWN, never past the opposite quote (was NEAREST); its tick is unchanged (_tick_for: SPX-family
+      0.05, else 0.01; an SPX/SPXW single at or above $3.00 0.10, TICK.1). _exit_limit passes side to every
+      limit_at_mark (the eod-resting fallback passed none); _eod_best_case's buy-back / sale snap by their side. PAPER: a
+      single-leg simulated close books the mark snapped the same way (what live posts at the mark); spreads, tents and
+      the settled best case as before. LIVE.6 (bid / ask / MARKET), the walk, policies and timing are unchanged. Gate
+      tests/check_round_fill_side.py.
 v5.31  2026-12-01  OTV5 r171 (ROUTE.3; alert only) — THE BOX'S OWN NET UNDER A LIVE CLOSE THAT DOES NOT FILL. The
       operator, 2026-12-01: "the emergency ones should come to us both at the same so if anything happens to you (AWS
       problem, etc) I won't be left in the dark". The first "LIVE close NOT FILLED .. retrying" page stays as it is
@@ -3814,6 +3824,9 @@ class ExitEngine:
                     logger.info(f"[PAPER] EOD settled close {trade_id[:8]} @ {lim:.2f} at the cross ({_w})")
                     return self._stamp_exit_latency(record, FillResult(
                         confirmed=True, fill_price=float(lim), detail="paper eod settled best case"))
+            # r177 (ROUND.1) — a SINGLE-LEG paper close books what live posts at the mark: the mark on the grid,
+            # TOWARD THE FILL SIDE (a sale DOWN, a buy-back UP, never past the opposite quote). Spreads / tents as before.
+            mark_price = self._paper_close_price(record, float(mark_price))
             logger.info(f"[PAPER] Simulated fill {trade_id[:8]} @ {mark_price:.2f}")
             return self._stamp_exit_latency(
                 record,
@@ -4840,9 +4853,9 @@ class ExitEngine:
             tick = cls._tick_for(record)
             if val <= 0:          # we are net SHORT: buy it back
                 cost = -val
-                limit = cls._round_to_tick(max(cost, 0.05), record)
+                limit = cls._round_to_tick(max(cost, 0.05), record, side="buy")
                 return limit, "buy", f"15:55 cost {cost:.2f} at spot {spot:.2f} (iv {max(used_iv):.2f}), nickel floor"
-            limit = cls._round_to_tick(max(val - tick, tick), record)
+            limit = cls._round_to_tick(max(val - tick, tick), record, side="sell")
             return limit, "sell", f"15:55 value {val:.2f} at spot {spot:.2f} (iv {max(used_iv):.2f}), less a tick"
         except Exception as exc:                               # noqa: BLE001
             logger.warning("[eod] best-case price failed for %s (%s) — mark",
@@ -4886,7 +4899,7 @@ class ExitEngine:
             best = self._eod_best_case(record)
             if best is not None:
                 return best[0], f"eod resting — best case {best[0]:.2f} ({best[2]})"
-            return limit_at_mark(mark, floor=self._tick_for(record)), "eod resting — no spot/legs, mark"
+            return limit_at_mark(mark, floor=self._tick_for(record), side=side), "eod resting — no spot/legs, mark"
         bid, ask = quote if quote is not None else self._exit_quote(record)   # r48: a fly passes its own
         # 🔴 TICK.2 — a SINGLE-LEG mark limit goes through the venue grid
         # (tick_size.snap via limit_at_mark's symbol), exactly as the walk path
@@ -4895,7 +4908,7 @@ class ExitEngine:
         # invalid increment LIVE. Spreads and flies keep the old rounding until
         # the complex-order increment rule is measured.
         _grid = dict(symbol=str(record.get("symbol", "") or ""), side=side,
-                     bid=bid or 0.0, ask=ask or 0.0) if structure == "single" else {}
+                     bid=bid or 0.0, ask=ask or 0.0) if structure == "single" else dict(side=side)
         if policy == "floor" or ask <= 0:
             # No walk: mark, re-priced at mark every tick until it fills.
             return limit_at_mark(mark, floor=self._tick_for(record), **_grid),                 f"{policy} — mark, no walk"
@@ -5000,6 +5013,25 @@ class ExitEngine:
                 f"absent with the position still held)")
         return placed
 
+    @classmethod
+    def _paper_close_price(cls, record: TradeRecord, mark: float) -> float:
+        """r177 (ROUND.1) — the paper single-leg close: limit_at_mark's price (the mark on the grid toward the fill
+        side, the grid symbol's tick, the exit quote's clamp) then _round_to_tick, exactly as _close_single_leg posts
+        a 'mark' close live. Spreads, tents and anything unreadable return the mark unchanged. Never raises."""
+        try:
+            if (is_tent(record) or bool(record.get("is_condor_leg"))
+                    or record.get("strategy") == "IronCondorStrategy"
+                    or (record.get("short_symbol") and record.get("long_symbol")) or mark <= 0):
+                return mark
+            side = "buy" if record.get("is_short_position") else "sell"
+            b, a = cls._exit_quote(record)
+            px = limit_at_mark(mark, floor=cls._tick_for(record), symbol=str(record.get("symbol", "") or ""),
+                               side=side, bid=b or 0.0, ask=a or 0.0)
+            return cls._round_to_tick(px, record, single_leg=True, side=side, bid=b or 0.0, ask=a or 0.0)
+        except Exception as exc:                               # noqa: BLE001
+            logger.debug("[PAPER] close price snap skipped (%s) - the mark", exc)
+            return mark
+
     @staticmethod
     def _tick_for(record: TradeRecord) -> float:
         """Price increment for close limits: SPX-family trades in nickels."""
@@ -5008,7 +5040,8 @@ class ExitEngine:
 
     @classmethod
     def _round_to_tick(cls, price: float, record: TradeRecord,
-                       single_leg: bool = False) -> float:
+                       single_leg: bool = False, side: str = "",
+                       bid: float = 0.0, ask: float = 0.0) -> float:
         tick = cls._tick_for(record)
         # 🔴 TICK.1 — Cboe SPX/SPXW series trade in $0.05 below $3.00 and in
         # $0.10 AT OR ABOVE it. A single-leg close limit like 12.35 is an
@@ -5018,7 +5051,10 @@ class ExitEngine:
         sym = str(record.get("symbol", "") or "").upper()
         if single_leg and sym in ("SPX", "SPXW") and price >= 3.0:
             tick = 0.10
-        return max(tick, round(round(price / tick) * tick, 2))
+        # r177 (ROUND.1) — TOWARD THE FILL SIDE through the one helper (a buy-back UP, a sale DOWN, never past the
+        # opposite quote); was NEAREST. side is required: snap_fill raises on anything but "buy" / "sell".
+        from execution.tick_size import snap_fill
+        return max(tick, snap_fill(price, side, inc=tick, bid=bid, ask=ask))
 
     def _place(self, session, account, order, what: str) -> Optional["object"]:
         # r128 (ERC.1): the post's start instant, kept until the broker's reply is read. Still set when
@@ -5147,7 +5183,8 @@ class ExitEngine:
             _lim, _why = _esc[1], _esc[2]
         else:
             _lim, _why = self._exit_limit(record, reason, mark_price, _side, "single")
-        limit = self._round_to_tick(_lim, record, single_leg=True)   # TICK.1
+        _qb, _qa = self._exit_quote(record)
+        limit = self._round_to_tick(_lim, record, single_leg=True, side=_side, bid=_qb, ask=_qa)   # TICK.1; r177 fill side
         record["_exit_last_limit"] = limit
         logger.info("[ladder] single CLOSE %s @ %.2f — %s; quote age %s",
                     str(record.get("trade_id", ""))[:8], limit, _why,
@@ -5222,7 +5259,7 @@ class ExitEngine:
         else:
             logger.error("Cannot price vertical close: no mark and no spread_width")
             return None
-        limit = self._round_to_tick(limit, record)
+        limit = self._round_to_tick(limit, record, side="buy")      # r177 (ROUND.1): a buy-back, toward the fill side
         record["_exit_last_limit"] = limit
         logger.info("[ladder] vertical CLOSE %s @ %.2f — %s; quote age %s",
                     str(record.get("trade_id", ""))[:8], limit, _why,
@@ -5278,7 +5315,7 @@ class ExitEngine:
         else:
             limit, _why = self._exit_limit(record, reason, float(mark_price),
                                            "buy", "tent")
-        limit = self._round_to_tick(limit, record)
+        limit = self._round_to_tick(limit, record, side="buy")      # r177 (ROUND.1): a buy-back, toward the fill side
         record["_exit_last_limit"] = limit
         logger.info("[ladder] TENT CLOSE %s @ %.2f — %s; quote age %s",
                     str(record.get("trade_id", ""))[:8], limit, _why,

@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-tests/check_fly_mark_cap.py  v5.2
+tests/check_fly_mark_cap.py  v5.3
+v5.3  2026-12-04  OTV5 r177 (ROUND.1) — C5 REWRITTEN TO THE NEW DIRECTION, NOT DELETED: the mark rung is the mark snapped
+      TOWARD THE FILL SIDE (the operator 2026-12-04 reversed the 2026-08-24 "always round in our favour" rule), so on a
+      half-tick mark the last rung sits half a tick past the raw mark by design. C5 now asserts no rung passes the
+      POSTABLE mark (tick_size.snap_fill(mark, side, the symbol's tick, the quote)) and none passes the opposite quote,
+      on the same 32 quotes.
 v5.2  2026-11-15  OTV5 r123 (HYG.27) — OT_RESTING_DB leaves the scratch env (r118 deleted execution/resting_orders.py, its only reader).
 v5.1  2026-11-11  OTV5 r107 (RETIRE.5 follow-up) — C1-C4 (the REAL _place_butterfly and _mark_cap) go with the generic fly entry;
       C1 now pins both gone. C5 (single legs never post past the mark, 32 quotes) unchanged.
@@ -29,8 +34,8 @@ v1.0  2026-10-03  OTV4TEST r224 (FLY.1) — A BUTTERFLY ENTRY NEVER POSTS ABOVE 
   C3  a tight, healthy fly (mark 0.80): the walk's first rung below the mark
       is untouched; the retry is 0.80, not 0.81
   C4  a mark under one cent posts NOTHING
-  C5  single legs, measured on the real ladder: no rung passes the mark on any
-      of 32 quotes (no-bid and two-sided, buy and sell)
+  C5  single legs, measured on the real ladder: no rung passes the postable mark (r177: the mark toward the fill side)
+      or the opposite quote on any of 32 quotes (no-bid and two-sided, buy and sell)
 
 Run:  python3 tests/check_fly_mark_cap.py   (exit 0 green, 1 red)
 """
@@ -73,20 +78,23 @@ def main():
           not hasattr(EE.EntryEngine, "_place_butterfly") and not hasattr(EE.EntryEngine, "_mark_cap"))
     try:
         from execution.entry_ladder import LadderState
+        from execution.tick_size import snap_fill
         worst, n = 0.0, 0
         for sym in ("QQQ", "SOFI", "AVGO", "SPX"):
             for side in ("buy", "sell"):
                 for bid, ask in ((0.0, 0.10), (0.0, 0.35), (0.0, 3.40), (1.95, 2.35)):
-                    mark = (bid + ask) / 2.0
+                    mark = snap_fill((bid + ask) / 2.0, side, symbol=sym, bid=bid, ask=ask)   # r177: the postable mark
                     st = LadderState(side, sym); prev = None
                     for _ in range(60):
                         got = st.next_price(bid, ask)
                         if not got or got[0] == prev:
                             break
                         prev = got[0]; st.refuse(prev)
-                        worst = max(worst, (prev - mark) if side == "buy" else (mark - prev))
+                        worst = max(worst, (prev - mark) if side == "buy" else (mark - prev),
+                                    (prev - ask) if side == "buy" else ((bid - prev) if bid > 0 else 0.0))
                     n += 1
-        check(f"C5 single legs: across {n} quotes, bid or no bid, no rung passes the mark", worst <= 1e-9 and n == 32,
+        check(f"C5 single legs: across {n} quotes, bid or no bid, no rung passes the postable mark (toward the fill side) "
+              f"or the opposite quote", worst <= 1e-9 and n == 32,
               f"worst {worst:+.4f} over {n}")
     except Exception as exc:                                  # noqa: BLE001
         check("C5 (did not run)", False, f"{type(exc).__name__}: {exc}")

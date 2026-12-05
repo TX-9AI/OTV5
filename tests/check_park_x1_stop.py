@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-tests/check_park_x1_stop.py  v5.0
+tests/check_park_x1_stop.py  v5.1
+v5.1  2026-12-04  OTV5 r177 (ROUND.1) — X5 REWRITTEN TO THE NEW DIRECTION, NOT DELETED: the sale's mark 1.005 on 1.00 / 1.01
+      rounds DOWN, toward the fill side (the operator 2026-12-04 reversed the 2026-08-24 "always round in our favour"
+      rule), so park_stop posts LIMIT 1.00, LIMIT 1.00, LIMIT AT THE BID 1.00, MARKET with the hard stop's broker calls,
+      and park_lock's walk opens at r98's 1.01 then posts the mark rung (the bid 1.00 on a one-tick book). The policies,
+      LIVE.6's steps and the broker calls are unchanged.
 v5.0  2026-11-26  OTV5 r166 (PARK.6) — new. PARK'S X1 UNDERLYING STOP, EXACTLY THE SEALED STUDY'S FROZEN RULE, INDEX ONLY.
       The study ~/reviews/studies/PARK_EXHAUSTION_20261126 (arm X1_atr5_1.0, the only finalist that passed every
       pre-registered bar); the operator, 2026-11-26: "Yes to land". At the fire PARK stores stop_level = the 11:00 1m
@@ -27,7 +32,7 @@ v5.0  2026-11-26  OTV5 r166 (PARK.6) — new. PARK'S X1 UNDERLYING STOP, EXACTLY
       an out-of-scope symbol carries no park_stop_level; an ATR5 of zero arms nothing (the study's `if u`)
   X5  PRICED AS A STOP: _exit_policy is "floor" for a real park_stop reason and "walk" for park_lock / park_delta_floor /
       park_close (unchanged); LIVE on a one-tick book (1.00 / 1.01, a stub broker whose every order dies unfilled)
-      park_stop posts LIMIT 1.01, LIMIT 1.01, LIMIT AT THE BID 1.00, MARKET with exactly the hard stop's broker calls;
+      park_stop posts LIMIT 1.00, LIMIT 1.00, LIMIT AT THE BID 1.00, MARKET (r177; was 1.01, 1.01) with exactly the hard stop's broker calls;
       park_lock still walks; the "park_stop" key matches no other PARK reason
   X6  THE PAPER SPX PATH: the real Park plan fires a SPX CALL at 11:01 (the "[park] stop_level ... (11:00 close ...,
       ATR5 ...)" line logged), the paper EntryEngine books it with park_stop_level on the row (the level the fire
@@ -624,15 +629,16 @@ def main():
             config.LIVE_FILL_POLL_SECONDS, config.LIVE_FILL_DEADLINE_SECONDS = _cfg_poll, _cfg_dl
         ok5 = (reason.startswith("park_stop: ") and pols == ("floor", ["walk", "walk", "walk"]) and not keyhits
                and "park_stop" in EE.ExitEngine._FLOOR_REASONS
-               and len(g_stop) == 4 and g_stop[:3] == [("Limit", 1.01), ("Limit", 1.01), ("Limit", 1.00)]
+               and len(g_stop) == 4 and g_stop[:3] == [("Limit", 1.00), ("Limit", 1.00), ("Limit", 1.00)]
                and g_stop[3][0] == "Market" and c_stop == c_hard
-               and len(g_lock) == 4 and all(t == "Limit" for t, _ in g_lock) and all(p != 1.00 for _, p in g_lock))
+               and len(g_lock) == 4 and all(t == "Limit" for t, _ in g_lock) and g_lock[0][1] == 1.01
+               and all(p == 1.00 for _, p in g_lock[1:]))                # r177: the opener, then the mark rung
         d5 = f"reason={reason!r} pols={pols} stop={g_stop} hard={g_hard} lock={g_lock} calls={len(c_stop)}/{len(c_hard)}"
     except Exception as exc:                                    # noqa: BLE001
         import traceback
         d5 = f"{type(exc).__name__}: {exc} {traceback.format_exc()[-600:]}"
-    check("X5 park_stop is a stop: policy floor (lock / delta floor / close walk); LIVE on 1.00/1.01 it posts LIMIT 1.01, "
-          "LIMIT 1.01, LIMIT AT THE BID 1.00, MARKET with the hard stop's broker calls; park_lock still walks", ok5, d5)
+    check("X5 park_stop is a stop: policy floor (lock / delta floor / close walk); LIVE on 1.00/1.01 it posts LIMIT 1.00, "
+          "LIMIT 1.00, LIMIT AT THE BID 1.00, MARKET with the hard stop's broker calls; park_lock still walks", ok5, d5)
 
     # ── X6 / X7 the paper SPX path, and a restart ──────────────────────────────────────────────────────────────
     DS, PS_ = date(2026, 11, 20), date(2026, 11, 19)

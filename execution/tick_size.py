@@ -1,5 +1,16 @@
 """
-execution/tick_size.py  v5.0
+execution/tick_size.py  v5.1
+v5.1  2026-12-04  OTV5 r177 (ROUND.1) — ONE ROUNDING HELPER FOR EVERY ORDER PRICE, AND IT ROUNDS TOWARD THE FILL SIDE.
+      REVERSES the 2026-08-24 operator rule "always round in our favour" (buy DOWN / sell UP) for every price snapped to
+      the venue grid. The operator, 2026-12-04, on SOFI's live day ("Yes, investigate it. Fix it"): a SELL close with
+      mark 0.075 posted 0.08 (above the mark) and missed twice before LIVE.6 sold at the bid 0.06; the entry BUY on
+      0.06 / 0.07 (mark 0.065) posted 0.06, missed, and the plan re-fired higher. NEW snap_fill(price, side, inc=None,
+      symbol="", bid=0, ask=0): a BUY rounds UP to the tick, a SELL rounds DOWN, never beyond the current opposite quote
+      (a buy never above the ask, a sell never below the bid), never $0.00 (one increment, the r164 exception); a price
+      already on the grid is unchanged. side is required ("buy" / "sell", else ValueError). snap() is now a thin
+      wrapper over it (same (price, source) return). The tick is resolve()'s, unchanged (venue rule, quote proof,
+      PENNY_CLASSES: penny 0.01 < $3 / 0.05 at or above; non-penny incl. SPX 0.05 < $3 / 0.10 at or above).
+      Gate tests/check_round_fill_side.py.
 v5.0  2026-10-25  OTV5 r7 (SPLIT.1) — HEADER RESET AT THE LINEAGE SPLIT. Every entry below this line is the predecessor's history (cited by its own prefix); from here each change to this file counts v5.1, v5.2, ...
 v4.1  2026-10-03  OTV4TEST r216 (HYG.14) — docstring only: the reference to the deleted fill_model is removed.
 Venue tick-size rules per symbol and price band.
@@ -175,28 +186,67 @@ def resolve(symbol: str, price: float,
         return COARSE_DEFAULT, "default"
 
 
-def snap(price: float, symbol: str, side: str,
-         bid: float = 0.0, ask: float = 0.0) -> Tuple[float, str]:
-    """Snap a limit onto the grid, ALWAYS in the trader's favour.
+# ═════════════════════════════════════════════════════════════════════════════
+#  THE ONE ROUNDING HELPER — r177 (ROUND.1), 2026-12-04
+# ═════════════════════════════════════════════════════════════════════════════
+# 🔴 REVERSES THE 2026-08-24 RULE. The operator then: "always round in our favour"
+# (a buy snapped DOWN, a sell snapped UP). Measured LIVE 2026-12-04 on SOFI: a sell
+# close at mark 0.075 posted 0.08 - ABOVE the mark - missed twice, and LIVE.6 then
+# sold at the bid 0.06; the entry buy at mark 0.065 (0.06 / 0.07) posted 0.06, missed,
+# and the plan re-fired higher. A price rounded AWAY from the fill side on a one-tick
+# market is a price at the far quote's wrong side: it never fills, and what replaces
+# it is worse. The operator, 2026-12-04: "Yes, investigate it. Fix it." So EVERY
+# order price snapped to the grid - entry rungs, the mark rung, exit "mark, no walk",
+# floors, trail / stop closes, PARK / X1, paper - goes through snap_fill, which rounds
+# TOWARD THE FILL SIDE: buys UP, sells DOWN, and never past the opposite quote.
+_GRID_EPS = 1e-6          # in TICKS: a float a millionth of a tick off the grid IS on it
 
-    buy  -> DOWN (never pay more than intended)
-    sell -> UP   (never receive less than intended)
 
-    Directional, not nearest. Nearest-rounding makes roughly half of all limits
-    MORE aggressive than specified — on a dime grid that is a nickel of
-    unrequested aggression per order. Rounding away from the market costs FILL
-    PROBABILITY, which the broker's fills measure; rounding INTO the market costs
-    money silently, which nothing measures.
+def snap_fill(price: float, side: str, inc: Optional[float] = None, symbol: str = "",
+              bid: float = 0.0, ask: float = 0.0) -> float:
+    """THE grid snap for an order price. Rounds TOWARD THE FILL SIDE.
+
+    side  : "buy" -> UP to the tick, never above a positive ask
+            "sell" -> DOWN to the tick, never below a positive bid
+            anything else raises ValueError (the side is never guessed)
+    inc   : the tick; None -> resolve(symbol, price, bid, ask)
+    A price already on the grid is returned unchanged. Never <= 0: a result at or below
+    zero is ONE INCREMENT (the r164 rule, "we can NEVER bid or ask $0.00").
     """
     import math
+    sd = str(side or "").strip().lower()
+    if sd not in ("buy", "sell"):
+        raise ValueError("snap_fill: side must be 'buy' or 'sell', got %r" % (side,))
+    px = float(price)
+    if inc is None:
+        inc, _src = resolve(symbol, px, bid, ask)
+    inc = float(inc) if inc and float(inc) > 0 else 0.01
+    n = px / inc
+    k = math.ceil(n - _GRID_EPS) if sd == "buy" else math.floor(n + _GRID_EPS)
+    out = k * inc
+    try:
+        b, a = float(bid or 0.0), float(ask or 0.0)
+    except (TypeError, ValueError):
+        b, a = 0.0, 0.0
+    if sd == "buy" and a > 0 and out > a + 1e-9:
+        out = math.floor(a / inc + _GRID_EPS) * inc       # never above the ask (onto the grid at or below it)
+    elif sd == "sell" and b > 0 and out < b - 1e-9:
+        out = math.ceil(b / inc - _GRID_EPS) * inc        # never below the bid (onto the grid at or above it)
+    if out <= 1e-9:
+        out = inc
+    return round(out, 4)
+
+
+def snap(price: float, symbol: str, side: str,
+         bid: float = 0.0, ask: float = 0.0) -> Tuple[float, str]:
+    """(price, source): snap_fill on resolve()'s tick, with the tick's source for the log.
+
+    r177 (ROUND.1): was "ALWAYS in the trader's favour" (buy DOWN, sell UP - the 2026-08-24
+    rule); now TOWARD THE FILL SIDE through snap_fill, the one helper.
+    """
     try:
         px = float(price)
     except (TypeError, ValueError):
         return 0.0, "default"
     inc, src = resolve(symbol, px, bid, ask)
-    if inc <= 0:
-        return round(px, 2), src
-    n = px / inc
-    snapped = (math.floor(n + 1e-9) if side == "buy"
-               else math.ceil(n - 1e-9)) * inc
-    return round(max(inc, snapped), 4), src
+    return snap_fill(px, side, inc=inc, bid=bid, ask=ask), src

@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_park_entry_mark.py  v5.3
+tests/check_park_entry_mark.py  v5.4
+v5.4  2026-12-04  OTV5 r177 (ROUND.1) — REWRITTEN TO THE NEW DIRECTION, NOT DELETED: the mark 1.265 rounds TOWARD THE FILL
+      SIDE - a buy UP to the tick, 1.27, never above the ask 1.56 (the operator 2026-12-04 reversed the 2026-08-24 "always
+      round in our favour" rule that floored it to 1.26). M1 / M2 / M4 / M6 read 1.27 (POST); M3 floor($1,050 / 127.00)
+      = 8 (unchanged count); M5: no rung above POST, the walk ends at POST, still never the ask. M6b-M8 unchanged.
 v5.3  2026-11-26  OTV5 r162 (FILL.4) — RE-POINTED, NOT CHANGED: the live first rung is now priced on the streamed quote
       (entry_engine v5.13), so M5 writes the 235C's chain_marks row (the same 0.97 / 1.56) before it walks; M6's
       no-usable-quote contract carries no streamer symbol (the r132 shape, where the tick's quote is still the one priced)
@@ -63,6 +67,7 @@ DAY, PREV = date(2026, 10, 30), date(2026, 10, 29)
 FEED = os.environ["OT_FEED_DB"]
 BID, ASK = 0.97, 1.56
 MARK = (BID + ASK) / 2.0          # 1.265
+POST = 1.27                       # r177 (ROUND.1): the mark on the grid toward the fill side (a buy UP), never above ASK
 FAILED = []
 
 try:
@@ -170,25 +175,25 @@ def main():
 
     sig = P.generate_signal(price_now=235.33, now_et="11:01", chain=Chain(), prior_close=None, day=DAY, symbol=SYM)
     ep = float(getattr(sig, "entry_premium", 0) or 0) if sig is not None else None
-    check("M1 the CVX 10-30 235C signal's entry_premium is the mark 1.265 floored to the cent, 1.26 (bid 0.97 / ask "
-          "1.56), not the ask",
-          sig is not None and float(sig.strike) == 235 and sig.option_side == "call" and abs(ep - 1.26) < 1e-9,
+    check("M1 the CVX 10-30 235C signal's entry_premium is the mark 1.265 rounded UP to the tick (r177), 1.27 (bid 0.97 / "
+          "ask 1.56), not the ask",
+          sig is not None and float(sig.strike) == 235 and sig.option_side == "call" and abs(ep - POST) < 1e-9,
           f"{sig and (sig.strike, sig.option_side)} entry_premium={ep}")
     fire = [x for x in lines if "[park] FIRE" in x]
-    check("M2 the FIRE line names the mark and the quote: '@ 1.26 (mark, bid/ask 0.97/1.56)'",
-          bool(fire) and "@ 1.26 (mark, bid/ask 0.97/1.56)" in fire[-1], f"{fire[-1:]}")
+    check("M2 the FIRE line names the mark and the quote: '@ 1.27 (mark, bid/ask 0.97/1.56)'",
+          bool(fire) and "@ 1.27 (mark, bid/ask 0.97/1.56)" in fire[-1], f"{fire[-1:]}")
     if sig is None:
         print("\nRED — no signal; the rest cannot run")
         return 1
 
     z = RiskManager(risk_per_trade=1050.0, paper_trading=True).size_for("long_debit", premium=ep, grade="UNGRADED")
     n = int(getattr(z, "contracts", 0) or 0)
-    check("M3 sized on the mark: floor($1,050 / 126.00) = 8 (6 on the ask)", n == 8, f"contracts={n}")
+    check("M3 sized on the mark: floor($1,050 / 127.00) = 8 (6 on the ask)", n == 8, f"contracts={n}")
 
     eng = EE.EntryEngine(paper_trading=True)
     px, _oid, q = eng._paper_fill_single(sig, 8)
-    check("M4 PAPER books the mark: 1.26, never above 1.265",
-          abs(px - 1.26) < 1e-9 and px <= MARK + 1e-9 and q == 8, f"fill={px} qty={q}")
+    check("M4 PAPER books the mark on the grid toward the fill side: 1.27, never above the ask",
+          abs(px - POST) < 1e-9 and px <= ASK + 1e-9 and q == 8, f"fill={px} qty={q}")
 
     # ── LIVE, the broker stubbed in entry_engine's namespace: nothing can leave this process ──
     posted = []
@@ -219,11 +224,11 @@ def main():
     _c.close()
     live = EE.EntryEngine(paper_trading=False)
     res = [live._place_single_leg(sig, 8) for _ in range(40)]
-    above = [p for p in posted if p > MARK + 1e-9]
-    check("M5 LIVE walks the ladder on the PARK signal: rung 1 in from the bid, steps up, NO rung above the mark "
-          "1.265, ends at 1.26",
+    above = [p for p in posted if p > POST + 1e-9]
+    check("M5 LIVE walks the ladder on the PARK signal: rung 1 in from the bid, steps up, NO rung above the mark rung "
+          "1.27 (toward the fill side), ends at 1.27, never the ask",
           len(posted) == 40 and not above and BID <= posted[0] < MARK and posted == sorted(posted)
-          and abs(posted[-1] - 1.26) < 1e-9 and all(r[2] == 0 for r in res),
+          and abs(posted[-1] - POST) < 1e-9 and all(r[2] == 0 for r in res),
           f"rungs {posted[:3]}..{posted[-2:]} above-mark {above} first-8 ticks {posted[:8]}")
 
     posted.clear()
@@ -234,8 +239,8 @@ def main():
         live._place_single_leg(sig, 8)
     finally:
         sig.contract = _c
-    check("M6 LIVE with no usable quote posts the fallback at the mark 1.26, never above 1.265 (was the ask 1.56)",
-          len(posted) == 1 and posted[0] <= MARK + 1e-9, f"posted {posted}")
+    check("M6 LIVE with no usable quote posts the fallback at the mark 1.27, never above it (was the ask 1.56)",
+          len(posted) == 1 and abs(posted[0] - POST) < 1e-9, f"posted {posted}")
 
     posted.clear()                                               # v5.3 (r162 FILL.4): M6b
     nofresh = SimpleNamespace(**{**vars(sig.contract), "symbol": sig.contract.symbol + "Y",

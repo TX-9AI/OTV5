@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""tests/check_eod_schedule.py — v5.5
+"""tests/check_eod_schedule.py — v5.6
+v5.6  2026-12-04  OTV5 r177 (ROUND.1) — E11 REWRITTEN TO THE NEW DIRECTION, NOT DELETED: the vertical's 15:55 buy-back
+      estimate (0.09 and a fraction) is snapped TOWARD THE FILL SIDE - a buy UP to the cent, 0.10 - through
+      tick_size.snap_fill (was _round_to_tick's NEAREST, 0.09; the operator 2026-12-04: every snap toward the fill
+      side). It is still above the nickel; the ATM-IV-only row still prices higher. Every other check unchanged.
 v5.5  2026-11-27  OTV5 r169 (CLOCK.1) — RE-POINTED (WA section 38.4): exit_engine._eod_due reads the minute from the module's now_et() (the seam every other exit reads), no longer from the module's datetime. E6's _freeze pins EE.now_et with time_utils' now_et and EE.datetime (as before); E12's second seam is EE.now_et at 10:30 while time_utils' clock stays at 15:50 (was EE.datetime). What E6 and E12 assert is unchanged: 15:47 / 15:50 / 15:45, off / on / early.
 v5.4  2026-11-14  OTV5 r110 (WS.3 TRIM) — E1 checks Runaway and the Hunt in ENTRY_WINDOWS and Breakout's dormant window (config.BREAKOUT_WINDOW), all 10:30. What E1 pins is unchanged.
 v5.3  2026-11-11  OTV5 r107 (RETIRE.5 follow-up) — E4 / E10 / E11 drop their butterfly rows: the fly's EOD legs and close are
@@ -67,7 +71,7 @@ v1.0  2026-09-26 — OTV4TEST r149 (EOD.1). Operator, 2026-09-26: debit window "
       still the 15:50 slot, 15:55 is its own, and the day ends at 16:00
   E11 the resting price is the ESTIMATED VALUE BY 15:55 (operator 2026-09-26: "Can we instead
       estimate their assumed BY 1555 & rest that?"): with IV a pinned fly rests BELOW its expiry
-      value (1.72, not 1.99) and a near-the-money vertical's buy-back ABOVE the nickel (0.09); a
+      value (1.72, not 1.99) and a near-the-money vertical's buy-back ABOVE the nickel (0.10, r177: up to the cent); a
       leg's own IV wins over the chain's ATM IV; flatten_all stamps each leg's chain IV and the
       ATM IV onto the record (E4 and E10 run WITHOUT IV and so pin the expiry-value fallback)
 
@@ -347,8 +351,8 @@ def main() -> int:
         vlegs = {VERT["short_symbol"]: 0.15, VERT["long_symbol"]: 0.15}
         got = [bc2(VERT, 749.90, legiv=vlegs), bc2(VERT, 749.90, legiv=vlegs, atm=0.60),
                bc2(VERT, 749.90, atm=0.60)]
-        want = [(0.09, "buy"), (0.09, "buy")]
-        ok_px = got[:2] == want and got[2] is not None and got[2][0] > 0.09
+        want = [(0.10, "buy"), (0.10, "buy")]          # r177: the buy-back estimate rounds UP (was nearest, 0.09)
+        ok_px = got[:2] == want and got[2] is not None and got[2][0] > 0.10
         import types as _ty
         from execution import position_manager as PM
         pm = PM.PositionManager.__new__(PM.PositionManager)
@@ -370,8 +374,8 @@ def main() -> int:
         finally:
             T.now_et = _real_t
         want_stamp = [({VERT["short_symbol"]: 0.15, VERT["long_symbol"]: 0.16}, 0.16)]   # ATM = the real property's median
-        check("E11 rest at the 15:55 estimate: vertical 0.09 > nickel, leg IV wins, flatten_all stamps IVs (r107: the fly's row gone)",
-              ok_px and seen == want_stamp, f"prices {got} want {want} (+4th > 0.09); stamp {seen} want {want_stamp}")
+        check("E11 rest at the 15:55 estimate: vertical 0.10 (up to the cent) > nickel, leg IV wins, flatten_all stamps IVs (r107: the fly's row gone)",
+              ok_px and seen == want_stamp, f"prices {got} want {want} (+4th > 0.10); stamp {seen} want {want_stamp}")
     except Exception as exc:                                  # noqa: BLE001
         check("E11 (did not run)", False, f"raised {type(exc).__name__}: {exc}")
 

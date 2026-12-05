@@ -1,5 +1,8 @@
 """
-strategy/condor_roll.py  v5.1
+strategy/condor_roll.py  v5.2
+v5.2  2026-12-04  OTV5 r177 (ROUND.1) — the roll's credit rung and the hedge's debit are snapped by tick_size.snap_fill (the one
+      helper, the cent grid, TOWARD THE FILL SIDE: the credit DOWN, the debit UP), was round(px, 2) (nearest). The operator,
+      2026-12-04: "Yes, investigate it. Fix it." Gate tests/check_round_fill_side.py.
 v5.1  2026-10-27  OTV5 r44 (BAR.1) — THE CLOSED BAR IS THE LAST BAR CLOSED BY TIME. classify_tested's wick test and
       _tent_breached's close read df_1m.iloc[-2], one bar stale on a tick before the new minute's first row exists
       (META 2026-10-27 3f2b1372: a Breakout short fired 10:10:00 ET on the 10:08 bar while 10:09 had already closed back inside the 623.20 edge). Both read utils.time_utils.closed_pos(df_1m) (the clock); unchanged when the forming row is present.
@@ -143,6 +146,7 @@ to exit only (stop / target / nickel), no further rolls.
 """
 
 import logging
+from execution.tick_size import snap_fill as _snap_fill   # r177 (ROUND.1): the one order-price snap
 import uuid
 from dataclasses import dataclass
 from typing import Optional, List, Tuple
@@ -486,7 +490,7 @@ def _execute_roll(pos_mgr, tested: dict, untested: dict,
                 order = NewOrder(
                     time_in_force = OrderTimeInForce.DAY,
                     order_type    = OrderType.LIMIT,
-                    price         = Decimal(str(round(float(_rung), 2))),  # + = credit
+                    price         = Decimal(str(_snap_fill(float(_rung), "sell", inc=0.01))),  # + = credit; r177
                     legs          = legs,
                 )
                 response = sdk_result(account.place_order(session, order, dry_run=False))   # B0
@@ -856,7 +860,7 @@ def _execute_tent(pos_mgr, winner: dict, keep: dict, hedge, hedge_ask: float,
         session, account = get_session(), get_account()
         order = NewOrder(
             time_in_force=OrderTimeInForce.DAY, order_type=OrderType.LIMIT,
-            price=Decimal(str(-round(float(hedge_ask), 2))),   # − = debit paid
+            price=Decimal(str(-_snap_fill(float(hedge_ask), "buy", inc=0.01))),   # − = debit paid; r177
             legs=[Leg(instrument_type=InstrumentType.EQUITY_OPTION,
                       symbol=hedge.symbol, action=OrderAction.BUY_TO_OPEN,
                       quantity=qty)])

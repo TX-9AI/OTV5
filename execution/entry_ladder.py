@@ -1,5 +1,16 @@
 """
-execution/entry_ladder.py  v5.0
+execution/entry_ladder.py  v5.1
+v5.1  2026-12-04  OTV5 r177 (ROUND.1) — EVERY RUNG IS SNAPPED TOWARD THE FILL SIDE THROUGH tick_size.snap_fill, THE ONE
+      HELPER. REVERSES the 2026-08-24 operator rule "always round in our favour" (r98 / r99: the mark rung and the 25%
+      opener snapped buy DOWN / sell UP). The operator, 2026-12-04 ("Yes, investigate it. Fix it"), after SOFI's live
+      entry BUY on 0.06 / 0.07 (mark 0.065) posted 0.06 and missed: a buy rung rounds UP, a sell rung DOWN, never past
+      the opposite quote. The mark rung (rungs()' terminal, next_price's rule-3 clamp, ladder_registry's stop
+      escalation) is snap_fill(mark, side). The 25% opener is NOT a mark price and keeps r98's direction (a better-than-
+      mark target: snap_fill with the OPPOSITE side, no clamp), so the walk's opener, steps and rung count are
+      unchanged wherever the mark is on the grid. _snap_toward_mark
+      (dead since r98), _snap_in_our_favour and _snap_mark_in_our_favour are removed. The rule-3 clamp compares against
+      the SNAPPED mark, so the terminal rung keeps its "rung k/n" label. Ladder steps, the ratchet, MAX_RUNGS, the
+      $0.00 skip and timing are unchanged. Gate tests/check_round_fill_side.py.
 v5.0  2026-10-25  OTV5 r7 (SPLIT.1) — HEADER RESET AT THE LINEAGE SPLIT. Every entry below this line is the predecessor's history (cited by its own prefix); from here each change to this file counts v5.1, v5.2, ...
 v4.3  2026-09-27  OTV4TEST r164 — NO ORDER IS EVER PRICED AT $0.00. The operator,
       2026-09-27: "We can NEVER bid or ask $0.00 — this is the one time that we
@@ -134,57 +145,12 @@ def _increment(symbol: str, price: float, bid: float, ask: float) -> float:
         return 0.05
 
 
-def _snap_toward_mark(px: float, mark: float, inc: float) -> float:
-    """Round to the venue grid, TOWARD mark. See the header on why."""
-    if inc <= 0:
-        return round(px, 2)
-    if px > mark:
-        return math.floor(px / inc + 1e-9) * inc      # a sell rung: come down
-    if px < mark:
-        return math.ceil(px / inc - 1e-9) * inc       # a buy rung: come up
-    return round(mark / inc) * inc
-
-
-def _snap_in_our_favour(px: float, inc: float, sell: bool) -> float:
-    """Snap `px` to the venue grid IN OUR FAVOUR — up selling, down buying."""
-    if inc <= 0:
-        return round(px, 2)
-    if sell:
-        return math.ceil(px / inc - 1e-9) * inc
-    return math.floor(px / inc + 1e-9) * inc
-
-
-def _snap_mark_in_our_favour(mark: float, inc: float, sell: bool) -> float:
-    """The TERMINAL rung: mark, snapped to the grid IN OUR FAVOUR.
-
-    🔴 r98 — THE MARK RUNG COULD LAND WORSE THAN MARK, WHICH BREAKS THE ONE
-    RULE THE OPERATOR STATED MOST FIRMLY. `_snap_toward_mark` fell through to
-    NEAREST rounding when `px == mark`, so a mark on a half-cent snapped the
-    wrong way: NFLX bid 0.45 / ask 0.50 gave a BUY table of [0.47, 0.48] with
-    mark 0.475 — the terminal rung paying a cent ABOVE mark.
-
-    ⚠️ AND THE CLAMP COULD NOT SAVE IT. Rule 3 in `next_price` clamps a buy to
-    `mark` — 0.475 — which is UNPOSTABLE on a penny grid. The venue rejects it
-    or silently adjusts it, and `tick_size.py` says exactly what that costs:
-    "a silently adjusted limit is a fill at a price nobody chose with nothing
-    in the logs to explain it."
-
-    ⚠️ SO THE TERMINAL RUNG ROUNDS IN OUR FAVOUR. Operator, 2026-08-24: "always
-    round in our favour." Buying takes the grid price at or BELOW mark; selling
-    takes the grid price at or ABOVE mark. Worst case we post exactly mark when
-    mark is already on the grid; otherwise we keep the fraction of a cent
-    instead of giving it away. On a 5c spread half a cent is 10% of the
-    half-spread, on the rung most likely to fill.
-
-    ⚠️ THIS IS THE TERMINAL RUNG ONLY. The intermediate rungs still snap TOWARD
-    mark, deliberately — see the header: rounding an OPENING rung away from
-    mark "recreates the hopeless attempt the 25% start exists to avoid."
-    """
-    if inc <= 0:
-        return round(mark, 2)
-    if sell:
-        return math.ceil(mark / inc - 1e-9) * inc     # receive at least mark
-    return math.floor(mark / inc + 1e-9) * inc        # pay at most mark
+def _snap(px: float, side: str, inc: float, bid: float = 0.0, ask: float = 0.0) -> float:
+    """Every rung's grid snap: tick_size.snap_fill, TOWARD THE FILL SIDE (a buy UP, a sell DOWN, never past the
+    opposite quote). r177 (ROUND.1) - replaces r98's _snap_mark_in_our_favour / _snap_in_our_favour (the 2026-08-24
+    "always round in our favour" rule, reversed by the operator 2026-12-04 after SOFI's missed one-tick fills)."""
+    from execution.tick_size import snap_fill
+    return snap_fill(px, "sell" if str(side).lower().startswith("s") else "buy", inc=inc, bid=bid, ask=ask)
 
 
 def rungs(bid: float, ask: float, side: str, symbol: str = "") -> list:
@@ -239,7 +205,12 @@ def rungs(bid: float, ask: float, side: str, symbol: str = "") -> list:
     # going to take it; one increment better than a 25% standoff is not that,
     # and the ratchet still walks it in on the very next tick.
     start = (a - spread * START_FRACTION) if sell else (b + spread * START_FRACTION)
-    start = _snap_in_our_favour(start, inc, sell)
+    # r177 (ROUND.1) — THE OPENER IS NOT A MARK PRICE AND KEEPS r98's DIRECTION: it is a deliberately-better-than-mark
+    # target ("If we're SELLING offer it at 80% of ASK", 2026-08-24), so it snaps AWAY from the fill side - through
+    # the one helper, with the opposite side and no quote clamp (a buy opener lands at or above the bid, a sell opener
+    # at or below the ask, by construction). Only the prices AT THE MARK (the terminal rung, the rule-3 clamp, the
+    # stop escalation) take the 2026-12-04 fill-side rule; the walk's steps, its rung count and its opener are r98's.
+    start = _snap(start, "buy" if sell else "sell", inc)
 
     out, px = [], start
     for _ in range(MAX_RUNGS):
@@ -251,8 +222,9 @@ def rungs(bid: float, ask: float, side: str, symbol: str = "") -> list:
             out.append(r)
         px = px - inc if sell else px + inc
 
-    # r98 — the terminal rung is mark snapped IN OUR FAVOUR, never nearest.
-    m = round(_snap_mark_in_our_favour(mark, inc, sell), 4)
+    # r98 — the terminal rung is the mark on the grid, never nearest. r177 (ROUND.1): snapped TOWARD THE FILL SIDE
+    # (a buy UP, a sell DOWN, never past the opposite quote) - the 2026-08-24 in-our-favour rule reversed 2026-12-04.
+    m = round(_snap(mark, side, inc, b, a), 4)
     if m not in out:
         out.append(m)
     # 🔴 r164 — NEVER $0.00. A rung at or below zero is SKIPPED to the next; if
@@ -329,11 +301,14 @@ class LadderState:
         # `rungs()` but this clamp still returned the RAW mark (0.475 on a
         # penny grid): unpostable, and exactly the price the r98 comment above
         # says "the clamp could not save".
-        if sell and px < mark:
-            px = _snap_mark_in_our_favour(mark, _increment(self.symbol, mark, bid, ask), True)
+        # r177 (ROUND.1): the mark is snapped TOWARD THE FILL SIDE (snap_fill), and the clamp compares against that
+        # postable mark, so the table's own terminal rung (== the snapped mark) keeps its "rung k/n" label.
+        m = _snap(mark, self.side, _increment(self.symbol, mark, bid, ask), bid, ask)
+        if sell and px < m - 1e-9:
+            px = m
             why = "mark (better than the rung)"
-        elif (not sell) and px > mark:
-            px = _snap_mark_in_our_favour(mark, _increment(self.symbol, mark, bid, ask), False)
+        elif (not sell) and px > m + 1e-9:
+            px = m
             why = "mark (better than the rung)"
 
         # 🔴 r164 — NEVER $0.00, whatever rule 1 or rule 3 produced (a sub-tick

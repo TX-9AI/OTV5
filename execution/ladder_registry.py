@@ -1,5 +1,10 @@
 """
-execution/ladder_registry.py  v5.0
+execution/ladder_registry.py  v5.1
+v5.1  2026-12-04  OTV5 r177 (ROUND.1) — the stop escalation's mark (the 15% floor, the 15:45 credit close: "mark, no
+      walk") is snapped TOWARD THE FILL SIDE by tick_size.snap_fill (a buy UP, a sell DOWN, never past the opposite
+      quote), was entry_ladder._snap_mark_in_our_favour (the 2026-08-24 "always round in our favour" rule, reversed by
+      the operator 2026-12-04 after SOFI's live sell close at mark 0.075 posted 0.08 and missed). Gate
+      tests/check_round_fill_side.py.
 v5.0  2026-10-25  OTV5 r7 (SPLIT.1) — HEADER RESET AT THE LINEAGE SPLIT. Every entry below this line is the predecessor's history (cited by its own prefix); from here each change to this file counts v5.1, v5.2, ...
 v1.2  2026-09-08  r315 — `price_for` takes an optional `structure` tag and
       passes it to `LadderState.next_price` (entry_ladder v4.2). Callers that
@@ -163,10 +168,12 @@ def price_for(key: str, side: str, bid: float, ask: float,
         return None
 
     if stop_escalation:
-        from execution.entry_ladder import _increment, _snap_mark_in_our_favour
+        from execution.entry_ladder import _increment
+        from execution.tick_size import snap_fill
         mark = (a + b) / 2.0
         sell = str(side).lower().startswith("s")
-        px = _snap_mark_in_our_favour(mark, _increment(symbol, mark, b, a), sell)
+        # r177 (ROUND.1): TOWARD THE FILL SIDE (2026-12-04), was in our favour (2026-08-24).
+        px = snap_fill(mark, "sell" if sell else "buy", inc=_increment(symbol, mark, b, a), bid=b, ask=a)
         return round(px, 4), "mark (stop escalation — no walk)"
 
     return get(key, side, symbol).next_price(b, a, structure=structure)

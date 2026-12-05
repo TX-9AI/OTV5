@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""tests/check_buyback_side.py  v5.1
+"""tests/check_buyback_side.py  v5.2
+v5.2  2026-12-04  OTV5 r177 (ROUND.1) — B3 REWRITTEN TO THE NEW DIRECTION, NOT DELETED: a buy-back's mark rounds TOWARD THE
+      FILL SIDE (UP, never above the ask; the operator 2026-12-04 reversed the 2026-08-24 "always round in our favour"
+      rule), so the nickel-grid floor stop at mark 1.125 posts 1.15 (the ask; was 1.10). It still proves the close is
+      priced as a BUY: a sale would round DOWN to 1.10. B1, B2, B4, B5 unchanged.
 v5.1  2026-11-15  OTV5 r123 (HYG.27) — FIXTURES RE-POINTED (the Saturday brief 11-14 section 5 item 10): ORBStrategy -> RunawayContinuation; what each check proves is unchanged.
 v5.0  2026-10-25  OTV5 r7 (SPLIT.1) — HEADER RESET AT THE LINEAGE SPLIT. Every entry below this line is the predecessor's history (cited by its own prefix); from here each change to this file counts v5.1, v5.2, ...
 BBK.1 — A SINGLE-LEG BUY-BACK IS PRICED AS A BUY.
@@ -30,7 +34,7 @@ The side under test is read off the posted order's ACTION, not off a predicate.
       at or below mark
   B2  ... and after a refusal the next limit walks UP, still at or below mark
   B3  short single, floor stop on a nickel grid (XYZ 1.10/1.15, mark 1.125):
-      the limit is at or below mark (1.10, never 1.15)
+      the limit is the mark rounded UP as a buy, never above the ask (1.15; r177 - was 1.10 in our favour)
   B4  UNCHANGED: long single, walk: SELL_TO_CLOSE, first limit at or above mark,
       next limit walks DOWN
   B5  UNCHANGED: no mark AT THE CROSS (clock pinned to HARD_CLOSE_MARKET_AT_ET) -> MARKET
@@ -125,8 +129,8 @@ def main():
     r = rec("BBK-S2", "XYZ", 1.10, 1.15, short=True)
     post(r, 1.125, "hard_stop", _Account())
     lim = r.get("_exit_last_limit")
-    check("B3 floor stop, nickel grid: buy-back limit <= mark 1.125 (1.10, never 1.15)",
-          lim is not None and lim <= 1.125 + 1e-9, f"limit={lim}")
+    check("B3 floor stop, nickel grid: buy-back limit is the mark 1.125 rounded UP as a buy, never above the ask (1.15)",
+          lim is not None and abs(lim - 1.15) < 1e-9, f"limit={lim}")
 
     # B4 — long single unchanged
     LR.reset_all()

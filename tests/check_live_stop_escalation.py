@@ -1,9 +1,16 @@
 #!/usr/bin/env python3
 """
-tests/check_live_stop_escalation.py  v5.3
+tests/check_live_stop_escalation.py  v5.4
+v5.4  2026-12-04  OTV5 r177 (ROUND.1) — E8-E13 REWRITTEN TO THE NEW DIRECTION, NOT DELETED: on the one-tick book 1.00 / 1.01
+      the mark 1.005 of a SALE now rounds DOWN, toward the fill side (the operator 2026-12-04 reversed the 2026-08-24
+      "always round in our favour" rule that rounded it UP to 1.01 - SOFI 12-04's missed 0.08), so the floor
+      escalation posts LIMIT 1.00, LIMIT 1.00, LIMIT AT THE BID 1.00, MARKET with the hard stop's broker calls (LIVE.6's
+      steps and counts unchanged); a walk (E12 / E13) opens at r98's 1.01 and then posts the mark rung, which on a
+      one-tick book is the bid 1.00 - all LIMIT, never MARKET. E16: a single-leg PAPER close books what live posts at the
+      mark (1.00, was the raw 1.005), every reason still confirmed in one pass; PAPER_DIGEST re-pinned to that ledger.
 v5.3  2026-11-22  OTV5 r144 (EXIT.19; the before-cash audit 2026-11-22 F1) — A THESIS-INVALIDATED EXIT ESCALATES AS A STOP.
       On a one-tick book (QQQ bid 1.00 / ask 1.01, mark 1.005), driven through the same real _confirm_and_book_live_exit:
-  E8  runaway_thesis_dead posts the floor escalation: LIMIT 1.01 (the mark on the grid, sell rounds up), LIMIT 1.01, LIMIT
+  E8  runaway_thesis_dead posts the floor escalation: LIMIT 1.00 (r177: the mark on the grid, a sale rounds DOWN), LIMIT 1.00, LIMIT
       AT THE BID 1.00, MARKET - and makes exactly the broker calls the hard stop makes over the same four passes
   E9  hunt_thesis_dead (a LiquidityHunt row) likewise
   E10 runaway_backstop likewise
@@ -52,7 +59,7 @@ for _k, _f in (("OT_TRADES_DB", "trades.db"), ("OT_DERIVED_DB", "derived_store.d
     os.environ.setdefault(_k, os.path.join(_s, _f))
 ET = ZoneInfo("America/New_York")
 FAILED = []
-PAPER_DIGEST = "894db8cfed3eb92b"   # E16: the paper results' digest on r143 (927f74c), identical on r144
+PAPER_DIGEST = "fb3e0692175a9032"   # r177 (ROUND.1): a sale paper-books the mark 1.005 on the grid toward the fill side, 1.00 (r143: 894db8cfed3eb92b, at the raw mark)
 
 
 def check(name, ok, detail=""):
@@ -158,7 +165,7 @@ def main():
 
     # ── r144 (EXIT.19): a thesis-invalidated exit on a ONE-TICK book (QQQ 1.00 / 1.01) ──
     B, A, M = 1.00, 1.01, 1.005
-    FLOOR_POSTS = [("Limit", 1.01), ("Limit", 1.01), ("Limit", 1.00)]
+    FLOOR_POSTS = [("Limit", 1.00), ("Limit", 1.00), ("Limit", 1.00)]   # r177: the sale's mark 1.005 rounds DOWN
 
     def floor_run(tag, reason, **kw):
         got = passes(single(tag, **kw), reason, 4, mark=M, bid=B, ask=A)
@@ -173,15 +180,17 @@ def main():
             ("E11 handoff", "E11-handoff", "handoff: pool 701.50 (NY High) REJECTED on close (wick pierce 0.04%, "
                                            "bar 2026-11-13 10:39:00) — sweep owns it", {})):
         got, calls = floor_run(tag, reason, **kw)
-        check(f"{name} on 1.00/1.01: LIMIT 1.01, LIMIT 1.01, LIMIT AT THE BID 1.00, MARKET; the hard stop's calls",
+        check(f"{name} on 1.00/1.01: LIMIT 1.00 (the mark toward the fill side), LIMIT 1.00, LIMIT AT THE BID 1.00, "
+              f"MARKET; the hard stop's calls",
               len(got) == 4 and got[:3] == FLOOR_POSTS and got[3][0] == "Market" and calls == stop_calls,
               f"{got} calls={len(calls)} vs stop {len(stop_calls)}")
 
-    def walks(got):
-        return len(got) == 4 and all(t == "Limit" for t, _ in got) and all(p != B for _, p in got)
+    def walks(got):   # r177: r98's opener 1.01, then the mark rung toward the fill side (the bid 1.00 on this book)
+        return (len(got) == 4 and all(t == "Limit" for t, _ in got) and got[0][1] == A
+                and all(p == B for _, p in got[1:]))
 
     got = passes(single("E12-trail"), "orb_trail_stop pnl=42.0%", 4, mark=M, bid=B, ask=A)
-    check("E12 orb_trail_stop on 1.00/1.01 still walks: all LIMIT, never the bid, no MARKET", walks(got), f"{got}")
+    check("E12 orb_trail_stop on 1.00/1.01 still walks: all LIMIT (1.01, then the mark rung 1.00), no MARKET", walks(got), f"{got}")
     got = passes(single("E13-park", strategy="PARK", setup_type="park"),
                  "park_lock: mark 1.01 <= 1.68 after +60%", 4, mark=M, bid=B, ask=A)
     got2 = passes(single("E13-ogap", strategy="OGAP", setup_type="ogap"),
@@ -236,7 +245,7 @@ def main():
         res = paper.place_exit_order(rec, r, 1.005)
         rows.append(f"{r}|{bool(res.confirmed)}|{res.fill_price!r}|{getattr(res, 'held', None)!r}")
     dig = hashlib.sha256("\n".join(rows).encode()).hexdigest()[:16]
-    check("E16 paper unchanged: every reason confirmed in one pass, the digest r143 produced",
+    check("E16 paper: every reason confirmed in one pass at the mark on the grid (1.00, r177), the pinned digest",
           all("|True|" in x for x in rows) and dig == PAPER_DIGEST, f"digest={dig} first={rows[0]}")
 
     print("=" * 60)

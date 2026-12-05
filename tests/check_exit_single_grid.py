@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_exit_single_grid.py  v5.0
+tests/check_exit_single_grid.py  v5.1
+v5.1  2026-12-04  OTV5 r177 (ROUND.1) — REWRITTEN TO THE NEW DIRECTION, NOT DELETED: a sale snaps DOWN to the grid
+      (TOWARD THE FILL SIDE; the operator 2026-12-04 reversed the 2026-08-24 "always round in our favour" rule that
+      snapped it UP): G1 4.37 -> 4.35 (was 4.40), G4 2.37 -> 2.35 (was 2.40); still never below the bid. G2 / G3 unchanged
+      (G3's vertical is now snapped on the cent grid toward its buy side: 4.37 on the grid).
 v5.0  2026-10-25  OTV5 r7 (SPLIT.1) — HEADER RESET AT THE LINEAGE SPLIT. Every entry below this line is the predecessor's history (cited by its own prefix); from here each change to this file counts v5.1, v5.2, ...
 v1.0  2026-10-03  TICK.2 — A SINGLE-LEG MARK CLOSE LANDS ON THE VENUE GRID.
 
@@ -13,11 +17,11 @@ v1.0  2026-10-03  TICK.2 — A SINGLE-LEG MARK CLOSE LANDS ON THE VENUE GRID.
   Drives the REAL _exit_limit (floor policy via a 'hard_stop' reason) with the
   quote stashed on the record, no venue rule cached (the list fallback):
   G1  AVGO (penny class, nickels at $3+), on-nickel quote 4.30/4.40, sell at
-      mark 4.37 -> 4.40 (snapped UP for a sell, the trader's favour) — the
-      defect: 4.37
+      mark 4.37 -> 4.35 (r177: snapped DOWN for a sell, toward the fill side; was
+      4.40 in the trader's favour) — the defect: 4.37
   G2  a quote OFF the nickel (4.33/4.41) proves a penny grid -> 4.37 kept
   G3  UNCHANGED: an AVGO VERTICAL at 4.37 -> 4.37 (complex orders not touched)
-  G4  a NON-penny name below $3 (nickels): sell at 2.37 -> 2.40 — defect: 2.37
+  G4  a NON-penny name below $3 (nickels): sell at 2.37 -> 2.35 (r177; was 2.40) — defect: 2.37
   BORN RED on otv4 f4be1db at G1 G4.
 
 Run:  python3 tests/check_exit_single_grid.py
@@ -46,8 +50,8 @@ def main():
         return round(float(px), 4), why
 
     got = lim("AVGO", "single", 4.37, 4.30, 4.40)
-    check("G1 AVGO single-leg mark close snaps to the nickel grid (4.40)",
-          abs(got[0] - 4.40) < 1e-9, f"got {got}")
+    check("G1 AVGO single-leg mark close snaps to the nickel grid toward the fill side (4.35)",
+          abs(got[0] - 4.35) < 1e-9, f"got {got}")
     got = lim("QQQ", "single", 4.37, 4.33, 4.41)
     check("G2 an off-nickel quote proves pennies: 4.37 kept", abs(got[0] - 4.37) < 1e-9,
           f"got {got}")
@@ -55,7 +59,7 @@ def main():
     check("G3 UNCHANGED: a vertical is not snapped (4.37)", abs(got[0] - 4.37) < 1e-9,
           f"got {got}")
     got = lim("NOTAPENNYNAME", "single", 2.37, 2.30, 2.40)
-    check("G4 a non-penny name below $3 snaps to nickels (2.40)", abs(got[0] - 2.40) < 1e-9,
+    check("G4 a non-penny name below $3 snaps to nickels toward the fill side (2.35)", abs(got[0] - 2.35) < 1e-9,
           f"got {got}")
     print("=" * 60)
     if PROBLEMS:

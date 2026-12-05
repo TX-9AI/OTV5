@@ -1,5 +1,9 @@
 """
-main.py  v5.46
+main.py  v5.47
+v5.47  2026-12-04  OTV5 r177 (ROUND.1) — the credit-vertical placer's limit is snapped by tick_size.snap_fill(limit,
+      "sell", the cent) - TOWARD THE FILL SIDE, the one helper - was round(limit, 2) (nearest). A walked rung is already
+      on the grid and is unchanged; the static fallback credit rounds DOWN. The operator, 2026-12-04: "Yes, investigate
+      it. Fix it." Gate tests/check_round_fill_side.py.
 v5.46  2026-12-04  OTV5 r176 (FEED.16; alert only; INCIDENT BLIND_20261203, REC-20261203-9 the box half) — AN OPEN BLIND
       EPISODE IS RAISED AGAIN: once past BLIND_LIVE_CRIT_S (120 s) on a LIVE box, then every BLIND_RERAISE_EVERY_S
       (15 min) in RTH on every box. 2026-12-03 NFLX (LIVE) and SPX were blind 09:37-15:45 and each sent ONE BOT IS
@@ -2857,13 +2861,14 @@ def _post_credit_vertical(short_contract, long_contract, contracts: int,
         from tastytrade.order import (NewOrder, Leg, OrderAction, OrderType,
                                       OrderTimeInForce, InstrumentType)
         from decimal import Decimal
+        from execution.tick_size import snap_fill as _snap_fill
         session = get_session()
         account = get_account()
         if placer is None:
             def placer(legs, limit):
                 order = NewOrder(time_in_force=OrderTimeInForce.DAY,
                                  order_type=OrderType.LIMIT,
-                                 price=Decimal(str(round(limit, 2))),  # + = credit
+                                 price=Decimal(str(_snap_fill(limit, "sell", inc=0.01))),  # + = credit; r177 fill side
                                  legs=[Leg(instrument_type=InstrumentType.EQUITY_OPTION,
                                            symbol=sym, action=act, quantity=q)
                                        for sym, act, q in legs])

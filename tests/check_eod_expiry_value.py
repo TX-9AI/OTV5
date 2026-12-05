@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_eod_expiry_value.py  v5.1
+tests/check_eod_expiry_value.py  v5.2
+v5.2  2026-12-04  OTV5 r177 (ROUND.1) — E1 REWRITTEN TO THE NEW DIRECTION, NOT DELETED: a single-leg PAPER close now books
+      what live posts at the mark - the mark on the grid TOWARD THE FILL SIDE (the operator 2026-12-04 reversed the
+      2026-08-24 "always round in our favour" rule) - so CVX's 230P sale at mark 4.28 (a penny name at or over $3: the
+      nickel) books 4.25, still the mark's price and never intrinsic less a tick (1.25). E2-E5 unchanged.
 v5.1  2026-10-31  OTV5 r68 (CFG.5) — the PM._rs.active_mode stub is gone with the resting stop (deleted; the operator, 2026-10-31:
       "Resting stop was a study. It failed. Get this the fuck out of here"): it pinned the rest OFF, which is now the only path. No check changed.
 v5.0  2026-10-27  OTV5 r42 (EOD.3) — THE 15:55 ESTIMATE PRICES EACH LEG TO ITS OWN EXPIRY.
@@ -10,7 +14,7 @@ v5.0  2026-10-27  OTV5 r42 (EOD.3) — THE 15:55 ESTIMATE PRICES EACH LEG TO ITS
       of about +$976. The same close logged "Position closed ... exit=$4.28" while the ledger held 1.25.
       Driven through the REAL paper ExitEngine.place_exit_order and the REAL PositionManager._execute_exit.
 
-  E1  the CVX record at the 15:55 cross books at the MARK (4.28), not at intrinsic less a tick
+  E1  the CVX record at the 15:55 cross books at the MARK on the grid (4.28 -> 4.25, r177), not at intrinsic less a tick
   E2  _eod_best_case for that record keeps its three days of time value (estimate > 2.50)
   E3  0DTE unchanged: a deep-ITM long expiring today is still SETTLED at parity less a tick (EOD.1)
   E4  0DTE unchanged: an OTM long expiring today is still settled (its 15:55 value is the expiry value)
@@ -80,8 +84,9 @@ def main():
         d4 = EE.ExitEngine._eod_determined(dict(otm))
     finally:
         EE.now_et = _real
-    check("E1 CVX 10-30 230P at the 15:55 cross books at the mark 4.28, not intrinsic less a tick",
-          f1.confirmed and f1.fill_price is not None and abs(f1.fill_price - 4.28) < 1e-9,
+    check("E1 CVX 10-30 230P at the 15:55 cross books at the mark 4.28 on the nickel grid toward the sale, 4.25 (r177), "
+          "not intrinsic less a tick",
+          f1.confirmed and f1.fill_price is not None and abs(f1.fill_price - 4.25) < 1e-9,
           f"fill={f1.fill_price} ({f1.detail})")
     check("E2 its 15:55 estimate keeps three days of time value (> 2.50)",
           est is not None and est[0] > 2.50, f"estimate={est}")

@@ -1,5 +1,11 @@
 """
-strategy/park_plan.py  v5.9
+strategy/park_plan.py  v5.10
+v5.10 2026-12-04  OTV5 r177 (ROUND.1) — PARK'S PREMIUM IS THE MARK ON THE GRID TOWARD THE FILL SIDE: tick_size.snap_fill(
+      (bid + ask) / 2, "buy", the underlying's tick, the quote) - a buy rounds UP to the tick, never above the ask (was
+      FLOORED to the cent, v5.2 / r224 FLY.1, the 2026-08-24 "always round in our favour" rule). The operator,
+      2026-12-04 ("Yes, investigate it. Fix it"), after SOFI's live entry on 0.06 / 0.07 posted 0.06 and missed. CVX
+      10-30's 0.97 / 1.56 now books 1.27 (was 1.26); the size, floor(risk / (premium x 100)), reads it as before. The
+      live walk is entry_ladder's. Gate tests/check_round_fill_side.py.
 v5.9  2026-11-26  OTV5 r166 (PARK.6) — THE X1 UNDERLYING STOP'S LEVEL IS READ AT THE FIRE, INDEX ONLY. The sealed study
       ~/reviews/studies/PARK_EXHAUSTION_20261126 (X1_atr5_1.0); the operator, 2026-11-26: "Yes to land". Once the trade is READY, prepare() reads
       stop_fire_read(symbol, day, the 11:00 close, side): ATR5 = the mean true range of the 5-minute bars built from the
@@ -840,7 +846,10 @@ class ParkPlan:
         # THE CENT, as entry_engine._mark_cap prices the most a buy may post (r224 FLY.1): the raw 1.265 is
         # 1.2650000000000001 in float and limit_at_mark's round(px, 2) booked it 1.27, a half-cent ABOVE the mark.
         prep.contract, prep.bid, prep.ask = k, bid, ask
-        prep.premium = int((bid + ask) / 2.0 * 100.0 + 1e-9) / 100.0
+        # r177 (ROUND.1) — the 2026-08-24 in-our-favour floor is REVERSED (the operator, 2026-12-04): the mark snaps
+        # TOWARD THE FILL SIDE, a buy UP to the underlying's tick, never above the ask (the one helper, snap_fill).
+        from execution.tick_size import snap_fill
+        prep.premium = snap_fill((bid + ask) / 2.0, "buy", symbol=sym, bid=bid, ask=ask)
         prep.ready = True
         # v5.9 (PARK.6): the X1 stop's level, read once the trade is ready (every bar it reads closed by 11:00)
         prep.stop = stop_fire_read(sym, day, spot, prep.side)
