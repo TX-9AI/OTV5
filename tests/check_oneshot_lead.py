@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_oneshot_lead.py  v5.0
+tests/check_oneshot_lead.py  v5.1
+v5.1  2026-12-10  OTV5 r185 (LEAD.2) — NEW O12 pins Q90_INDEX 0.020 / Q90_EQUITY 0.027 / OPEN_BUMP 0.010 / 0.020 and the
+      half-open 09:30:00-09:44:59 ET window on a winter (EST) and a summer (EDT) date, and that led_price applies it;
+      expected led prices are computed at the fake clock's own time (the bump depends on the time of day).
 v5.0  2026-12-10  OTV5 r184 (LEAD.1) — new. ONE SHOT, ONE KILL: A FRESH QUOTE, A LED PRICE, ONE RESTING ENTRY ORDER.
       The operator, 2026-12-10: "Stop fucking bidding on stale quotes. We are supposed to be leading the mark. One shot,
       one kill." / "Lead it and let it rest. Don't chase it. Don't cancel it unless it's not coming back." / "Lead it
@@ -26,6 +29,7 @@ tests/broker_harness via check_mark_rapid's harness and fake clock; paper throug
       trade row equals the enter()-booked one; enter() books the fire's contract, not a re-pick
   O10 while an entry rests, no other entry posts on the box
   O11 a live partial fill on the resting order: remainder cancelled, filled quantity booked and armed at once
+  O12 r185: the buffer constants and the open bump's ET window (EST and EDT), applied by led_price
 Red on r181 (119a0a7): every section (no execution/lead_entry). No broker is reached.
 Run:  python3 tests/check_oneshot_lead.py   (needs the venv's tastytrade)
 """
@@ -145,7 +149,7 @@ def o2():
     with H.bind(b, EE):
         CLOCK.market = H.Market(b, [(0, 3.40, 3.50)])
         r = EE.EntryEngine(paper_trading=False)._place_single_leg(H.signal(H.contract(3.40, 3.50)), 1)
-    want = LE.led_price(book(), 0.0, "SOFI")[0]
+    want = LE.led_price(book(), CLOCK.time(), "SOFI")[0]
     check("O2a a fresh quote posts exactly ONE LIMIT order at lead_entry.led_price (it rests: one working order)",
           r == (None, "", 0) and H.posts(b) == [want] and b.types == ["Limit"] and len(b.working()) == 1,
           f"{r} posts {H.posts(b)} want {want}")
@@ -265,7 +269,7 @@ def o5():
     # a fill in the cancel race is booked
     setup()
     b4 = H.CountingBroker()
-    lim = LE.led_price(book(), 0.0, "SOFI")[0]
+    lim = LE.led_price(book(), CLOCK.time(), "SOFI")[0]
     with H.bind(b4, EE):
         CLOCK.market = H.Market(b4, [(0, 3.40, 3.50)])
         EE.EntryEngine(paper_trading=False)._place_single_leg(H.signal(H.contract(3.40, 3.50)), 1)
@@ -284,7 +288,7 @@ def o6():
     b = H.CountingBroker()
     with H.bind(b, EE):
         CLOCK.market = Tape(b, [(0, 3.40, 3.50)])
-        lim = LE.led_price(book(), 0.0, "SOFI")[0]
+        lim = LE.led_price(book(), CLOCK.time(), "SOFI")[0]
         r = EE.EntryEngine(paper_trading=True)._place_single_leg(H.signal(H.contract(3.40, 3.50)), 1)
     check("O6a the paper order does NOT fill on the quote it was priced on (received at / before the post)",
           r == (None, "", 0) and len(EE._RESTING) == 1, f"{r}")
@@ -407,7 +411,7 @@ def o10():
 def o11():
     setup()
     b = H.CountingBroker()
-    lim = LE.led_price(book(), 0.0, "SOFI")[0]
+    lim = LE.led_price(book(), CLOCK.time(), "SOFI")[0]
     got = []
     with H.bind(b, EE):
         CLOCK.market = H.Market(b, [(0, 3.40, 3.50)])
@@ -427,6 +431,37 @@ def o11():
           f"working {b.working()} pos {b.position(H.OCC)}")
 
 
+# ── O12 ── r185 (LEAD.2): the buffer and the open bump
+def o12():
+    from datetime import datetime
+    from utils.time_utils import ET
+    vals = (LE.Q90_INDEX, LE.Q90_EQUITY, LE.OPEN_BUMP_INDEX, LE.OPEN_BUMP_EQUITY, LE.OPEN_BUMP_ET)
+    check("O12a constants: Q90_INDEX 0.020, Q90_EQUITY 0.027, OPEN_BUMP_INDEX 0.010, OPEN_BUMP_EQUITY 0.020, window "
+          "[09:30:00, 09:45:00) ET", vals == (0.020, 0.027, 0.010, 0.020, ((9, 30, 0), (9, 45, 0))), f"{vals}")
+
+    def ep(y, mo, d, h, mi, se):
+        return ET.localize(datetime(y, mo, d, h, mi, se)).timestamp()
+    bad = []
+    for (y, mo, d) in ((2026, 12, 10), (2026, 7, 15), (2026, 3, 9), (2026, 11, 2)):   # EST, EDT, after both DST shifts
+        for (h, mi, se), want in (((9, 29, 59), False), ((9, 30, 0), True), ((9, 44, 59), True), ((9, 45, 0), False),
+                                  ((14, 30, 0), False)):
+            t = ep(y, mo, d, h, mi, se)
+            got = LE.in_open_bump(t)
+            qe, qi = LE.q90_for("SOFI", t), LE.q90_for("SPX", t)
+            we = 0.027 + (0.020 if want else 0.0)
+            wi = 0.020 + (0.010 if want else 0.0)
+            if got != want or abs(qe - we) > 1e-12 or abs(qi - wi) > 1e-12:
+                bad.append(((y, mo, d, h, mi, se), got, qe, qi))
+    check("O12b the bump applies 09:30:00-09:44:59 ET only (not 09:29:59, not 09:45:00), on EST and EDT dates; equity "
+          "0.047 / index 0.030 inside, 0.027 / 0.020 outside; q90_for without a time = no bump", not bad
+          and LE.q90_for("SOFI") == 0.027 and LE.q90_for("QQQ") == 0.020, f"{bad}")
+    t_in, t_out = ep(2026, 12, 10, 9, 35, 0), ep(2026, 12, 10, 10, 5, 0)
+    b = book(bid=3.40, ask=3.50)
+    p_in, p_out = LE.led_price(b, t_in, "SOFI")[0], LE.led_price(b, t_out, "SOFI")[0]
+    check("O12c led_price applies it: SOFI 3.40 / 3.50 -> 3.50 + 0.047 x 3.45 = 3.67 at 09:35 ET, 3.50 + 0.027 x 3.45 "
+          "= 3.60 at 10:05 ET", (p_in, p_out) == (3.67, 3.60), f"{p_in} {p_out}")
+
+
 def run(fn):
     try:
         fn()
@@ -438,7 +473,7 @@ def run(fn):
 
 def main():
     print("check_oneshot_lead")
-    for fn in (o1, o2, o3, o4, o5, o6, o7, o8, o9, o10, o11):
+    for fn in (o1, o2, o3, o4, o5, o6, o7, o8, o9, o10, o11, o12):
         run(fn)
     print("=" * 60)
     if FAILED:

@@ -1,5 +1,10 @@
 """
-execution/lead_entry.py  v5.0
+execution/lead_entry.py  v5.1
+v5.1  2026-12-10  OTV5 r185 (LEAD.2) — WIDER BUFFER, AND WIDER STILL AT THE OPEN. ONESHOT_FILLRATE_OOS_20261210 (232 fires
+      11-02..12-09, strict 2 s fills): index 93.8%, equity 87.5%, the first 15 min 83.6% (equity 81.6%) against the
+      operator's >= 90% ("a few cents over" beats a miss). Q90_EQUITY 0.013 -> 0.027; NEW OPEN_BUMP: 09:30:00-09:44:59 ET
+      (half-open [09:30:00, 09:45:00), the epoch read in ET by utils.time_utils.ET, DST-safe) adds OPEN_BUMP_EQUITY
+      0.020 / OPEN_BUMP_INDEX 0.010 of premium to the buffer. Q90_INDEX stays 0.020. Constants only.
 v5.0  2026-12-10  OTV5 r184 (LEAD.1) — new. ONE SHOT, ONE KILL: A FRESH QUOTE, A LED PRICE, ONE ORDER.
       The operator, 2026-12-10 ~20:30 ET: "1. Stop fucking bidding on stale quotes. 2. We are supposed to be leading the
       mark. One shot, one kill." Then: "One shot. One kill. Lead the fucking thing. Stat." REC-20261209-4 (stand down
@@ -22,7 +27,8 @@ ENTRY ORDERS ONLY, for every plan whose plan file says PRICING = "mark" (Runaway
    paper week); VELOCITY_GAIN = 0 (OFF: the drift term predicted worse than the fresh ask on the 12-07..12-09 streams);
    delta / gamma = the chain's live greeks (chain_marks). The whole quote moves, no spread is guessed. LIMIT = that +
    Q90 x premium (the 90th percentile of actual - predicted arrival ask, calibrated on 12-07..12-09, per index /
-   equity, rounded UP: "a few cents over is better than two bucks chasing it"), up to the tick; floor the fresh mid;
+   equity, rounded UP: "a few cents over is better than two bucks chasing it"; r185: equity 0.027 and + OPEN_BUMP in
+   the first 15 min, from the 232-fire out-of-sample check), up to the tick; floor the fresh mid;
    CEILING the fresh ask + CEIL_PCT (15%) of the premium (a guard only).
 3. LET IT REST (the operator, 2026-12-10: "Lead it and let it rest. Don't chase it. Don't cancel it unless it's not
    coming back"). entry_engine posts exactly ONE order and never re-prices or re-posts it; it is cancelled only when it
@@ -57,7 +63,10 @@ INDEX_SYMBOLS = ("SPX", "SPXW", "QQQ", "SPY", "NDX", "XSP", "IWM")
 # predicted arrival ask) / mid, calibrated on the 12-07..12-09 recorded streams (replay/calibrate.py; pooled decision
 # points, see the r184 land notes). The smallest buffer that fills ~90% by construction.
 Q90_INDEX = 0.020               # VELOCITY_GAIN 0: max(dense index q90 0.0173 n 2007, all-pooled 0.0123), rounded UP (6 real index orders: 0.047)
-Q90_EQUITY = 0.013              # VELOCITY_GAIN 0: max(equity q90 0.0087 n 3268, all-pooled 0.0123; 46 real orders 0.0109), rounded UP
+Q90_EQUITY = 0.027              # r185: out-of-sample equity strict 2 s fills 87.5% at 0.013 (ONESHOT_FILLRATE_OOS)
+OPEN_BUMP_INDEX = 0.010         # r185: + this share of premium for an index during OPEN_BUMP_ET
+OPEN_BUMP_EQUITY = 0.020        # r185: + this share of premium for an equity during OPEN_BUMP_ET
+OPEN_BUMP_ET = ((9, 30, 0), (9, 45, 0))   # half-open [09:30:00, 09:45:00) ET: the first 15 min filled 83.6% OOS
 CEIL_PCT = 0.15              # hard ceiling: never above the fresh ask + 15% of the premium
 
 
@@ -236,8 +245,26 @@ def predicted_mark(book, now: float = 0.0):
         return None
 
 
-def q90_for(symbol: str) -> float:
-    return Q90_INDEX if str(symbol or "").upper() in INDEX_SYMBOLS else Q90_EQUITY
+def in_open_bump(now) -> bool:
+    """True when epoch `now` falls in OPEN_BUMP_ET ([09:30:00, 09:45:00) ET), read in ET by utils.time_utils.ET (the
+    bot's own zone object: DST-safe). Unreadable -> False."""
+    try:
+        from datetime import datetime
+        from utils.time_utils import ET
+        t = datetime.fromtimestamp(float(now), ET)
+        hms = (t.hour, t.minute, t.second)
+        return OPEN_BUMP_ET[0] <= hms < OPEN_BUMP_ET[1]
+    except Exception:                                          # noqa: BLE001
+        return False
+
+
+def q90_for(symbol: str, now=None) -> float:
+    """The buffer (share of premium): Q90_INDEX / Q90_EQUITY, + OPEN_BUMP_INDEX / OPEN_BUMP_EQUITY in OPEN_BUMP_ET."""
+    idx = str(symbol or "").upper() in INDEX_SYMBOLS
+    q = Q90_INDEX if idx else Q90_EQUITY
+    if now is not None and in_open_bump(now):
+        q += OPEN_BUMP_INDEX if idx else OPEN_BUMP_EQUITY
+    return q
 
 
 def led_price(book, now: float, symbol: str = ""):
@@ -251,7 +278,7 @@ def led_price(book, now: float, symbol: str = ""):
     mid = (a + b) / 2.0
     du, sh = _shift(book)
     pa = a + sh
-    buf = q90_for(symbol) * mid
+    buf = q90_for(symbol, now) * mid
     ceiling = a + CEIL_PCT * mid
     target = min(max(pa + buf, mid), ceiling)
     inc = _increment(symbol, target, b, a)
