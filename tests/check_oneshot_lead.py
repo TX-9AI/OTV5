@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_oneshot_lead.py  v5.2
+tests/check_oneshot_lead.py  v5.3
+v5.3  2026-12-10  OTV5 r187 (LEAD.3) — NEW O14: a resting one-shot fill is booked within ONE ~2 s observer slice
+      (fill_observers.sleep_observing slice_fn -> tend_resting(fills_only=True)), not on the next 15 s tick; the tick's
+      tend afterwards books nothing more; a held _TEND_LOCK books nothing; zero broker calls when nothing rests; live: at
+      most one get_order per slice while it rests, none past ONESHOT_MAX_REST_S, and no slice ever cancels.
 v5.2  2026-12-10  OTV5 r186 (PAPER.2) — O6b: the resting paper buy is booked at the triggering quote's ask capped at its
       limit (min(limit, ask), paper_fill v5.2), not at the limit. NEW O13: a marketable paper order fills at the touch
       (buy above the ask -> the ask; the ask moving up but under the limit -> the new ask; the ask above the limit -> no
@@ -37,6 +41,8 @@ tests/broker_harness via check_mark_rapid's harness and fake clock; paper throug
   O12 r185: the buffer constants and the open bump's ET window (EST and EDT), applied by led_price
   O13 r186: a marketable paper order fills at the touch of the quote that triggers it - min(limit, ask) for a buy,
       max(limit, bid) for a sell - in rest(), settle() and the one-shot's booking; the trigger rules are unchanged
+  O14 r187: a resting fill is booked inside the end-of-tick sleep's first ~2 s slice (paper and live), once; zero
+      broker calls with nothing resting; live <= 1 get_order per slice while resting; cancels stay on the tick
 Red on r181 (119a0a7): every section (no execution/lead_entry). No broker is reached.
 Run:  python3 tests/check_oneshot_lead.py   (needs the venv's tastytrade)
 """
@@ -546,9 +552,123 @@ def o13():
           and '"posted": float(posted)' in pf and "execution/paper_fill.py  v5.2" in pf)
 
 
+# ── O14 ── (r187 LEAD.3: a resting fill is booked within one ~2 s observer slice, not the 15 s tick)
+def _sleep14(eng, seconds, b=None, per=None):
+    """Drive the REAL fill_observers.sleep_observing on the fake clock with main's slice_fn shape."""
+    from execution import fill_observers as F
+
+    def _slice():
+        g0 = b.n["get_order"] if b is not None else 0
+        eng.tend_resting(fills_only=True)
+        if per is not None:
+            per.append((round(CLOCK.t, 3), b.n["get_order"] - g0))
+    return F.sleep_observing(seconds, lambda: [], lambda: None, _sleep=CLOCK.sleep, _clock=CLOCK.time,
+                             slice_fn=_slice)
+
+
+def o14():
+    from execution import fill_observers as F
+    W = F.WATCH_EVERY_S
+    sizing = NS(contracts=1, total_cost=356.0)
+    # (a) paper: booked in the first slice, through the post-fill hook, at min(limit, ask)
+    setup()
+    b = H.CountingBroker()
+    got = []
+    eng = EE.EntryEngine(paper_trading=True)
+    with H.bind(b, EE):
+        CLOCK.market = Tape(b, [(0, 3.40, 3.50)])
+        lim = LE.led_price(book(), CLOCK.time(), "SOFI")[0]
+        eng._post_fill_hook = lambda rec: got.append((CLOCK.t, rec))
+        first = eng.enter(H.signal(H.contract(3.40, 3.50)), sizing)
+        eng._post_fill_hook = None
+        t0 = CLOCK.t
+        _sleep14(eng, 15.0)
+        t_end = CLOCK.t
+        left = eng.tend_resting()                              # the main tick after it
+    ok_a = (first is None and len(got) == 1 and got[0][0] - t0 <= W + 1e-6
+            and abs(float(got[0][1].get("entry_premium")) - min(lim, 3.50)) < 1e-9 and not EE._RESTING)
+    check("O14a a resting PAPER fill is booked by the first observer slice (<= WATCH_EVERY_S after the post, not the "
+          "15 s tick), through the post-fill hook, at min(limit, ask)", ok_a and abs(t_end - t0 - 15.0) < 1e-6,
+          f"first {first} got {[(round(t, 3), r.get('entry_premium')) for t, r in got]} t0 {t0} lim {lim}")
+    check("O14b no double book: the main tick's tend after the slice books nothing (one record in all), zero broker "
+          "calls in paper", left == [] and len(got) == 1 and b.calls() == 0, f"left {left} got {len(got)} {b.n}")
+    # (c) a held lock (a tend already running) books nothing; released, the fill is booked exactly once
+    setup()
+    b = H.CountingBroker()
+    got = []
+    eng = EE.EntryEngine(paper_trading=True)
+    with H.bind(b, EE):
+        CLOCK.market = Tape(b, [(0, 3.40, 3.50)])
+        eng._post_fill_hook = lambda rec: got.append(rec)
+        eng.enter(H.signal(H.contract(3.40, 3.50)), sizing)
+        eng._post_fill_hook = None
+        CLOCK.sleep(W)
+        with EE._TEND_LOCK:
+            held = eng.tend_resting(fills_only=True) + eng.tend_resting()
+            n_held = len(got)
+        after = eng.tend_resting(fills_only=True)
+        again = eng.tend_resting(fills_only=True) + eng.tend_resting()
+    check("O14c re-entrancy: while a tend holds _TEND_LOCK a slice and a tick book nothing; released, ONE booking, "
+          "then nothing more", held == [] and n_held == 0 and len(got) == 1 and after == [] and again == []
+          and not EE._RESTING, f"held {held} n_held {n_held} got {len(got)} after {after} again {again}")
+    # (d) nothing resting: zero broker calls through a whole sleep (live), and a cheap no-op
+    setup()
+    b = H.CountingBroker()
+    with H.bind(b, EE):
+        eng = EE.EntryEngine(paper_trading=False)
+        per = []
+        _sleep14(eng, 15.0, b, per)
+    msrc = open(os.path.join(ROOT, "main.py")).read()
+    check("O14d nothing resting: zero broker calls over a 15 s sleep (8 slices); main's slice_fn is "
+          "_tend_resting_entries(state, fills_only=True), which returns before any read when has_resting() is False",
+          b.calls() == 0 and len(per) == 8 and not EE._RESTING
+          and "slice_fn=lambda: _tend_resting_entries(state, fills_only=True)" in msrc
+          and "tend_resting(fills_only=fills_only)" in msrc and "if not _ee.has_resting():" in msrc,
+          f"calls {b.n} slices {len(per)}")
+    # (e) live, resting (no touch): <= 1 get_order per slice, none past ONESHOT_MAX_REST_S, no slice cancels
+    setup()
+    b = H.CountingBroker()
+    with H.bind(b, EE):
+        CLOCK.market = H.Market(b, [(0, 3.40, 3.70)])
+        eng = EE.EntryEngine(paper_trading=False)
+        eng._place_single_leg(H.signal(H.contract(3.40, 3.70)), 1)
+        per = []
+        _sleep14(eng, EE.ONESHOT_MAX_REST_S + 20.0, b, per)
+        n_del_slices = b.n["delete"]
+        resting = len(EE._RESTING)
+        eng.tend_resting()                                     # the tick: its own cancel rules (THESIS / TIMEOUT)
+    early = [n for t, n in per if t < EE.ONESHOT_MAX_REST_S - 1e-6]
+    late = [n for t, n in per if t >= EE.ONESHOT_MAX_REST_S + 1e-6]
+    check("O14e live, resting: at most ONE get_order per slice while it rests, none after ONESHOT_MAX_REST_S (the "
+          "tick's TIMEOUT owns it), and no slice ever cancels; the tick then cancels it (spent)",
+          early and max(early) == 1 and all(n <= 1 for _t, n in per) and late and max(late) == 0
+          and n_del_slices == 0 and resting == 1 and b.n["delete"] == 1 and not EE._RESTING and EE._SPENT,
+          f"per {per} del {n_del_slices}/{b.n['delete']} resting {resting} spent {list(EE._SPENT.values())}")
+    # (f) live fill between reads: booked by the next slice (<= 2 s), once; the tick after adds no read and no book
+    setup()
+    b = H.CountingBroker()
+    got = []
+    with H.bind(b, EE):
+        CLOCK.market = H.Market(b, [(0, 3.40, 3.70), (0.19, 3.30, 3.40)], touch="buy")
+        eng = EE.EntryEngine(paper_trading=False)
+        eng._post_fill_hook = lambda rec: got.append((CLOCK.t, rec))
+        eng._place_single_leg(H.signal(H.contract(3.40, 3.70)), 1)
+        eng._post_fill_hook = None
+        t0 = CLOCK.t
+        per = []
+        _sleep14(eng, 15.0, b, per)
+        g_after = b.n["get_order"]
+        left = eng.tend_resting()
+    check("O14f live: a fill on the resting order is booked by the first slice after it (<= WATCH_EVERY_S, one "
+          "get_order), exactly once; the main tick afterwards makes no read and books nothing",
+          len(got) == 1 and got[0][0] - t0 <= W + 1e-6 and per and per[0][1] == 1 and sum(n for _t, n in per) == 1
+          and left == [] and b.n["get_order"] == g_after and not EE._RESTING and b.position(H.OCC) == 1,
+          f"got {[(round(t, 3), r.get('entry_premium')) for t, r in got]} per {per} left {left} {b.n}")
+
+
 def main():
     print("check_oneshot_lead")
-    for fn in (o1, o2, o3, o4, o5, o6, o7, o8, o9, o10, o11, o12, o13):
+    for fn in (o1, o2, o3, o4, o5, o6, o7, o8, o9, o10, o11, o12, o13, o14):
         run(fn)
     print("=" * 60)
     if FAILED:

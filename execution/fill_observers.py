@@ -1,5 +1,8 @@
 """
-execution/fill_observers.py  v5.2
+execution/fill_observers.py  v5.3
+v5.3  2026-12-10  OTV5 r187 (LEAD.3) — sleep_observing takes slice_fn: called once after every WATCH_EVERY_S slice, before
+      the quote watch (whatever the watch mode), so main books a resting one-shot entry fill within ~2 s and the same
+      slice's watch already sees the new position. Never raises; the sleep's total and the wake rule are unchanged.
 v5.2  2026-11-08  OTV5 r76 (RETIRE.1) — EXCLUDED drops the removed VOLT and ORB trades (LiquidityHunt stays). The operator, 2026-11-07: "Running dead code and logging dead code activity is unnecessary drag. Yes, I want all of those things fixed."
 v5.1  2026-10-31  OTV5 r68 (CFG.5) — watched_stop() no longer asks the resting stop whether a trade rests: the resting stop
       is deleted (the operator, 2026-10-31: "Resting stop was a study. It failed."). It was off on every box, so is_resting()
@@ -279,12 +282,14 @@ def observe_watch(records, chain, now: Optional[float] = None, db_path: Optional
     return out
 
 
-def sleep_observing(seconds: float, records_fn, chain_fn, _sleep=time.sleep, _clock=time.time) -> Optional[dict]:
+def sleep_observing(seconds: float, records_fn, chain_fn, _sleep=time.sleep, _clock=time.time,
+                    slice_fn=None) -> Optional[dict]:
     """Sleep `seconds` in WATCH_EVERY_S slices, observing between them; never raises.
 
     r280 (EXIT.5): with OT_FLOOR_WATCH=trade (the default) a fresh cross on a WAKE_STRATEGIES position ENDS the sleep
     and returns its "woke" row, so the tick runs now. It only wakes: the tick decides. Otherwise the total is unchanged
     and it returns None. A wrong level costs one early tick, never a trade.
+    r187 (LEAD.3): slice_fn (main: the resting one-shot entry's fills-only tend) runs after every slice, first.
     """
     end = _clock() + max(0.0, float(seconds))
     while True:
@@ -292,6 +297,11 @@ def sleep_observing(seconds: float, records_fn, chain_fn, _sleep=time.sleep, _cl
         if left <= 0:
             return None
         _sleep(min(WATCH_EVERY_S, left))
+        if slice_fn is not None:
+            try:
+                slice_fn()
+            except Exception:                                    # noqa: BLE001
+                pass
         mode = floor_watch_mode()
         if not (enabled() or mode == "trade"):
             continue

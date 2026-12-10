@@ -1,5 +1,10 @@
 """
-main.py  v5.48
+main.py  v5.49
+v5.49  2026-12-10  OTV5 r187 (LEAD.3) — A RESTING ONE-SHOT ENTRY FILL IS BOOKED WITHIN ~2 s, NOT ON THE NEXT 15 s TICK:
+      the end-of-tick sleep_observing gets slice_fn = _tend_resting_entries(state, fills_only=True), so every 2 s slice
+      reads the resting entry (paper: the quote tape; live: one get_order, only while it rests, <= ONESHOT_MAX_REST_S)
+      and books a fill through tend_resting's own path (main._post_entry_fill); the cancel rules stay on the tick.
+      12-10: 7 of 7 fires booked 12-15 s after the fill. Nothing resting: has_resting() False, no work, no broker call.
 v5.48  2026-12-10  OTV5 r184 (LEAD.1) — NEW _tend_resting_entries(state), every RTH tick after the suspect resolution:
       execution/entry_engine.tend_resting reads each resting one-shot entry, hands a fill to the position manager (as an
       entry, with the entry alert) and cancels one that is not coming back. Nothing resting: no read, no broker call.
@@ -6786,7 +6791,8 @@ def main_loop(state: BotState):
         from execution import fill_observers as _fo
         _woke = _fo.sleep_observing(max(0, POLL_INTERVAL_SECONDS - elapsed),
                                     lambda: get_position_manager(state.paper_trading).get_open_records(),
-                                    lambda: _obs_chain)
+                                    lambda: _obs_chain,
+                                    slice_fn=lambda: _tend_resting_entries(state, fills_only=True))   # r187 LEAD.3
         if _woke:
             logger.info("[floor-watch] %s %s mid %.3f <= stop %.4f (quote %.1fs old) - running the tick %.1fs early",
                         str(_woke.get("trade_id"))[:8], _woke.get("strategy"), _woke.get("mid") or 0.0,
@@ -7084,16 +7090,16 @@ def _hand_booked_to_manager(state: BotState) -> list:
     return recs
 
 
-def _tend_resting_entries(state: BotState) -> list:
+def _tend_resting_entries(state: BotState, fills_only: bool = False) -> list:
     """r184 (LEAD.1) — every tick: entry_engine.tend_resting reads each resting one-shot entry (live: one get_order;
     paper: strict fills on post-time quotes), books a fill (handed to the position manager like any entry, with the
     entry alert) and cancels one that is not coming back (ONE_SHOT_GONE_THESIS / _WINDOW / _RAN). Nothing resting:
-    no read, no broker call. Never raises."""
+    no read, no broker call. Never raises. r187 (LEAD.3): fills_only=True from every ~2 s sleep slice (book only)."""
     try:
         from execution import entry_engine as _ee
         if not _ee.has_resting():
             return []
-        recs = get_entry_engine(state.paper_trading).tend_resting()
+        recs = get_entry_engine(state.paper_trading).tend_resting(fills_only=fills_only)
     except Exception as exc:                                   # noqa: BLE001
         logger.error(f"[oneshot] resting-entry tend failed ({type(exc).__name__}: {exc}) - read again next tick")
         return []

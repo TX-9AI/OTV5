@@ -1,5 +1,15 @@
 """
-execution/entry_engine.py  v5.20
+execution/entry_engine.py  v5.21
+v5.21 2026-12-10  OTV5 r187 (LEAD.3) — A RESTING ONE-SHOT FILL IS BOOKED WITHIN ONE ~2 s OBSERVER SLICE, NOT THE NEXT
+      15 s TICK. 12-10: all 7 fires were booked 12-15 s after their fill (QQQ posted 14:41:06.48, filled 0.19 s later,
+      booked 14:41:18), unmanaged by the exit plan, hard stop and floor-watch until then. tend_resting(fills_only=True)
+      is called by main from every slice of fill_observers.sleep_observing: it only READS and BOOKS (a fill, a live
+      PARTIAL -> cancel the rest + book, a broker-dead order) through the same _book_fill -> post_fill
+      (main._post_entry_fill) path; THESIS / WINDOW / TIMEOUT / RAN stay with the tick's tend (_tend judge=False).
+      Nothing resting: no work, no broker call. Live: at most one get_order per slice, only while it rests and only
+      before ONESHOT_MAX_REST_S (then the tick's TIMEOUT cancels). Re-entrancy: _TEND_LOCK (non-blocking; a nested or
+      concurrent tend skips) and a record is tended only while _RESTING still holds that very order, so a fill is booked
+      once. entry_time stays the booking instant (now <= ~2 s after the fill).
 v5.20 2026-12-10  OTV5 r186 (PAPER.2) — A PAPER ENTRY BOOKS ITS FILL AT THE TRIGGERING ASK, CAPPED AT ITS LIMIT
       (paper_fill v5.2 fill_price: min(limit, ask)). _paper_fill_single's _booked, the one-shot's _paper_outcome / _tend
       / _cancel (cancel race) return and time the outcome's fill_price instead of the posted limit; the trigger, the
@@ -318,6 +328,7 @@ re-post / give-up path. No real order.
 import copy
 import json
 import logging
+import threading
 import time
 import uuid
 from decimal import Decimal
@@ -1550,7 +1561,8 @@ def _oneshot_entry(eng, signal, contracts: int):
         r.last_ask = now_m
         if r.live:
             _PINS[pid] = {"contract": r.contract, "key": r.key, "seen": now_m}
-        out = _tend(eng, r, asked=True)
+        with _TEND_LOCK:                                        # r187: never beside an observer slice's tend
+            out = _tend(eng, r, asked=True) if _RESTING.get(rk) is r else None
         if out is not None and out[0] is not None:
             _as_fire(signal, r)                                 # booked as the order that filled (its contract / plan)
             return out[0], out[1], out[2]
@@ -1690,9 +1702,10 @@ def _ran(r) -> bool:
     return bool(pred is not None and pred > r.limit * (1.0 + RUNAWAY_PCT) + 1e-9)
 
 
-def _tend(eng, r, asked: bool, gone: str = ""):
+def _tend(eng, r, asked: bool, gone: str = "", judge: bool = True):
     """Read the resting order once; book a fill; cancel it when it is not coming back (gone = THESIS from
-    tend_resting, else WINDOW / RAN judged here). (price, oid, qty) on a fill, None otherwise."""
+    tend_resting, else WINDOW / RAN judged here). (price, oid, qty) on a fill, None otherwise. r187 (LEAD.3):
+    judge=False (the observer slice) reads and books only - no WINDOW / TIMEOUT / RAN judgement, no cancel."""
     sig = r.signal
     if r.live:
         st, f = _read_live_order(r.session, r.account, r.placed)
@@ -1725,6 +1738,8 @@ def _tend(eng, r, asked: bool, gone: str = ""):
             logger.info("[PAPER oneshot] %s BUY filled @ %.2f (limit %.2f), %.1f s after its post (%s)", r.occ,
                         o.fill_price, r.limit, o.seconds, o.detail)
             return o.fill_price, r.oid, r.contracts
+    if not judge:
+        return None
     if not gone:
         ok, w = eng._window_open(getattr(sig, "strategy_name", ""))
         if not ok:
@@ -1779,20 +1794,41 @@ def _cancel(eng, r, gone: str):
     return None
 
 
-def tend_resting(eng) -> list:
+_TEND_LOCK = threading.Lock()   # r187 (LEAD.3): one tend at a time; a nested / concurrent one skips (no double book)
+
+
+def tend_resting(eng, fills_only: bool = False) -> list:
     """Every tick (main): each resting entry is read; a fill is BOOKED here (the TradeRecords returned, for the
     position manager); one the plan stopped asking for ASK_GRACE_S is cancelled ONE_SHOT_GONE_THESIS (or _WINDOW when
-    its window has ended). Never raises."""
+    its window has ended). r187 (LEAD.3) fills_only=True (every ~2 s observer slice): read and book only, no cancel
+    judgement; a live order past ONESHOT_MAX_REST_S is left to the tick (no read). Nothing resting: no work.
+    Never raises."""
     out = []
+    if not _RESTING:
+        return out
+    if not _TEND_LOCK.acquire(blocking=False):
+        return out
+    try:
+        return _tend_resting_locked(eng, fills_only, out)
+    finally:
+        _TEND_LOCK.release()
+
+
+def _tend_resting_locked(eng, fills_only: bool, out: list) -> list:
     for pid, r in list(_RESTING.items()):
         if r.live == eng.paper_trading:
             continue
+        if _RESTING.get(pid) is not r:                         # booked / cancelled since the snapshot: never twice
+            continue
         try:
             gone = ""
-            if time.monotonic() - r.last_ask > ASK_GRACE_S:
+            if fills_only:
+                if r.live and (r.t_post is None or time.time() - r.t_post >= ONESHOT_MAX_REST_S):
+                    continue                                    # the tick's TIMEOUT owns it: no slice read
+            elif time.monotonic() - r.last_ask > ASK_GRACE_S:
                 ok, _w = eng._window_open(getattr(r.signal, "strategy_name", ""))
                 gone = "THESIS" if ok else "WINDOW"
-            got = _tend(eng, r, asked=False, gone=gone)
+            got = _tend(eng, r, asked=False, gone=gone, judge=not fills_only)
             if got is not None and got[0] is not None and got[2] > 0:
                 logger.info("[oneshot] %s resting entry filled - booked through the entry's own post-fill path", r.occ)
                 rec = eng._book_fill(r.signal, float(got[0]), str(got[1] or ""), int(got[2]), int(r.contracts))

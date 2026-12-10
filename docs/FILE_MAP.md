@@ -343,7 +343,7 @@ Change these with the most care; a break here reaches everything downstream.
 
 ### `execution/fill_observers.py`
 - **calls:** `data/candle_feed.py`, `utils/time_utils.py`
-- **called by:** `execution/exit_engine.py`, `execution/position_manager.py`, `main.py`, `tests/check_fill_observers.py`, `tests/check_floor_watch.py`
+- **called by:** `execution/exit_engine.py`, `execution/position_manager.py`, `main.py`, `tests/check_fill_observers.py`, `tests/check_floor_watch.py`, `tests/check_oneshot_lead.py`
 
 ### `execution/ladder_registry.py`
 - **calls:** `execution/entry_ladder.py`, `execution/tick_size.py`
@@ -1498,7 +1498,7 @@ Change these with the most care; a break here reaches everything downstream.
 - **called by:** (not imported) — referenced in `docs/BACKLOG.md`
 
 ### `tests/check_oneshot_lead.py`
-- **calls:** `data/__init__.py`, `data/candle_feed.py`, `execution/__init__.py`, `execution/lead_entry.py`, `execution/paper_fill.py`, `utils/time_utils.py`
+- **calls:** `data/__init__.py`, `data/candle_feed.py`, `execution/__init__.py`, `execution/fill_observers.py`, `execution/lead_entry.py`, `execution/paper_fill.py`, `utils/time_utils.py`
 - **called by:** (not imported) — referenced in `docs/BACKLOG.md`, `docs/ENV.md`
 
 ### `tests/check_open_scan.py`
