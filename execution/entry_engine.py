@@ -1,5 +1,23 @@
 """
-execution/entry_engine.py  v5.18
+execution/entry_engine.py  v5.19
+v5.19 2026-12-10  OTV5 r184 (LEAD.1) — ONE SHOT, ONE KILL: A MARK-PRICED ENTRY (Runaway, PARK) POSTS ONE LED ORDER ON A
+      FRESH QUOTE AND LETS IT REST. The operator, 2026-12-10: "Stop fucking bidding on stale quotes. We are supposed to be
+      leading the mark. One shot, one kill." then "Lead it and let it rest. Don't chase it. Don't cancel it unless it's
+      not coming back." _place_single_leg hands a mark plan's entry (paper and live) to NEW _oneshot_entry: the
+      freshness guard and the led price are execution/lead_entry's (fresh: no newer quote for this contract more than
+      0.5 s back, else wait <= 1 s, else post nothing; led_price: mid + delta x underlying move since the quote + delta
+      x velocity x (underlying age + latency), up to the tick, floor mid, cap ask). ONE order posts and RESTS
+      (_RESTING, per strategy / side / direction): never re-priced, never a second. Each enter() of the same fire and
+      each tick's tend_resting() (main) read it (live: one get_order; paper: paper_fill strict fills on quotes received
+      at or after the post) and cancel it ONLY when it is not coming back: ONE_SHOT_GONE_THESIS (the plan stopped asking
+      for ASK_GRACE_S - its own validity checks said no), ONE_SHOT_GONE_WINDOW (the strategy's entry window ended),
+      ONE_SHOT_GONE_TIMEOUT (not filled within ONESHOT_MAX_REST_S 60 s), ONE_SHOT_GONE_RAN (the predicted mark more than
+      RUNAWAY_PCT 5% of premium above the limit: no late fills). A live PARTIAL fill cancels the remainder and books the
+      filled quantity at once (ONE_SHOT_GONE_PARTIAL). While one entry rests no other entry posts on the box. A fill
+      found on a later tick goes through main._post_entry_fill (the immediate fill's path). A cancel
+      resolves the race (confirm_order_fill / paper_fill.settle) and spends the fire (_SPENT: nothing posts again while
+      the plan keeps asking; PIN_IDLE_S idle = a new fire). MARK.2's entry re-post loop no longer runs (exits keep
+      MARK.2). Ladder plans unchanged.
 v5.18 2026-12-04  OTV5 r181 (PAPER.1; REC-20261204-4) — A PAPER ENTRY FILLS ONLY WHEN THE ASK REACHES ITS POSTED PRICE,
       AND AN UNFILLED PAPER ORDER TAKES LIVE'S UNFILLED PATH. _paper_fill_single no longer books at once: it prices
       exactly as the live walk does (a mark plan: _mark_quote + mark_order.mark_limit, nothing posted on a stale quote;
@@ -322,6 +340,7 @@ from execution import buying_power as _bp                            # F5
 from execution import order_router as _router                       # r161 (LANE.1): the one paper / live decision
 from execution import mark_order as _MO                              # r178 (MARK.2): rapid mark orders, plan-file choice
 from execution import paper_fill as _PF                              # r181 (PAPER.1): paper fills only when reached
+from execution import lead_entry as _LE                              # r184 (LEAD.1): fresh quote, led price, one shot
 from config import (
     PAPER_TRADING, PAPER_FILL_SLIPPAGE_PCT,
     CONTRACT_MULTIPLIER, INSTRUMENT,
@@ -939,6 +958,13 @@ class EntryEngine:
 
         r133 (D2): live, it walks rung after rung inside this call until a stop
         (see the block above); paper is unchanged and returns first."""
+        # r184 (LEAD.1): a mark plan's entry is ONE led order that rests (paper and live); the ladder below is unchanged
+        if _MO.is_mark(getattr(signal, "strategy_name", "")) and not (self.paper_trading and _PF.INSTANT):
+            return self._oneshot_entry(signal, contracts)
+        _rb = resting_block(self.paper_trading)                         # r184: one working entry per box
+        if _rb:
+            logger.warning("[oneshot] %s entry NOT posted - %s", getattr(signal, "strategy_name", "?"), _rb)
+            return None, "", 0
         if self.paper_trading:
             return self._paper_fill_single(signal, contracts)
 
@@ -1427,6 +1453,363 @@ class EntryEngine:
             fill_price = paper_fill_price(float(signal.entry_premium or 0.0), floor=0.01,
                                           symbol=INSTRUMENT, side="buy", bid=_b, ask=_a)
         return fill_price, f"PAPER-{uuid.uuid4().hex[:8].upper()}", contracts
+
+
+# ─── r184 (LEAD.1) — ONE SHOT, ONE KILL: ONE LED ENTRY ORDER THAT RESTS ───────────────────────────────────────────
+# The operator, 2026-12-10: "Lead it and let it rest. Don't chase it. Don't cancel it unless it's not coming back."
+# _RESTING: pin (strategy, side, direction) -> the ONE working entry order of that fire. _SPENT: pin -> a fire whose
+# order was cancelled (or rejected): nothing posts again while the plan keeps asking; idle PIN_IDLE_S = a new fire.
+_RESTING: dict = {}
+_SPENT: dict = {}
+ASK_GRACE_S = 20.0          # the plan stopped asking for one 15 s tick + 5 s -> its own validity checks said no (THESIS)
+RUNAWAY_PCT = 0.05          # ONE_SHOT_GONE_RAN: NO LATE FILLS - cancel at once when the predicted mark is more than this
+                            # share of premium above our limit (ONESHOT_LATEFILL_20261210: 194 Runaway fires 10-26..12-08,
+                            # late fills -$62/trade CI [-114, -8], 32% win; the no-fills are the runners)
+ONESHOT_MAX_REST_S = 60.0   # ONE_SHOT_GONE_TIMEOUT: an entry not filled within 60 s is cancelled (mid + half spread fills
+                            # 96-100% inside 60 s in the same study)
+
+
+def _quote_path(sym: str, t0: float, t1: float, limit: float = 0.0) -> str:
+    """'+0.0s 20.00/20.20, +1.3s 20.40/20.60 ...' - the contract's stored quotes since the post (log text only)."""
+    try:
+        qs = sorted(_PF.quotes_between(sym, t0, t1))
+        if len(qs) > 12:
+            qs = qs[:4] + qs[-8:]
+        return ", ".join(f"+{q[0] - t0:.1f}s {q[1]:.2f}/{q[2]:.2f}" for q in qs) or "no quote stored since the post"
+    except Exception:                                          # noqa: BLE001
+        return "quote path unreadable"
+
+
+def _lead_book(contract):
+    """(book, why): the freshest book once it passes lead_entry.fresh, re-read every FRESH_POLL_S for at most
+    FRESH_WAIT_S; (None, why) when no fresh quote came. A contract with no streamer symbol is never priced."""
+    sym = str(getattr(contract, "streamer_symbol", "") or "")
+    if not sym:
+        return None, "the contract has no streamer symbol (no streamed quote to check)"
+    t_end = time.monotonic() + _LE.FRESH_WAIT_S
+    why = ""
+    while True:
+        now = time.time()
+        book = _LE.read_book(sym, INSTRUMENT, now)
+        ok, why = _LE.fresh(book, now)
+        if ok:
+            return book, why
+        if time.monotonic() >= t_end:
+            return None, why
+        time.sleep(_LE.FRESH_POLL_S)
+
+
+def _read_live_order(session, account, placed):
+    """ONE status read of a resting live entry (no cancel): ('filled', EntryFill) | ('dead', EntryFill) |
+    ('working', None). Unreadable -> working (the next tend reads again)."""
+    from execution.order_confirm import OrderStatus, DEAD_STATES, net_from_fills, fill_ids_of, EntryFill
+    try:
+        o = sdk_result(account.get_order(session, placed.id))
+    except Exception as exc:                                   # noqa: BLE001
+        logger.warning("[oneshot] resting order %s unreadable (%s) - read again next tend", placed.id, exc)
+        return "working", None
+    basis = [(o.legs[0].symbol if getattr(o, "legs", None) else "", 1, +1)]
+    st = getattr(o, "status", None)
+    if st == OrderStatus.FILLED or st in DEAD_STATES or st == OrderStatus.REJECTED:
+        got = net_from_fills(o, basis)
+        if got is not None and got[0] > 0:
+            return ("filled" if st == OrderStatus.FILLED else "dead"), EntryFill(
+                filled=True, quantity=got[0], net_price=got[1], order_id=str(placed.id),
+                detail=f"resting entry {st}", fill_ids=fill_ids_of(o, basis))
+        if st == OrderStatus.FILLED:                            # filled, fills unreadable: the guard books broker truth
+            return "dead", EntryFill(filled=False, order_id=str(placed.id), working_order_id=str(placed.id),
+                                     detail="filled but fills unreadable")
+        return "dead", EntryFill(filled=False, order_id=str(placed.id), detail=f"resting entry {st}")
+    try:                                                       # r184: a working order with SOME quantity filled
+        got = net_from_fills(o, basis)
+        if got is not None and got[0] > 0:
+            return "partial", EntryFill(filled=True, quantity=got[0], net_price=got[1], order_id=str(placed.id),
+                                        detail=f"partial {got[0]} filled, remainder working")
+    except Exception:                                          # noqa: BLE001
+        pass
+    return "working", None
+
+
+def _oneshot_entry(eng, signal, contracts: int):
+    """(fill_price, order_id, qty) - the mark plan's entry, paper and live (see the block above and lead_entry)."""
+    pid = _pin_id(signal)
+    rk = ("P" if eng.paper_trading else "L",) + pid             # paper and live never share a fire
+    now_m = time.monotonic()
+    r = _RESTING.get(rk)
+    if r is None:
+        why = resting_block(eng.paper_trading, rk)
+        if why:
+            logger.warning("[oneshot] %s entry NOT posted - %s", pid[0], why)
+            return None, "", 0
+    if r is not None:                                          # the same fire asks again: tend its one order
+        r.last_ask = now_m
+        if r.live:
+            _PINS[pid] = {"contract": r.contract, "key": r.key, "seen": now_m}
+        out = _tend(eng, r, asked=True)
+        if out is not None and out[0] is not None:
+            _as_fire(signal, r)                                 # booked as the order that filled (its contract / plan)
+            return out[0], out[1], out[2]
+        return None, "", 0
+    sp = _SPENT.get(rk)
+    if sp is not None:
+        if now_m - sp["seen"] <= PIN_IDLE_S:
+            sp["seen"] = now_m
+            logger.info("[oneshot] %s %s: the fire is SPENT (%s) - one shot, no re-post", pid[0],
+                        str(getattr(getattr(signal, "contract", None), "symbol", "")), sp["why"])
+            eng._timing_end(signal)
+            return None, "", 0
+        _SPENT.pop(rk, None)
+    contract = getattr(signal, "contract", None)
+    occ = str(getattr(contract, "symbol", "") or "")
+    book, fwhy = _lead_book(contract)
+    if book is None:
+        logger.info("[oneshot] %s BUY not posted - no fresh quote (%s); the next tick may fire again", occ, fwhy)
+        return None, "", 0
+    now = time.time()
+    limit, lwhy = _LE.led_price(book, now, INSTRUMENT)
+    if limit is None:
+        logger.info("[oneshot] %s BUY not posted - %s", occ, lwhy)
+        return None, "", 0
+    from execution import ladder_registry as _lr
+    key = _lr.intent_key((_PF.PAPER_KEY_PREFIX if eng.paper_trading else "") + occ, "open", "single")
+    r = _SN(pid=pid, rk=rk, key=key, live=not eng.paper_trading, placed=None, oid="", limit=float(limit),
+            contracts=int(contracts), sym=book.sym, occ=occ, contract=contract, signal=copy.copy(signal),
+            t_post=None, last_ask=now_m, ran_since=None, bid=book.bid, ask=book.ask, why=f"{fwhy}; {lwhy}",
+            booking=None, session=None, account=None, post_fill=getattr(eng, "_post_fill_hook", None))
+    logger.info("[oneshot] %s BUY 1 order @ %.2f on %.2f / %.2f (%s; %s) - it rests until filled or not coming back",
+                occ, limit, book.bid, book.ask, fwhy, lwhy)
+    if eng.paper_trading:
+        r.t_post = time.time()
+        r.oid = f"PAPER-{uuid.uuid4().hex[:8].upper()}"
+        eng._timing_rung(signal, r.oid, limit, book.bid, book.ask)
+        _RESTING[rk] = r
+        out = _tend(eng, r, asked=True)
+        return (out[0], out[1], out[2]) if out is not None else (None, "", 0)
+    _posting = False
+    session = account = None
+    try:
+        session, account = get_session(), get_account()
+        r.session, r.account = session, account
+        ok, gwhy = _guard.clear_to_post(key, session, account)
+        if not ok:
+            logger.warning("[guard] single-leg %s not posted: %s", occ, gwhy)
+            return None, "", 0
+        need = float(limit) * int(contracts) * 100.0
+        bok, bwhy = _bp.affordable(need, session, account, f"single-leg {occ}")
+        if not bok:
+            logger.warning("[bp] single-leg %s not posted: %s", occ, bwhy)
+            return None, "", 0
+        r.booking = eng._suspect_booking(signal, contracts, occ, key, pid)
+        leg = Leg(instrument_type=InstrumentType.EQUITY_OPTION, symbol=occ, action=OrderAction.BUY_TO_OPEN,
+                  quantity=contracts)
+        order = NewOrder(time_in_force=OrderTimeInForce.DAY, order_type=OrderType.LIMIT,
+                         price=Decimal(str(-float(limit))), legs=[leg])
+        _posting = True
+        response = sdk_result(account.place_order(session, order, dry_run=False))
+        _posting = False
+        if response.errors:
+            logger.error(f"Order errors: {response.errors}")
+            return None, "", 0
+        r.placed = response.order
+        r.oid = str(getattr(r.placed, "id", "") or "")
+        r.t_post = time.time()
+        if not r.oid:
+            logger.error("[oneshot] %s: no order id came back", occ)
+            return None, "", 0
+        eng._timing_rung(signal, r.oid, limit, book.bid, book.ask)
+        _PINS[pid] = {"contract": contract, "key": key, "seen": now_m}
+        _RESTING[rk] = r
+    except Exception as e:                                     # noqa: BLE001
+        logger.error(f"Single-leg order failed: {e}")
+        if _posting:
+            eng._timing_rung(signal, None, limit, book.bid, book.ask)
+            eng._timing_outcome(signal, _SN(detail=f"reply lost: {type(e).__name__}"))
+            _guard.after_lost_post(key, [occ], session, account, "single-leg entry", e, booking=r.booking)
+        return None, "", 0
+    out = _tend(eng, r, asked=True)
+    return (out[0], out[1], out[2]) if out is not None else (None, "", 0)
+
+
+def resting_block(paper: bool, rk=None) -> str:
+    """r184 (LEAD.1): '' or why no other entry may post on this box - an entry order of another fire is resting."""
+    for k, x in _RESTING.items():
+        if k[0] == ("P" if paper else "L") and k != rk:
+            return (f"a {k[1]} entry order is resting on this box ({x.occ} @ {x.limit:.2f}, posted "
+                    f"{max(0.0, time.time() - (x.t_post or time.time())):.0f} s ago): one working entry per box")
+    return ""
+
+
+def _as_fire(signal, r) -> None:
+    """Make `signal` the fire's own signal (its contract, strike, plan prices) so the booking names the order that
+    filled, not a later re-pick. Never raises."""
+    try:
+        for k, v in vars(r.signal).items():
+            setattr(signal, k, v)
+    except Exception as exc:                                   # noqa: BLE001
+        logger.warning("[oneshot] could not restore the fire's signal (%s) - booking on the asking one", exc)
+
+
+def _end(eng, r, why: str, spent: bool) -> None:
+    _RESTING.pop(r.rk, None)
+    if r.live:
+        _PINS.pop(r.pid, None)
+    eng._walk_done(r.key)
+    if spent:
+        _SPENT[r.rk] = {"seen": time.monotonic(), "why": why}
+
+
+def _paper_outcome(r, hit, t_end=None):
+    if hit is not None:
+        return _SN(filled=True, seconds=round(max(0.0, hit[0] - r.t_post), 3), fill_bid=hit[1], fill_ask=hit[2],
+                   detail=f"paper strict fill @ {r.limit:.2f} (the market reached it: {hit[1]:.2f} / {hit[2]:.2f})",
+                   t_post=r.t_post)
+    return _SN(filled=False, seconds=None, fill_bid=None, fill_ask=None, t_post=r.t_post,
+               detail=f"not filled: cancelled after {float(t_end or time.time()) - r.t_post:.0f} s (paper strict fill)")
+
+
+def _paper_record(r, outcome, reason=""):
+    _PF.record("entry", "buy", r.limit, (r.bid, r.ask), r.why, outcome, 1, 0.0,
+               strategy=str(getattr(r.signal, "strategy_name", "") or ""), option_symbol=r.occ, pricing="mark",
+               order_id=r.oid, reason=reason)
+
+
+def _ran(r) -> bool:
+    """ONE_SHOT_GONE_RAN: the predicted mark (fresh book) more than RUNAWAY_PCT of premium above our limit - the price
+    ran; a fill now could only be a late fill on its way back. An unreadable or stale book is not judged."""
+    now = time.time()
+    book = _LE.read_book(r.sym, INSTRUMENT, now)
+    if book is None or not _LE.fresh(book, now)[0]:
+        return False
+    pred = _LE.predicted_mark(book, now)
+    return bool(pred is not None and pred > r.limit * (1.0 + RUNAWAY_PCT) + 1e-9)
+
+
+def _tend(eng, r, asked: bool, gone: str = ""):
+    """Read the resting order once; book a fill; cancel it when it is not coming back (gone = THESIS from
+    tend_resting, else WINDOW / RAN judged here). (price, oid, qty) on a fill, None otherwise."""
+    sig = r.signal
+    if r.live:
+        st, f = _read_live_order(r.session, r.account, r.placed)
+        if st == "filled" or (st == "dead" and f is not None and f.filled):
+            eng._timing_outcome(sig, f)
+            _end(eng, r, "filled", spent=False)
+            logger.info("[oneshot] %s BUY @ %.2f FILLED %s @ %.2f, %.0f s after its post", r.occ, r.limit,
+                        f.quantity, f.net_price, time.time() - r.t_post)
+            return f.net_price, f.order_id or r.oid, f.quantity
+        if st == "partial":                                    # book + protect the filled part NOW; cancel the rest
+            logger.warning("[oneshot] %s BUY @ %.2f PARTIAL %s filled - cancelling the remainder and booking the "
+                           "filled quantity at once (ONE_SHOT_PARTIAL)", r.occ, r.limit, f.quantity)
+            return _cancel(eng, r, "PARTIAL")
+        if st == "dead":
+            if f is not None and f.working_order_id:
+                _guard.after_failure(r.key, r.placed, r.session, r.account, "single-leg entry (fills unreadable)",
+                                     booking=r.booking)
+            _end(eng, r, f"the order died ({f.detail if f else '?'})", spent=True)
+            logger.info("[oneshot] %s BUY @ %.2f ended by the broker (%s) - the fire is spent", r.occ, r.limit,
+                        f.detail if f else "?")
+            return None
+    else:
+        hit = _PF.first_touch("buy", r.limit, _PF.quotes_between(r.sym, r.t_post + _PF.POST_EPS_S, time.time()))
+        if hit is not None:
+            o = _paper_outcome(r, hit)
+            _paper_record(r, o)
+            eng._timing_outcome(sig, _SN(filled=True, net_price=r.limit, order_id=r.oid, quantity=r.contracts,
+                                         detail=o.detail, working_order_id=None, fill_ids=None))
+            _end(eng, r, "filled", spent=False)
+            logger.info("[PAPER oneshot] %s BUY filled @ %.2f, %.1f s after its post (%s)", r.occ, r.limit,
+                        o.seconds, o.detail)
+            return r.limit, r.oid, r.contracts
+    if not gone:
+        ok, w = eng._window_open(getattr(sig, "strategy_name", ""))
+        if not ok:
+            gone = "WINDOW"
+        elif r.t_post is not None and time.time() - r.t_post >= ONESHOT_MAX_REST_S:
+            gone = "TIMEOUT"
+        elif _ran(r):
+            gone = "RAN"
+    if not gone:
+        return None
+    return _cancel(eng, r, gone)
+
+
+def _cancel(eng, r, gone: str):
+    """Cancel the resting order (ONE_SHOT_GONE_<gone>), resolve the race, spend the fire."""
+    sig = r.signal
+    tag = f"ONE_SHOT_GONE_{gone}"
+    t_end = time.time()
+    path = _quote_path(r.sym, r.t_post, t_end, r.limit)
+    if r.live:
+        fill = confirm_order_fill(r.session, r.account, r.placed, [(r.occ, 1, +1)],
+                                  what=f"single-leg entry ({tag} {r.limit:.2f})", deadline_s=0.0)
+        eng._timing_outcome(sig, fill)
+        if fill.filled and fill.net_price is not None:
+            _end(eng, r, "filled", spent=False)
+            logger.info("[oneshot] %s %s: the cancel raced a fill - %s @ %.2f booked", r.occ, tag, fill.quantity,
+                        fill.net_price)
+            return fill.net_price, fill.order_id or r.oid, fill.quantity
+        if fill.working_order_id:
+            eng._page_if_working(fill, "single-leg entry")
+            _guard.after_failure(r.key, r.placed, r.session, r.account, "single-leg entry (cancel unconfirmed)",
+                                 booking=r.booking)
+    else:
+        w = _SN(side="buy", posted=r.limit, t_post=r.t_post, t_cancel=t_end, sym=r.sym)
+        ph = _PF.settle(w, time, wait=True)
+        if ph is not None:
+            o = _paper_outcome(r, (r.t_post + ph.seconds, ph.fill_bid, ph.fill_ask))
+            _paper_record(r, o)
+            eng._timing_outcome(sig, _SN(filled=True, net_price=r.limit, order_id=r.oid, quantity=r.contracts,
+                                         detail=o.detail, working_order_id=None, fill_ids=None))
+            _end(eng, r, "filled", spent=False)
+            logger.info("[PAPER oneshot] %s %s: filled in the cancel race @ %.2f", r.occ, tag, r.limit)
+            return r.limit, r.oid, r.contracts
+        _paper_record(r, _paper_outcome(r, None, t_end), reason=tag)
+        eng._timing_outcome(sig, _SN(filled=False, net_price=None, order_id=r.oid, quantity=0, detail=tag,
+                                     working_order_id=None, fill_ids=None))
+    eng._timing_end(sig)
+    _end(eng, r, tag, spent=True)
+    logger.info("[oneshot] %s %s: BUY @ %.2f cancelled after %.0f s, never re-posted; quote path: %s",
+                r.occ, tag, r.limit, t_end - r.t_post, path)
+    return None
+
+
+def tend_resting(eng) -> list:
+    """Every tick (main): each resting entry is read; a fill is BOOKED here (the TradeRecords returned, for the
+    position manager); one the plan stopped asking for ASK_GRACE_S is cancelled ONE_SHOT_GONE_THESIS (or _WINDOW when
+    its window has ended). Never raises."""
+    out = []
+    for pid, r in list(_RESTING.items()):
+        if r.live == eng.paper_trading:
+            continue
+        try:
+            gone = ""
+            if time.monotonic() - r.last_ask > ASK_GRACE_S:
+                ok, _w = eng._window_open(getattr(r.signal, "strategy_name", ""))
+                gone = "THESIS" if ok else "WINDOW"
+            got = _tend(eng, r, asked=False, gone=gone)
+            if got is not None and got[0] is not None and got[2] > 0:
+                logger.info("[oneshot] %s resting entry filled - booked through the entry's own post-fill path", r.occ)
+                rec = eng._book_fill(r.signal, float(got[0]), str(got[1] or ""), int(got[2]), int(r.contracts))
+                if rec:
+                    if r.post_fill is not None:                 # main._post_entry_fill: the immediate fill's own path
+                        try:
+                            r.post_fill(rec)
+                            continue
+                        except Exception as exc:               # noqa: BLE001
+                            logger.critical("[oneshot] post-fill path failed for %s (%s: %s) - handing the record "
+                                            "to the manager as a booked entry", r.occ, type(exc).__name__, exc)
+                    out.append(rec)
+        except Exception as exc:                               # noqa: BLE001
+            logger.error("[oneshot] tend of %s failed (%s: %s) - read again next tick", pid, type(exc).__name__, exc,
+                         exc_info=True)
+    return out
+
+
+def has_resting() -> bool:
+    return bool(_RESTING)
+
+
+EntryEngine._oneshot_entry = _oneshot_entry
+EntryEngine.tend_resting = tend_resting
 
 
 def freeze_contract(signal, paper_trading: bool = PAPER_TRADING) -> bool:

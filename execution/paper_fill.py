@@ -1,5 +1,11 @@
 """
-execution/paper_fill.py  v5.0
+execution/paper_fill.py  v5.1
+v5.1  2026-12-10  OTV5 r184 (LEAD.1; REC-20261208-6, approved 2026-12-08) — A PAPER ORDER MATCHES ONLY QUOTES RECEIVED AT
+      OR AFTER ITS POST. SPX 2026-12-08 09:51:04: a buy 10.60 "filled at the post" against the 1.8 s old 10.50 / 10.60 it
+      was priced on while the stream already showed 10.60 / 10.80 (nothing <= 10.60 until +2.4 s). rest() no longer
+      fills on the quote the order was priced on (read 1); quotes_between() reads quote_series only (the chain_marks row
+      is written every 0.25 s from r184 and is not a received-quote tape); flushed_through() is the newest flush start
+      / quote_series arrival (quote_series completeness - no longer chain_marks). Entries and exits alike (one rest()).
 v5.0  2026-12-04  OTV5 r181 (PAPER.1) — new. PAPER FILLS ONLY WHEN THE MARKET REACHES THE POSTED PRICE (strict fill).
       REC-20261204-4, approved 2026-12-04: "PAPER STRICT FILL: the paper engine fills only when the opposite quote
       reaches the posted price (the studies' strict-fill model), so paper misses where live misses". From Mon 12-07
@@ -52,6 +58,7 @@ from typing import Callable, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
+POST_EPS_S = 1e-6                 # r184: a quote must be received AFTER the post (the priced-on quote never fills it)
 STRICT_EPS = 1e-9                 # float tolerance on the price comparison (prices are on a cent / nickel grid)
 # THE PRE-r181 INSTANT PAPER FILL, FOR CHECKS ONLY. False on every box (no config, env or configure.sh key). A check
 # whose fixture uses the paper engine as a harness and pins the old instant fill sets it True (the r178 precedent:
@@ -95,8 +102,8 @@ def first_touch(side: str, posted, quotes) -> Optional[Tuple[float, float, float
 
 def quotes_between(streamer_symbol: str, t0: float, t1: float,
                    db_path: Optional[str] = None) -> List[Tuple[float, float, float]]:
-    """[(ts_epoch, bid, ask)] the feed stored for one contract with t0 <= arrival <= t1: every quote_series event and
-    the chain_marks row when its update falls inside. READ-ONLY, local; [] on any failure or no symbol."""
+    """[(ts_epoch, bid, ask)] the feed stored for one contract with t0 <= arrival <= t1: every quote_series event (r184:
+    the chain_marks row is not a received-quote tape and is not read). READ-ONLY, local; [] on any failure or no symbol."""
     out: List[Tuple[float, float, float]] = []
     if not streamer_symbol:
         return out
@@ -112,13 +119,6 @@ def quotes_between(streamer_symbol: str, t0: float, t1: float,
                     "AND ts_epoch >= ? AND ts_epoch <= ? ORDER BY ts_epoch", (streamer_symbol, t0, t1)))
             except sqlite3.Error as exc:
                 _warn_once("quote_series", exc)
-            try:
-                r = c.execute("SELECT updated_epoch, bid, ask FROM chain_marks WHERE streamer_symbol = ?",
-                              (streamer_symbol,)).fetchone()
-                if r is not None and r[0] is not None and t0 <= float(r[0]) <= t1:
-                    out.append((float(r[0]), float(r[1] or 0.0), float(r[2] or 0.0)))
-            except sqlite3.Error as exc:
-                _warn_once("chain_marks", exc)
         finally:
             c.close()
     except Exception as exc:                                   # noqa: BLE001
@@ -139,8 +139,8 @@ SETTLE_STEP_S = 0.25
 
 
 def flushed_through(db_path: Optional[str] = None) -> float:
-    """The arrival instant the feed store is complete up to: the newest chain_marks update (any contract) or the newest
-    flush's start (r179 flush_series), whichever is later. A flush drains the whole buffer, so every quote that arrived
+    """The arrival instant quote_series is complete up to: its newest stored arrival (any contract) or the newest
+    flush's start (r179 flush_series), whichever is later (r184: not chain_marks, written every 0.25 s). A flush drains the whole buffer, so every quote that arrived
     before this instant is stored. 0.0 when unreadable."""
     best = 0.0
     try:
@@ -149,9 +149,10 @@ def flushed_through(db_path: Optional[str] = None) -> float:
             db_path = feed_db_path()
         c = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.0)
         try:
-            for q in ("SELECT MAX(updated_epoch) FROM chain_marks", "SELECT MAX(start_epoch) FROM flush_series"):
+            for q in ("SELECT MAX(ts_epoch) FROM quote_series WHERE ts_epoch >= ?",
+                      "SELECT MAX(start_epoch) FROM flush_series WHERE ts_epoch >= ?"):
                 try:
-                    r = c.execute(q).fetchone()
+                    r = c.execute(q, (_time.time() - 3600.0,)).fetchone()
                     if r and r[0] is not None:
                         best = max(best, float(r[0]))
                 except sqlite3.Error:
@@ -182,7 +183,8 @@ def settle(window, clock=None, wait: bool = True, db_path: Optional[str] = None)
         while flushed_through(db_path) < window.t_cancel and waited < SETTLE_MAX_S:
             clk.sleep(SETTLE_STEP_S)
             waited += SETTLE_STEP_S
-    hit = first_touch(window.side, window.posted, quotes_between(window.sym, window.t_post, window.t_cancel, db_path))
+    hit = first_touch(window.side, window.posted, quotes_between(window.sym, window.t_post + POST_EPS_S, window.t_cancel,
+                                                                 db_path))
     if hit is None:
         return None
     return _filled(window.posted, window.t_post, hit[0], hit[1], hit[2],
@@ -211,8 +213,8 @@ def rest(side: str, posted: float, quote_at_post: Tuple[float, float], deadline_
     t_post = float(clk.time())
     m0 = float(clk.monotonic())
     b0, a0 = (float(quote_at_post[0] or 0.0), float(quote_at_post[1] or 0.0)) if quote_at_post else (0.0, 0.0)
-    if strict_fills(side, posted, b0, a0):                    # read 1, at the post: a marketable price fills now
-        return _filled(posted, t_post, t_post, b0, a0, f"marketable at the post: {b0:.2f} / {a0:.2f}")
+    # r184 (REC-20261208-6): NO read-1 fill on the quote the order was priced on (b0 / a0, received before the post).
+    # Only a quote RECEIVED at or after the post can fill it - the first poll reads them.
     deadline = m0 + float(deadline_s)
     while True:
         if touch is not None:
@@ -228,7 +230,7 @@ def rest(side: str, posted: float, quote_at_post: Tuple[float, float], deadline_
                 return SimpleNamespace(filled=False, seconds=None, fill_bid=None, fill_ask=None, t_post=t_post,
                                        window=None, prior_hit=ph,
                                        detail="never posted: the previous order filled in its cancel race")
-        qs = quotes_between(streamer_symbol, t_post, now, db_path) if streamer_symbol else []
+        qs = quotes_between(streamer_symbol, t_post + POST_EPS_S, now, db_path) if streamer_symbol else []
         if not streamer_symbol and reread is not None:
             try:
                 q = reread()

@@ -1,5 +1,8 @@
 """
-main.py  v5.47
+main.py  v5.48
+v5.48  2026-12-10  OTV5 r184 (LEAD.1) — NEW _tend_resting_entries(state), every RTH tick after the suspect resolution:
+      execution/entry_engine.tend_resting reads each resting one-shot entry, hands a fill to the position manager (as an
+      entry, with the entry alert) and cancels one that is not coming back. Nothing resting: no read, no broker call.
 v5.47  2026-12-04  OTV5 r177 (ROUND.1) — the credit-vertical placer's limit is snapped by tick_size.snap_fill(limit,
       "sell", the cent) - TOWARD THE FILL SIDE, the one helper - was round(limit, 2) (nearest). A walked rung is already
       on the grid and is unchanged; the static fallback credit rounds DOWN. The operator, 2026-12-04: "Yes, investigate
@@ -5798,70 +5801,82 @@ def _execute_entry_signal(signal, ctx, ms, state, _sigj=None, *, additive: bool 
 
     # ── Enter trade ───────────────────────────────────────────────────────────
     # ⚠️ r152 — no score argument; the scorer is gone.
-    record = entry_eng.enter(signal=signal, sizing=sizing)
+    # r184 (LEAD.1): a resting one-shot entry that fills on a LATER tick is booked through this same post-fill path
+    entry_eng._post_fill_hook = (lambda rec, _s=signal, _c=ctx, _z=sizing, _j=_sigj, _a=additive, _w=_walled:
+                                 _post_entry_fill(rec, _s, _c, state, _z, _j, _a, _w))
+    try:
+        record = entry_eng.enter(signal=signal, sizing=sizing)
+    finally:
+        entry_eng._post_fill_hook = None
     if not state.paper_trading and not _walled:                 # r135 (GUARD.1): a suspect booked inside this call
         _hand_booked_to_manager(state)
     if record:
-        # v5.1 — capture BEFORE anything else touches the row, but AFTER the
-        # fill: the picture we want is the one that produced this entry.
-        _capture_entry_snapshot(ctx, record, signal.direction)
-        _capture_fire_snapshot(ctx, record)
-        _capture_entry_contract(ctx, record)          # v5.5 (N.9)
-        # r150 (OGAP.5) — W2: a walled record goes to the paper book, never the live manager
-        _pm = _paper_wall.book() if _walled else get_position_manager(state.paper_trading)
-        # 🔴 r197 — ADDITIVE IS DECIDED BY WHAT IS OPEN, NOT BY THE CALL SITE.
-        # `set_open_position` REPLACES `_open_records`, so an ORB entry landing
-        # on a box that already holds a butterfly would silently drop the
-        # butterfly from management — the hazard `add_open_position`'s own
-        # docstring warns about, arriving from the other direction. Now that a
-        # butterfly no longer blocks entries, that collision is reachable, so
-        # the flag stops being a caller's opinion and becomes a fact: if
-        # anything is open, append.
-        if additive or _pm.has_open_position():
-            _pm.add_open_position(record)
-        else:
-            _pm.set_open_position(record)
-        get_alert_manager().send_entry_alert(record)
-        logger.info(
-            f"✅ Entry: {signal.setup_type} "
+        _post_entry_fill(record, signal, ctx, state, sizing, _sigj, additive, _walled)
 
-            f"contracts={sizing.contracts} "
-            f"total=${sizing.total_cost:.2f}"
-        )
-        if _sigj is not None:
+
+def _post_entry_fill(record, signal, ctx, state, sizing, _sigj, additive, _walled):
+    """r184 (LEAD.1) — THE ONE POST-FILL PATH for an entry fill (was inline after enter()): entry snapshots, the position
+    manager (stops / thesis / exit plan armed from the record), the entry alert, the journal's fired disposition. An
+    immediate fill and a resting one-shot fill booked on a later tick (entry_engine.tend_resting) both come here."""
+    # v5.1 — capture BEFORE anything else touches the row, but AFTER the
+    # fill: the picture we want is the one that produced this entry.
+    _capture_entry_snapshot(ctx, record, signal.direction)
+    _capture_fire_snapshot(ctx, record)
+    _capture_entry_contract(ctx, record)          # v5.5 (N.9)
+    # r150 (OGAP.5) — W2: a walled record goes to the paper book, never the live manager
+    _pm = _paper_wall.book() if _walled else get_position_manager(state.paper_trading)
+    # 🔴 r197 — ADDITIVE IS DECIDED BY WHAT IS OPEN, NOT BY THE CALL SITE.
+    # `set_open_position` REPLACES `_open_records`, so an ORB entry landing
+    # on a box that already holds a butterfly would silently drop the
+    # butterfly from management — the hazard `add_open_position`'s own
+    # docstring warns about, arriving from the other direction. Now that a
+    # butterfly no longer blocks entries, that collision is reachable, so
+    # the flag stops being a caller's opinion and becomes a fact: if
+    # anything is open, append.
+    if additive or _pm.has_open_position():
+        _pm.add_open_position(record)
+    else:
+        _pm.set_open_position(record)
+    get_alert_manager().send_entry_alert(record)
+    logger.info(
+        f"✅ Entry: {signal.setup_type} "
+
+        f"contracts={sizing.contracts} "
+        f"total=${sizing.total_cost:.2f}"
+    )
+    if _sigj is not None:
+        try:
+            _orb_ctx = None
+            # v5.9 — L1 EVIDENCE AT THE MOMENT OF THE FIRE.
+            # that DECIDED the entry — the sweep's spent_val, ambient,
+            # rejq_val, exh_val, trend_opp, touch_count, depth_val,
+            # opp_adx, momentum — was computed here and then dropped.
+            # Characterising entries afterwards would have meant REPLAYING
+            # the tape and hoping the replayed score matched the one that
+            # actually fired. The values exist at this line; recording them
+            # costs one payload and no computation.
+            # Always: the six-score VECTOR — cheap, and it is the ambient
+            # context for ANY entry, not only sweeps.
+            # r120 (HYG.25): the per-strategy breakdown (_L1_BREAKDOWN_FOR) is
+            # gone - its one row named ContinuationStrategy, which no live
+            # setup is, so no fire has carried a breakdown since r58.
+            _l1_ctx = None
             try:
-                _orb_ctx = None
-                # v5.9 — L1 EVIDENCE AT THE MOMENT OF THE FIRE.
-                # that DECIDED the entry — the sweep's spent_val, ambient,
-                # rejq_val, exh_val, trend_opp, touch_count, depth_val,
-                # opp_adx, momentum — was computed here and then dropped.
-                # Characterising entries afterwards would have meant REPLAYING
-                # the tape and hoping the replayed score matched the one that
-                # actually fired. The values exist at this line; recording them
-                # costs one payload and no computation.
-                # Always: the six-score VECTOR — cheap, and it is the ambient
-                # context for ANY entry, not only sweeps.
-                # r120 (HYG.25): the per-strategy breakdown (_L1_BREAKDOWN_FOR) is
-                # gone - its one row named ContinuationStrategy, which no live
-                # setup is, so no fire has carried a breakdown since r58.
-                _l1_ctx = None
-                try:
-                    _l1r = ctx.get("l1")
-                    if _l1r is not None:
-                        _l1_ctx = {"scores": {str(k): _rnd4(v)
-                                              for k, v in (_l1r.scores or {}).items()}}
-                except Exception:
-                    _l1_ctx = None
-                _sigj.journal("disposition", outcome="fired",
-                              signal=_sigj.signal_ctx(signal),
-                              l1=_l1_ctx,
-                              score=None,   # r152 — scorer removed
-                              fill={"contracts": sizing.contracts,
-                                    "total_cost": round(sizing.total_cost, 2)},
-                              orb=_orb_ctx)
+                _l1r = ctx.get("l1")
+                if _l1r is not None:
+                    _l1_ctx = {"scores": {str(k): _rnd4(v)
+                                          for k, v in (_l1r.scores or {}).items()}}
             except Exception:
-                pass
-
+                _l1_ctx = None
+            _sigj.journal("disposition", outcome="fired",
+                          signal=_sigj.signal_ctx(signal),
+                          l1=_l1_ctx,
+                          score=None,   # r152 — scorer removed
+                          fill={"contracts": sizing.contracts,
+                                "total_cost": round(sizing.total_cost, 2)},
+                          orb=_orb_ctx)
+        except Exception:
+            pass
 
 
 def _rnd4(v):
@@ -6398,6 +6413,9 @@ def main_loop(state: BotState):
             # ── r135 (GUARD.1): an entry order whose fate is unknown is resolved now, not at the adopt slot ──
             if not state.paper_trading:
                 _resolve_entry_suspects(state)
+
+            # ── r184 (LEAD.1): the one-shot entry that rests is read every tick; a fill joins management ──
+            _tend_resting_entries(state)
 
             # ── Intraday broker reconcile (LIVE + enabled) ─────────────────
             # Every 30 min across RTH, last sweep at 15:30 — catches a broker-
@@ -7063,6 +7081,35 @@ def _hand_booked_to_manager(state: BotState) -> list:
         except Exception as exc:                               # noqa: BLE001
             logger.error(f"[guard] booked entry {str(rec.get('trade_id', ''))[:8]} hand-over failed "
                          f"({type(exc).__name__}: {exc}) - its row is open; the next restart resumes it")
+    return recs
+
+
+def _tend_resting_entries(state: BotState) -> list:
+    """r184 (LEAD.1) — every tick: entry_engine.tend_resting reads each resting one-shot entry (live: one get_order;
+    paper: strict fills on post-time quotes), books a fill (handed to the position manager like any entry, with the
+    entry alert) and cancels one that is not coming back (ONE_SHOT_GONE_THESIS / _WINDOW / _RAN). Nothing resting:
+    no read, no broker call. Never raises."""
+    try:
+        from execution import entry_engine as _ee
+        if not _ee.has_resting():
+            return []
+        recs = get_entry_engine(state.paper_trading).tend_resting()
+    except Exception as exc:                                   # noqa: BLE001
+        logger.error(f"[oneshot] resting-entry tend failed ({type(exc).__name__}: {exc}) - read again next tick")
+        return []
+    for rec in recs:
+        try:
+            _pm = get_position_manager(state.paper_trading)
+            if _pm.has_open_position():
+                _pm.add_open_position(rec)
+            else:
+                _pm.set_open_position(rec)
+            logger.warning(f"[oneshot] RESTING ENTRY FILLED, now managed: {rec.get('strategy')} "
+                           f"{_describe_position(rec)} x{rec.get('contracts')} @ "
+                           f"{float(rec.get('entry_premium') or 0):.2f} id={str(rec.get('trade_id', ''))[:8]}")
+            get_alert_manager().send_entry_alert(rec)
+        except Exception as exc:                               # noqa: BLE001
+            logger.error(f"[oneshot] resting entry hand-over failed ({type(exc).__name__}: {exc}) - its row is open")
     return recs
 
 

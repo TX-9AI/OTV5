@@ -1,5 +1,10 @@
 """
-execution/mark_order.py  v5.0
+execution/mark_order.py  v5.1
+v5.1  2026-12-10  OTV5 r184 (LEAD.1) — THE "UNCHANGED ON A LIVE STREAM" CLAUSE READS WHETHER THE STORE IS CURRENT FOR THE
+      CONTRACT, NOT ANY CONTRACT'S NEWEST ROW. stream_epoch() is execution/lead_entry.known_through(): the instant every
+      quote received before it is in chain_marks (candle_feed v5.13 marks_flush, every 0.25 s) - so an old row passes only
+      when no newer quote for that contract can exist past that instant (QUOTE_STALENESS_20261210 item 2). Exits read it
+      (_post_mark); entries no longer use this module's clock (lead_entry's freshness guard, r184).
 v5.0  2026-12-04  OTV5 r178 (MARK.2) — new. RAPID MARK ORDERS: THE PRICE, THE CLOCK AND THE PLAN-FILE CHOICE.
       The operator, 2026-12-04 (~12:00 ET): "Yes, and I'm not saying there's not a place for the ladder but I think
       rapid firing Mark orders to open and close is better than what we're doing"; earlier: "Our ladder isn't saving
@@ -131,16 +136,11 @@ def quote_fresh(quote_epoch, stream_epoch, now) -> Tuple[bool, str]:
 
 
 def stream_epoch(db_path: Optional[str] = None) -> float:
-    """The feed store's newest chain_marks updated_epoch (any contract), READ-ONLY and local; 0.0 on any failure."""
+    """r184: the instant through which the store holds every quote received (lead_entry.known_through: marks_flush,
+    else the newest chain_marks / flush start) - a quote older than that is its contract's newest. READ-ONLY, local;
+    0.0 on any failure."""
     try:
-        if db_path is None:
-            from utils.paths import feed_db_path
-            db_path = feed_db_path()
-        c = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.0)
-        try:
-            r = c.execute("SELECT MAX(updated_epoch) FROM chain_marks").fetchone()
-            return float(r[0] or 0.0) if r else 0.0
-        finally:
-            c.close()
+        from execution.lead_entry import known_through
+        return float(known_through(db_path))
     except Exception:                                          # noqa: BLE001
         return 0.0

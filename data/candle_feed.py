@@ -1,5 +1,13 @@
 """
-data/candle_feed.py  v5.12
+data/candle_feed.py  v5.13
+v5.13 2026-12-10  OTV5 r184 (LEAD.1) — chain_marks QUOTES ARE WRITTEN EVERY MARKS_INTERVAL_S (0.25 s), NOT ONLY ON THE 2 s
+      FLUSH, AND A GREEKS EVENT NO LONGER STAMPS THE QUOTE'S TIME. QUOTE_STALENESS_20261210: the newest row a read saw was
+      1.2-1.5 s old at the median and 2.0-2.6 s at p90 - our own 2 s flush, not the upstream ~1.5 s lattice. The run loop
+      waits on candles at most MARKS_INTERVAL_S (was 1.0 s, so a quote is stamped within 0.25 s of arrival) and, between
+      flushes, _flush_marks upserts the buffered latest quote per contract and stamps marks_flush.start_epoch (one row,
+      id = 1): every quote received before it is stored - execution/lead_entry's freshness guard reads it. Candles, the
+      greeks and every series stay on the 2 s flush (FLUSH_INTERVAL_S unchanged; flush_series still one row per flush).
+      upsert_chain_greeks keeps updated_epoch on conflict (a greeks-only insert still stamps its own time).
 v5.12 2026-12-04  OTV5 r179 (LOG.4; record only) — THE FLUSH LATTICE AND THE FORMING 1m ROW ARE RECORDED (REC-20261204-1;
       the operator, 2026-12-04: "Yes. We absolutely have to leverage our predictive compute edge"). A FlushLog
       (utils/predict_log) per CandleFeed: run() calls fire(now) the instant `now - last_flush >= FLUSH_INTERVAL_S` fires
@@ -516,6 +524,7 @@ def feed_db_path() -> str:
 SESSION_OPEN_HM   = (9, 30)          # ET
 
 FLUSH_INTERVAL_S  = 2.0              # buffer -> SQLite cadence (also heartbeat)
+MARKS_INTERVAL_S  = 0.25             # r184 (LEAD.1): chain_marks quotes + marks_flush between flushes; the loop's wait
 PRUNE_FACTOR      = 4                # legacy; unused while PRUNE_KEEP_ROWS is 0
 # FEED.3: 0 = NO PRUNING (default). Set OT_PRUNE_KEEP_ROWS to a positive row
 # count to re-enable a flat per-(symbol,interval) cap. Kept as a mechanism
@@ -1748,6 +1757,12 @@ class FeedStore:
                 delta REAL, gamma REAL, theta REAL, vega REAL, iv REAL,
                 updated_epoch REAL NOT NULL
             );""")
+        # r184 (LEAD.1): one row - every quote received before start_epoch is in chain_marks (execution/lead_entry)
+        self.conn.execute("""
+            CREATE TABLE IF NOT EXISTS marks_flush (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                start_epoch REAL NOT NULL, n_quotes INTEGER
+            );""")
 
         # ── 🔴 THE MANIFOLD (2026-08-22) — FULL-FIDELITY SERIES HOMES ────────
         # Operator's governing rule: **STOP DISCARDING INFORMATION.** See
@@ -2134,8 +2149,14 @@ class FeedStore:
                 "vega, iv, updated_epoch) VALUES (?,?,?,?,?,?,?) "
                 "ON CONFLICT(streamer_symbol) DO UPDATE SET "
                 "delta=excluded.delta, gamma=excluded.gamma, theta=excluded.theta, "
-                "vega=excluded.vega, iv=excluded.iv, "
-                "updated_epoch=excluded.updated_epoch", rows)
+                "vega=excluded.vega, iv=excluded.iv", rows)      # r184: the quote's time is the quote's
+
+    def note_marks_flush(self, start_epoch: float, n: int) -> None:
+        """r184 (LEAD.1): every quote received before start_epoch is stored (inside the caller's transaction)."""
+        with self._lock:
+            self.conn.execute("INSERT INTO marks_flush (id, start_epoch, n_quotes) VALUES (1, ?, ?) "
+                              "ON CONFLICT(id) DO UPDATE SET start_epoch=excluded.start_epoch, "
+                              "n_quotes=excluded.n_quotes", (float(start_epoch), int(n)))
 
     # ── MANIFOLD WRITERS (2026-08-22) — append-only, every field ────────────
     # ⚠️ INSERT OR IGNORE, not UPSERT. The PK is (symbol, ts) so a duplicate
@@ -3023,12 +3044,17 @@ class CandleFeed:
             rows.extend(bucket.values())
         self.buffer = {}
         self.store.upsert_candles(rows)
-        # v3.4: chain marks ride the same flush cadence
+        # v3.4: chain marks ride the same flush cadence (r184: and _flush_marks between flushes)
+        _m0 = _time.time()
         q, g = list(self._quotes_buf.values()), list(self._greeks_buf.values())
         self._quotes_buf.clear()
         self._greeks_buf.clear()
         self.store.upsert_chain_quotes(q)
         self.store.upsert_chain_greeks(g)
+        try:
+            self.store.note_marks_flush(_m0, len(q))
+        except Exception:                                       # noqa: BLE001
+            pass
         # ── MANIFOLD (2026-08-22) — the full-fidelity series ride the same
         # flush. Taken and cleared BEFORE the write so a raising writer cannot
         # make the buffer grow without bound across cycles.
@@ -3064,6 +3090,21 @@ class CandleFeed:
         except Exception:                                       # noqa: BLE001
             pass
         return len(rows) + len(q) + len(g)
+
+    def _flush_marks(self) -> int:
+        """r184 (LEAD.1): between flushes, the latest buffered quote per contract -> chain_marks, and marks_flush's
+        start (every quote stamped before it is stored). One small transaction. Never raises."""
+        try:
+            m0 = _time.time()
+            q = list(self._quotes_buf.values())
+            self._quotes_buf.clear()
+            self.store.upsert_chain_quotes(q)
+            self.store.note_marks_flush(m0, len(q))
+            self.store.commit()
+            return len(q)
+        except Exception as exc:                                # noqa: BLE001
+            logger.debug("marks write skipped: %s", exc)
+            return 0
 
     def _log_backfill_depth(self):
         """One-time per (symbol, interval): report depth vs required count so
@@ -3241,6 +3282,7 @@ class CandleFeed:
                                     limit_level + 1, limit_holds)
                         limit_level, limit_holds = None, 0
                     last_flush = 0.0
+                    last_marks = 0.0                            # r184 (LEAD.1)
                     last_prune = _time.time()
                     try:                                            # r179 (LOG.4): the lattice restarts here
                         self._plog.connected()
@@ -3299,7 +3341,7 @@ class CandleFeed:
                     quiet_since: Optional[float] = None
                     while True:
                         try:
-                            c = await asyncio.wait_for(streamer.get_event(Candle), timeout=1.0)
+                            c = await asyncio.wait_for(streamer.get_event(Candle), timeout=MARKS_INTERVAL_S)
                             self._on_candle(c)
                             quiet_since = None
                         except asyncio.TimeoutError:
@@ -3334,6 +3376,9 @@ class CandleFeed:
                         except Exception as exc:                # noqa: BLE001
                             logger.debug("aux stream drain: %s", exc)
                         now = _time.monotonic()
+                        if now - last_flush < FLUSH_INTERVAL_S and now - last_marks >= MARKS_INTERVAL_S:
+                            self._flush_marks()                 # r184 (LEAD.1): chain_marks every 0.25 s
+                            last_marks = now
                         if now - last_flush >= FLUSH_INTERVAL_S:
                             try:                                    # r179 (LOG.4): the flush instant, record only
                                 self._plog.fire(now)

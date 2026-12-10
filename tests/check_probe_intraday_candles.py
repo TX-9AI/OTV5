@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-tests/check_probe_intraday_candles.py  v5.0
+tests/check_probe_intraday_candles.py  v5.1
+v5.1  2026-12-10  OTV5 r184 (REC-20261127-7, test-only, approved 2026-12-09) — THE STUBS CARRY A ModuleSpec. The probe
+      calls utils.venv_guard.require_venv('tastytrade') at load, which asks importlib.util.find_spec; with a stub module
+      in sys.modules whose __spec__ is None, find_spec RAISES ValueError ("tastytrade.__spec__ is None"), the guard
+      counts that as missing and exits 2 - even in a venv that has tastytrade (day_trader_pro venv, tastytrade 13.2.2).
+      Each stub now has __spec__ = ModuleSpec(name, None). The guard is unchanged.
 v5.0  2026-10-25  OTV5 r7 (SPLIT.1) — HEADER RESET AT THE LINEAGE SPLIT. Every entry below this line is the predecessor's history (cited by its own prefix); from here each change to this file counts v5.1, v5.2, ...
 v1.0  2026-10-24  PRB.6 — THE INTRADAY-CANDLE PROBE ONLY READS, AND WRITES ONE CSV OF ITS OWN. Born red on 2cc9502
       (OTV4TEST r316; the module is absent - P0).
@@ -53,6 +58,9 @@ def _stub_modules():
     tt = types.ModuleType("tastytrade"); tt.DXLinkStreamer = object
     dx = types.ModuleType("tastytrade.dxfeed"); dx.Candle = object
     tc = types.ModuleType("data.tasty_client"); tc.get_session = lambda: object()
+    import importlib.machinery as _im                           # v5.1: find_spec (venv_guard) needs a spec on a stub
+    for _m in (tt, dx, tc):
+        _m.__spec__ = _im.ModuleSpec(_m.__name__, None)
     saved = {k: sys.modules.get(k) for k in ("tastytrade", "tastytrade.dxfeed", "data.tasty_client")}
     sys.modules.update({"tastytrade": tt, "tastytrade.dxfeed": dx, "data.tasty_client": tc})
     return saved

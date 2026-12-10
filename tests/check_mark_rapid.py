@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_mark_rapid.py  v5.1
+tests/check_mark_rapid.py  v5.2
+v5.2  2026-12-10  OTV5 r184 (LEAD.1) — a mark plan's ENTRY is ONE led order that rests (execution/lead_entry): M1 / M2a /
+      M3b / M5 / M6a / M8a / M8c assert one post at lead_entry.led_price, no re-price, no second order; M3c: an
+      unchanged 10 s row is refused for an entry (QUOTE_HARD_CAP_S). _setup clears _RESTING / _SPENT; signal() carries
+      the fields _book_fill reads (a resting fill is booked by tend_resting). Every exit assertion unchanged.
 v5.1  2026-12-04  OTV5 r181 (PAPER.1) — M5 compares the price paper POSTS (its first paper_orders row) with live's post:
       since r181 a paper order fills only when the market reaches it (execution/paper_fill), so a sale on a zero bid or a
       buy below the ask is posted and not booked. The paper entry reads the streamed quote (set first, under 2 s old)
@@ -97,6 +101,7 @@ try:
 except Exception as exc:                                        # noqa: BLE001
     MO = None
     check("M0 execution/mark_order imports", False, f"{type(exc).__name__}: {exc}")
+from execution import lead_entry as LE                          # noqa: E402  r184 (LEAD.1)
 from strategy import runaway_plan as RP                         # noqa: E402
 from strategy import park_plan as PP                            # noqa: E402
 
@@ -247,6 +252,8 @@ def _setup(start_et=ENTRY_ET):
     BP.reset()
     LR.reset_all()
     EE._PINS.clear()
+    getattr(EE, "_RESTING", {}).clear()                         # r184 (LEAD.1): no resting entry / spent fire carries over
+    getattr(EE, "_SPENT", {}).clear()
     PAGES.clear()
     RP.PRICING = "mark"
     PP.PRICING = "mark"
@@ -265,7 +272,11 @@ def contract(bid, ask, stream=STREAM):
 
 def signal(c, strategy="RunawayContinuation"):
     return SimpleNamespace(contract=c, strike=c.strike, expiry=c.expiry, entry_premium=c.mark,
-                           strategy_name=strategy, setup_type="t", direction="short", option_side="put")
+                           strategy_name=strategy, setup_type="t", direction="short", option_side="put",
+                           underlying_entry=13.0, underlying_stop=13.5, underlying_target=12.5, vix_at_signal=18.0,
+                           is_fed_day=False, is_orb=False, notes="", orb_range_high=None, orb_range_low=None,
+                           stop_premium=lambda: 0.5 * c.mark, target_premium=lambda: 1.5 * c.mark,
+                           trail_activation_premium=lambda: None)       # r184: a resting fill is booked by tend_resting
 
 
 def enter(b, path, strategy="RunawayContinuation", touch=None, refresh=True, start_et=ENTRY_ET):
@@ -326,27 +337,41 @@ def run(fn):
         check(f"{fn.__name__.upper()} raised", False, f"{type(exc).__name__}: {exc}")
 
 
-# ── M1 ───────────────────────────────────────────────────────────────────────
+# ── M1 ── (r184 LEAD.1: a mark plan's ENTRY is ONE led order that rests; MARK.2's entry re-post loop is gone)
+def _again(b, n, path_t=None):
+    """n more enter() calls of the same fire, one tick apart (the plan keeps asking)."""
+    out = []
+    for _ in range(n):
+        CLOCK.sleep(15.0)
+        with bind(b, EE):
+            q = CLOCK.market.quote(CLOCK.t)
+            out.append(EE.EntryEngine(paper_trading=False)._place_single_leg(signal(contract(q[0], q[1])), 1))
+    return out
+
+
 def m1():
     _setup()
     b = CountingBroker()
     r = enter(b, [(0, 3.40, 3.50)])
+    more = _again(b, 3)
     p = posts(b)
-    gaps = [round(b.post_t[i + 1] - b.post_t[i], 2) for i in range(len(b.post_t) - 1)]
-    ok = (r == (None, "", 0) and p and p[0] == 3.45 and all(x == 3.45 for x in p) and 2 <= len(p) <= MO.MAX_ORDERS_PER_TICK
-          and all(t == "Limit" for t in b.types) and all(1.9 <= g <= 4.6 for g in gaps) and b.working() == [])
-    check("M1a a Runaway entry on 3.40/3.50 posts the mark 3.45 first (no opener), re-posts 3.45 at once (~2-4 s apart), "
-          "LIMIT only, <= MAX_ORDERS_PER_TICK per call, nothing left working", ok, f"posts {p} gaps {gaps} ret {r}")
+    check("M1a (r184) a Runaway entry on a still 3.40/3.50 posts ONE LIMIT at the led price (no underlying: the "
+          "arrival ask + q90 of premium, up to the tick), it RESTS (still working) and three more asks of the same fire post nothing",
+          r == (None, "", 0) and p == [_led(3.40, 3.50)] and b.types == ["Limit"] and len(b.working()) == 1
+          and all(x == (None, "", 0) for x in more), f"posts {p} ret {r} more {more} working {b.working()}")
     _setup()
     b = CountingBroker()
     enter(b, [(0, 3.40, 3.50)], strategy="PARK", start_et=_dt.datetime(2026, 12, 4, 11, 1, 5, tzinfo=_ET))
-    check("M1b a PARK entry likewise posts 3.45 first and only 3.45", posts(b) and set(posts(b)) == {3.45},
-          f"posts {posts(b)}")
+    check("M1b a PARK entry likewise posts ONE order at the same led price", posts(b) == [_led(3.40, 3.50)], f"posts {posts(b)}")
     _setup()
     b = CountingBroker()
-    r = enter(b, [(0, 3.40, 3.50), (5.0, 3.44, 3.45)], touch="buy")
-    check("M1c a fill at the mark ends the call and books the broker's price (3.45 bought when the ask comes to it)",
-          r[0] == 3.45 and r[2] == 1 and b.position(OCC) == 1 and len(b.filled()) == 1, f"ret {r} posts {posts(b)}")
+    r = enter(b, [(0, 3.40, 3.55), (5.0, 3.44, 3.50)], touch="buy")
+    more = _again(b, 1)
+    check("M1c the resting order filled by the market (the ask comes to it later) is booked at the broker's price on the "
+          "next ask of the fire",
+          r[0] is None and more[0][0] == _led(3.40, 3.55) and more[0][2] == 1 and b.position(OCC) == 1
+          and posts(b) == [_led(3.40, 3.55)],
+          f"ret {r} more {more} posts {posts(b)}")
 
 
 # ── M2 ───────────────────────────────────────────────────────────────────────
@@ -354,9 +379,10 @@ def m2():
     _setup()
     b = CountingBroker()
     enter(b, [(0, 3.40, 3.50), (1.0, 3.45, 3.55), (3.0, 3.50, 3.60)])
+    _again(b, 2)
     p = posts(b)
-    check("M2a entry on a tape moving up re-posts at each new mark: 3.45, 3.50, 3.55", p[:3] == [3.45, 3.50, 3.55],
-          f"posts {p} at {b.post_t}")
+    check("M2a (r184) entry on a tape moving up is NEVER re-priced: one order (3.50), nothing chases 3.55 / 3.60",
+          p == [_led(3.40, 3.50)], f"posts {p} at {b.post_t}")
     _setup(EXIT_ET)
     b = CountingBroker()
     rec = record()
@@ -374,7 +400,7 @@ def m3():
     with bind(b, EE):
         r = EE.EntryEngine(paper_trading=False)._place_single_leg(signal(contract(3.40, 3.50)), 1)
     check("M3a entry: a row 10 s old on a silent store posts NOTHING after the re-reads, with zero broker calls",
-          r == (None, "", 0) and b.calls() == 0 and abs(CLOCK.t - MO.MARK_QUOTE_REREADS * MO.MARK_REREAD_SLEEP_S) < 1e-6,
+          r == (None, "", 0) and b.calls() == 0 and CLOCK.t <= LE.FRESH_WAIT_S + LE.FRESH_POLL_S + 1e-6,
           f"ret {r} calls {b.n} t {CLOCK.t}")
 
     _setup()
@@ -393,7 +419,7 @@ def m3():
             EE.EntryEngine(paper_trading=False)._place_single_leg(signal(contract(3.40, 3.50)), 1)
         finally:
             EE.EntryEngine._walk_budget_s = _wb
-    check("M3b the same row turning fresh at the first re-read (0.5 s) posts 3.45", posts(b)[:1] == [3.45],
+    check("M3b the same row turning fresh at 0.5 s (inside the 1 s wait) posts its led price 3.50", posts(b)[:1] == [_led(3.40, 3.50)],
           f"posts {posts(b)}")
 
     _setup()
@@ -407,8 +433,9 @@ def m3():
             EE.EntryEngine(paper_trading=False)._place_single_leg(signal(contract(3.40, 3.50)), 1)
         finally:
             EE.EntryEngine._walk_budget_s = _wb
-    check("M3c an unchanged row (10 s) on a LIVE stream (another row fresh) is accepted: posts 3.45",
-          posts(b)[:1] == [3.45], f"posts {posts(b)}")
+    check("M3c (r184) an unchanged row 10 s old is REFUSED for an entry even on a live store (the contract's own newest "
+          "quote is over lead_entry.QUOTE_HARD_CAP_S): nothing posts, zero broker calls",
+          posts(b) == [] and b.calls() == 0, f"posts {posts(b)} calls {b.n}")
 
     _setup(EXIT_ET)
     b = CountingBroker()
@@ -478,8 +505,21 @@ def _paper_posted(fn):
 
 
 def _paper_in(bid, ask):
+    """r184: the price of the ONE paper entry order (it rests: read from entry_engine._RESTING, or its row if it ended)."""
     set_quote(STREAM, bid, ask)
-    return _paper_posted(lambda: EE.EntryEngine(paper_trading=True)._place_single_leg(signal(contract(bid, ask)), 1))
+    got = []
+    _paper_posted(lambda: got.append(EE.EntryEngine(paper_trading=True)._place_single_leg(signal(contract(bid, ask)), 1)))
+    rs = list(EE._RESTING.values())
+    if rs:
+        return round(rs[0].limit, 4)
+    return got[0][0] if got and got[0][0] is not None else None
+
+
+def _led(bid, ask):
+    from types import SimpleNamespace as _NS
+    bk = _NS(sym=STREAM, bid=bid, ask=ask, q_rx=CLOCK.time(), delta=0.0, gamma=0.0, known=CLOCK.time(), u=None,
+             u_rx=None, u_at_q=None, v=0.0, ov=0.0)
+    return LE.led_price(bk, CLOCK.time(), "SOFI")[0]
 
 
 def _paper_out(bid, ask, reason, mark):
@@ -501,8 +541,8 @@ def m5():
     b2 = CountingBroker()
     close_passes(b2, record(), "hard_stop_20% pnl=-30.0%", 1, [(0, 0.07, 0.08)])
     live_out = posts(b2)[0] if posts(b2) else None
-    check("M5a paper posts what live posts: entry 0.06/0.07 -> paper 0.07 = live 0.07; close 0.07/0.08 -> paper 0.07 = "
-          "live 0.07", paper_in == live_in == 0.07 and paper_out == live_out == 0.07,
+    check("M5a paper posts what live posts: entry 0.06/0.07 -> paper 0.07 = live 0.07 (r184: the led one-shot); close "
+          "0.07/0.08 -> paper 0.07 = live 0.07", paper_in == live_in == 0.07 and paper_out == live_out == 0.07,
           f"entry paper {paper_in} live {live_in}; close paper {paper_out} live {live_out}")
     bad = []
     for bid, ask in ((0.00, 0.05), (0.06, 0.07), (0.07, 0.08), (1.00, 1.01), (2.98, 3.03), (3.40, 3.50), (12.31, 12.48)):
@@ -511,7 +551,7 @@ def m5():
         b = CountingBroker()
         enter(b, [(0, bid, ask)])
         lp = posts(b)[0] if posts(b) else None
-        ml = MO.mark_limit(bid, ask, "buy", "SOFI")
+        ml = _led(bid, ask)                                     # r184: entries post lead_entry.led_price
         if not (pp == lp == ml):
             bad.append(("buy", bid, ask, pp, lp, ml))
         _setup(EXIT_ET)
@@ -522,7 +562,8 @@ def m5():
         ms = MO.mark_limit(bid, ask, "sell", "SOFI")
         if not (po == lo == ms):
             bad.append(("sell", bid, ask, po, lo, ms))
-    check("M5b over a sweep of quotes, buy and sell: paper's posted price == live's posted price == mark_limit", not bad,
+    check("M5b over a sweep of quotes: paper's posted price == live's posted price == lead_entry.led_price (buy) / "
+          "mark_limit (sell)", not bad,
           f"{bad}")
 
 
@@ -537,8 +578,8 @@ def m6():
     b = CountingBroker()
     enter(b, [(0, 0.06, 0.07)])
     ladder_entry = posts(b)
-    check("M6a SOFI 12-04 09:49:33: the entry BUY on 0.06/0.07 posts 0.07 at once (r177's ladder: 0.06, the opener)",
-          mark_entry[:1] == [0.07] and set(mark_entry) == {0.07} and ladder_entry[:1] == [0.06],
+    check("M6a SOFI 12-04 09:49:33: the entry BUY on 0.06/0.07 posts 0.07 at once, ONE order (r177's ladder: 0.06, the "
+          "opener)", mark_entry == [0.07] and ladder_entry[:1] == [0.06],
           f"mark {mark_entry} ladder {ladder_entry}")
     _setup(EXIT_ET)
     b = CountingBroker()
@@ -590,27 +631,18 @@ def m7():
 
 # ── M8 ───────────────────────────────────────────────────────────────────────
 def m8():
-    res = {}
-    for mode in ("ok", "pending"):
-        _setup()
-        b = CountingBroker()
-        b.cancel_mode = mode
-
-        class Settle(Market):
-            def step(self, t):
-                super().step(t)
-                for oid in self.b.working():
-                    if self.b.order(oid).status == OC.OrderStatus.CANCEL_REQUESTED:
-                        self.b.set_status(oid, "Cancelled")
-        with bind(b, EE):
-            CLOCK.market = Settle(b, [(0, 3.40, 3.50)])
-            EE.EntryEngine(paper_trading=False)._place_single_leg(signal(contract(3.40, 3.50)), 1)
-        k = b.n["place"]
-        res[mode] = (k, dict(b.n))
-    ok = all(1 <= k <= MO.MAX_ORDERS_PER_TICK and n["delete"] == k and n["get_order"] <= 4 * k and n["balances"] == 1
-             and n["live_orders"] == 0 and n["positions"] == 0 for k, n in res.values())
-    check("M8a entry, static book (instant and pending cancels): per order one place, one cancel, <= 4 status reads; "
-          "ONE balance read per call; <= MAX_ORDERS_PER_TICK orders; no other call", ok, f"{res}")
+    _setup()
+    b = CountingBroker()
+    with bind(b, EE):
+        CLOCK.market = Market(b, [(0, 3.40, 3.50)])
+        EE.EntryEngine(paper_trading=False)._place_single_leg(signal(contract(3.40, 3.50)), 1)
+    n1 = dict(b.n)
+    _again(b, 2)
+    check("M8a (r184) entry: ONE place, ONE balance read, one status read per ask of the fire, no cancel while it rests, "
+          "no book / position read",
+          n1["place"] == 1 and n1["balances"] == 1 and n1["get_order"] == 1 and n1["delete"] == 0
+          and b.n["place"] == 1 and b.n["get_order"] == 3 and b.n["live_orders"] == 0 and b.n["positions"] == 0,
+          f"{n1} then {b.n}")
     _setup(EXIT_ET)
     b = CountingBroker()
     close_passes(b, record(), "runaway_fizzle: x", 1, [(0, 0.30, 0.32)])
@@ -624,8 +656,9 @@ def m8():
     with bind(b, EE):
         CLOCK.market = Market(b, [(0, 3.40, 3.50), (5.0, 3.60, 3.70)])
         EE.EntryEngine(paper_trading=False)._place_single_leg(signal(contract(3.40, 3.50)), 1)
-    check("M8c a re-post that needs more than the call's balance read covered re-reads it once (3.45 -> 3.65: two "
-          "reads), never one per order", b.n["balances"] == 2 and b.n["place"] >= 3, f"{b.n} posts {posts(b)}")
+    _again(b, 2)
+    check("M8c (r184) the market moving away never re-prices the resting order (3.50 stays, no second post, one "
+          "balance read)", b.n["balances"] == 1 and b.n["place"] == 1 and posts(b) == [_led(3.40, 3.50)], f"{b.n} posts {posts(b)}")
 
 
 # ── M9 ───────────────────────────────────────────────────────────────────────

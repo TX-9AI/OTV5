@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-tests/check_column_readers.py  v5.1
+tests/check_column_readers.py  v5.2
+v5.2  2026-12-10  OTV5 r184 (LEAD.1) — C6 follows the post-fill block into main._post_entry_fill (shared with a resting
+      one-shot fill): enter() is followed by _post_entry_fill, which calls _capture_fire_snapshot.
 v5.1  2026-12-04  OTV5 r181 (PAPER.1) — this check's paper fixtures pin the pre-r181 INSTANT paper fill
       (execution/paper_fill.INSTANT = True, set right after the sys.path insert): since r181 a paper order fills only
       when the market reaches its price (tests/check_paper_strict.py). Every assertion is unchanged.
@@ -228,17 +230,24 @@ def main():
           not probs, "; ".join(probs))
 
     # ── C6 the join's writer is wired into the entry path ───────────────────────────────────────────────────────
+    # r184 (LEAD.1): the post-fill block moved into _post_entry_fill (shared with a resting one-shot fill), called
+    # by _execute_entry_signal after entry_eng.enter; _capture_fire_snapshot is inside it.
     tree = ast.parse(open(os.path.join(ROOT, "main.py"), encoding="utf-8").read())
     fn = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_execute_entry_signal"), None)
+    pf = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_post_entry_fill"), None)
     enter_ln = hook_ln = None
     for n in ast.walk(fn) if fn is not None else ():
         if isinstance(n, ast.Call):
             if isinstance(n.func, ast.Attribute) and n.func.attr == "enter":
                 enter_ln = enter_ln or n.lineno
-            if isinstance(n.func, ast.Name) and n.func.id == "_capture_fire_snapshot":
+            if isinstance(n.func, ast.Name) and n.func.id in ("_capture_fire_snapshot", "_post_entry_fill") \
+                    and enter_ln is not None and n.lineno > enter_ln:
                 hook_ln = hook_ln or n.lineno
-    check("C6 _execute_entry_signal calls _capture_fire_snapshot after entry_eng.enter",
-          enter_ln is not None and hook_ln is not None and hook_ln > enter_ln, f"enter@{enter_ln} hook@{hook_ln}")
+    in_pf = pf is not None and any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+                                   and n.func.id == "_capture_fire_snapshot" for n in ast.walk(pf))
+    check("C6 _execute_entry_signal calls _capture_fire_snapshot (r184: through _post_entry_fill) after entry_eng.enter",
+          enter_ln is not None and hook_ln is not None and hook_ln > enter_ln and in_pf,
+          f"enter@{enter_ln} hook@{hook_ln} in _post_entry_fill={in_pf}")
 
     print("\n%s — %d checks, %d failed" % ("GREEN" if not FAILED else "RED", len(RAN), len(FAILED)))
     if FAILED:

@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_paper_strict.py  v5.0
+tests/check_paper_strict.py  v5.1
+v5.1  2026-12-10  OTV5 r184 (LEAD.1) — P1 drives paper_fill.rest directly (a mark plan's entry is one led resting order
+      now) and adds P1c (REC-20261208-6: SPX 12-08 09:51:04, the priced-on quote never fills its own order) and P1d (the
+      same for a sale); P3c / P5c / P6a / P9a read the ONE resting entry (filled on a post-time quote, booked by
+      tend_resting); P4a re-pins _place_single_leg and mark_order.py (named r184 changes); P4b: the live entry posts once.
 v5.0  2026-12-04  OTV5 r181 (PAPER.1) — new. PAPER FILLS ONLY WHEN THE MARKET REACHES THE POSTED PRICE (REC-20261204-4,
       approved 2026-12-04: "the paper engine fills only when the opposite quote reaches the posted price ... so paper
       misses where live misses").
@@ -127,6 +131,7 @@ def _fills(side, lim, bid, ask):
 
 def setup(start=H.ENTRY_ET):
     H._setup(start)
+    H.CLOCK.market = None
     c = _qs_table()
     c.execute("DELETE FROM quote_series")
     c.commit()
@@ -213,29 +218,49 @@ def run(fn):
         check(f"{fn.__name__.upper()} raised", False, f"{type(exc).__name__}: {exc}")
 
 
-# ── P1 ───────────────────────────────────────────────────────────────────────
+# ── P1 ── (r184: driven through paper_fill.rest itself - a mark plan's entry is now ONE led resting order)
+class _Tick:
+    """A tape for paper_fill.rest: quote_series events (arrival t, bid, ask) stored as the clock passes them."""
+    def __init__(self, path):
+        self.path, self.done = sorted(path), set()
+        self.step(H.CLOCK.t)
+
+    def step(self, t):
+        for k, (t0, b, a) in enumerate(self.path):
+            if k not in self.done and t >= t0 - 1e-9:
+                c = _qs_table()
+                c.execute("INSERT OR REPLACE INTO quote_series (streamer_symbol, ts_epoch, bid_price, ask_price) "
+                          "VALUES (?,?,?,?)", (STREAM, H.CLOCK.base + t0, b, a))
+                c.commit()
+                c.close()
+                self.done.add(k)
+
+
+def _rest(side, posted, path, q_at_post, deadline=2.0):
+    H.CLOCK.market = _Tick(path)
+    out = PF.rest(side, posted, q_at_post, deadline, streamer_symbol=STREAM, clock=H.CLOCK)
+    if not out.filled and out.window is not None:
+        out = PF.settle(out.window, H.CLOCK, wait=True) or out
+    return out
+
+
 def p1():
     setup()
-    m0 = last_id()
-    r = paper_enter([(0, 3.40, 3.50)])
-    rows = rows_since(m0)
-    check("P1a a paper BUY at 3.45 on a static 3.40 / 3.50 book does NOT fill (no booking at its own price)",
-          r[0] is None and r[2] == 0, f"returned {r}")
-    check("P1b every paper order posted 3.45 (the mark) and recorded filled = 0, at least two orders this tick",
-          len(rows) >= 2 and all(x["posted"] == 3.45 and x["filled"] == 0 for x in rows),
-          f"{[(x.get('posted'), x.get('filled')) for x in rows]}")
+    o = _rest("buy", 3.45, [(-1.0, 3.40, 3.50), (0.5, 3.40, 3.50), (1.5, 3.40, 3.50)], (3.40, 3.50))
+    check("P1a a paper BUY at 3.45 on a static 3.40 / 3.50 book does NOT fill", not o.filled, f"{o}")
     setup()
-    m0 = last_id()
-    r = paper_enter([(0, 3.40, 3.50), (6, 3.40, 3.45)])
-    rows = rows_since(m0)
-    hit = [x for x in rows if x["filled"] == 1]
-    t_hit = (hit[0]["post_epoch"] + hit[0]["seconds_to_fill"] - H.CLOCK.base) if hit else None
-    check("P1c the ask coming down to 3.45 fills the resting 3.45 at 3.45 (not before: the first order missed, the fill "
-          "is at or after the quote that reached it, t = 6 s)",
-          r[0] == 3.45 and r[2] == 1 and rows and rows[0]["filled"] == 0 and len(hit) == 1
-          and hit[0]["fill_ask"] == 3.45 and t_hit is not None and t_hit >= 6.0 - 1e-6,
-          f"returned {r}; rows {[(x['posted'], x['filled'], x['seconds_to_fill'], x['fill_ask']) for x in rows]}; "
-          f"t_hit {t_hit}")
+    o = _rest("buy", 3.45, [(-1.0, 3.40, 3.50), (1.2, 3.40, 3.45)], (3.40, 3.50))
+    check("P1b the ask coming down to 3.45 at +1.2 s fills it at 3.45, 1.2 s after the post",
+          o.filled and abs(o.seconds - 1.2) < 1e-6 and o.fill_ask == 3.45, f"{o}")
+    setup()
+    o = _rest("buy", 10.60, [(-1.8, 10.50, 10.60), (-0.55, 10.60, 10.80), (2.4, 10.50, 10.60)], (10.50, 10.60))
+    check("P1c REC-20261208-6, SPX 12-08 09:51:04: a buy 10.60 priced on the 1.8 s old 10.50 / 10.60 does NOT fill on that "
+          "quote (the stream showed 10.60 / 10.80 at -0.55 s; nothing <= 10.60 until +2.4 s, after its 2 s rest)",
+          not o.filled, f"{o}")
+    setup()
+    o = _rest("sell", 1.00, [(-0.5, 1.00, 1.20)], (1.00, 1.20))
+    check("P1d (exits too) a sale at the bid does not fill on the quote it was priced on - only on one received after",
+          not o.filled, f"{o}")
 
 
 # ── P2 ───────────────────────────────────────────────────────────────────────
@@ -280,9 +305,13 @@ def p3():
     m0 = last_id()
     pr = paper_enter([(0, 0.06, 0.07)])
     prow = rows_since(m0)
-    check("P3c under MARK.2 the same entry posts 0.07 and fills at once (seconds_to_fill 0)",
-          pr[0] == 0.07 and len(prow) == 1 and prow[0]["filled"] == 1 and prow[0]["seconds_to_fill"] == 0.0,
-          f"{pr} {[(x['posted'], x['filled'], x['seconds_to_fill']) for x in prow]}")
+    H.CLOCK.sleep(15.0)
+    got = EE.EntryEngine(paper_trading=True).tend_resting()
+    prow = rows_since(m0)
+    check("P3c (r184) under the one-shot the same entry posts ONE order at 0.07 and fills on the first quote received "
+          "after its post (booked on the next tick)",
+          pr[0] is None and len(got) == 1 and len(prow) == 1 and prow[0]["posted"] == 0.07 and prow[0]["filled"] == 1,
+          f"{pr} got {len(got)} {[(x['posted'], x['filled'], x['seconds_to_fill']) for x in prow]}")
     setup(H.EXIT_ET)
     res = paper_close(H.record(), "hard_stop_20% pnl=-30.0%", [(0, 0.07, 0.08)])
     check("P3d the 09:51:22 hard_stop close on 0.07 / 0.08 posts 0.07 and fills at 0.07",
@@ -294,7 +323,7 @@ LIVE_DIGESTS = {   # r179 f15ed5e: sha256(source)[:16]. A deliberate later LIVE 
     "EntryEngine._fresh_quote": "6dfffabbc2e59651",
     "EntryEngine._mark_quote": "9e71938277e4b48d",
     "EntryEngine._page_if_working": "40ccfbbf91fc28a9",
-    "EntryEngine._place_single_leg": "29eeb821952dff8a",
+    "EntryEngine._place_single_leg": "97350172c09d0706",    # r184 (LEAD.1) re-pin: a mark plan's entry -> _oneshot_entry
     "EntryEngine._suspect_booking": "a1e0391f48604276",
     "EntryEngine._walk_done": "33b740f1d4c39198",
     "EntryEngine._walk_price": "bd4f6e3bece0b396",
@@ -316,7 +345,7 @@ LIVE_DIGESTS = {   # r179 f15ed5e: sha256(source)[:16]. A deliberate later LIVE 
     "execution/buying_power.py": "dab95d6995e90f8a",
     "execution/entry_ladder.py": "4cdea9ea89e606d4",
     "execution/ladder_registry.py": "2ded5d4517b99793",
-    "execution/mark_order.py": "c69b2c7f2d7b8149",
+    "execution/mark_order.py": "6e81cc4cf8139fb7",           # r184 (LEAD.1) re-pin: stream_epoch = known_through
     "execution/order_confirm.py": "ab82a59a2801116a",
     "execution/order_guard.py": "1f6390faab844d2d",
     "execution/tick_size.py": "5a92b2650cc24b77",
@@ -380,8 +409,10 @@ def p4():
                              via_place=True)
     finally:
         PF.rest, PF.record, PF.strict_fills = saved
-    check("P4b a live entry and a live close run with paper_fill raising and never reach it (filled 3.45 / 1.10)",
-          r[0] == 3.45 and res and res[-1].confirmed and res[-1].fill_price == 1.10, f"entry {r} close {res}")
+    check("P4b a live entry (r184: one led order, resting) and a live close run with paper_fill raising and never reach "
+          "it (entry posted once; close filled 1.10)",
+          len(b.placed_prices) == 1 and res and res[-1].confirmed and res[-1].fill_price == 1.10,
+          f"entry {r} posts {b.placed_prices} close {res}")
     setup()
     b = H.CountingBroker()
     paper_enter([(0, 3.40, 3.50), (6, 3.40, 3.45)], broker=b)
@@ -423,14 +454,14 @@ def p5():
         setup()
         m0 = last_id()
         pr = paper_enter(tape)
-        pp = [x["posted"] for x in rows_since(m0)]
+        pp = [x["posted"] for x in rows_since(m0)] or [round(x.limit, 4) for x in EE._RESTING.values() if x.rk[0] == "P"]
         setup()
         lr, lb = live_enter(tape)
         lp = H.posts(lb)
-        if pp != lp or (pr[0], pr[2]) != (lr[0], lr[2]):
+        if pp != lp or len(lp) != 1:
             bad.append((name, pp, pr[:1] + pr[2:], lp, lr[:1] + lr[2:]))
-    check("P5c entries: on every tape paper posts live's prices and fills / misses as live (static, falling ask, "
-          "one-tick, running away, late)", not bad, f"{bad}")
+    check("P5c entries (r184): on every tape paper and live post the SAME ONE led price (static, falling ask, one-tick, "
+          "running away, late)", not bad, f"{bad}")
     tapes_out = {"static wide": [(0, 1.00, 1.20)], "rising bid": [(0, 1.00, 1.20), (6, 1.10, 1.20)],
                  "one-tick": [(0, 0.07, 0.08)], "falling": [(0, 0.30, 0.32), (4, 0.27, 0.29), (8, 0.24, 0.26)]}
     bad = []
@@ -455,6 +486,8 @@ def p6():
     setup()
     m0 = last_id()
     paper_enter([(0, 3.40, 3.50), (6, 3.40, 3.45)])
+    H.CLOCK.sleep(15.0)
+    EE.EntryEngine(paper_trading=True).tend_resting()           # r184: the resting order is read on the next tick
     setup(H.EXIT_ET)
     rec = H.record()
     paper_close(rec, "runaway_fizzle: x", [(0, 1.00, 1.20), (6, 1.10, 1.20)])
@@ -465,10 +498,9 @@ def p6():
             "filled", "deadline_s", "n", "order_id", "side", "pricing")
     ok_e = ent and all(all(x.get(k) is not None for k in need) for x in ent) and ent[0]["bid_at_post"] == 3.40 \
         and ent[0]["ask_at_post"] == 3.50 and ent[-1]["filled"] == 1 and ent[-1]["seconds_to_fill"] is not None \
-        and ent[0]["seconds_to_fill"] is None and ent[0]["order_id"].startswith("PAPER-") and ent[0]["side"] == "buy" \
+        and ent[0]["order_id"].startswith("PAPER-") and ent[0]["side"] == "buy" \
         and ent[0]["strategy"] == "RunawayContinuation" and ent[0]["option_symbol"] == H.OCC \
-        and ent[0]["pricing"] == "mark" and ent[0]["deadline_s"] == 2.0 and [x["n"] for x in ent] == list(
-            range(1, len(ent) + 1))
+        and ent[0]["pricing"] == "mark" and len(ent) == 1 and ent[0]["n"] == 1 and "lead:" in ent[0]["quote_why"]
     ok_x = ext and ext[-1]["trade_id"] == rec["trade_id"] and ext[-1]["reason"] == "runaway_fizzle: x" \
         and ext[-1]["side"] == "sell" and ext[-1]["filled"] == 1 and ext[-1]["fill_bid"] == 1.10
     check("P6a one paper_orders row per paper order: posted, quote at post, filled, seconds to fill, the fill quote, "
@@ -556,15 +588,17 @@ def p9():
     m0 = last_id()
     b = H.CountingBroker()
     with H.bind(b, EE):
-        H.CLOCK.market = LaggedTape([(0, 3.40, 3.50), (1.0, 3.40, 3.45), (1.8, 3.40, 3.50)])
+        H.CLOCK.market = LaggedTape([(0, 3.40, 3.50), (1.0, 3.40, 3.45), (1.8, 3.40, 3.70)])
+        lim = H._led(3.40, 3.50) if hasattr(H, "_led") else None
         r = EE.EntryEngine(paper_trading=True)._place_single_leg(H.signal(H.contract(3.40, 3.50)), 1)
+        H.CLOCK.sleep(15.0)
+        got = EE.EntryEngine(paper_trading=True).tend_resting()
     rows = rows_since(m0)
-    check("P9a a brief touch the feed stores late (ask 3.45 from 1.0 to 1.8 s, stored 1.5 s later) still fills the order "
-          "it reached - the first, at 3.45, 1.0 s after its post - and the order paper had re-posted meanwhile never "
-          "existed (one row)",
-          r[0] == 3.45 and len(rows) == 1 and rows[0]["filled"] == 1 and rows[0]["n"] == 1
+    check("P9a a touch the feed stores late (stored 1.5 s after it arrived) still fills the ONE resting order at its first "
+          "post-time quote, 1.0 s after the post; one row; booked on the next tick",
+          r[0] is None and len(got) == 1 and len(rows) == 1 and rows[0]["filled"] == 1 and rows[0]["posted"] == lim
           and abs((rows[0]["seconds_to_fill"] or -1) - 1.0) < 1e-6,
-          f"{r} rows {[(x['n'], x['posted'], x['filled'], x['seconds_to_fill']) for x in rows]}")
+          f"{r} got {len(got)} rows {[(x['n'], x['posted'], x['filled'], x['seconds_to_fill']) for x in rows]}")
     setup(H.EXIT_ET)
     RP.PRICING = "ladder"
     m0 = last_id()
