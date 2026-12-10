@@ -1,5 +1,16 @@
 """
-execution/paper_fill.py  v5.1
+execution/paper_fill.py  v5.2
+v5.2  2026-12-10  OTV5 r186 (PAPER.2) — A MARKETABLE PAPER ORDER FILLS AT THE MARKET, NOT AT ITS LIMIT. r185's one-shot
+      entry posts the predicted arrival ask plus a q90 cushion, so its limit is usually ABOVE the ask; v5.1 booked the
+      fill at the posted limit, overstating cost (12-10: QQQ limit 2.40 vs ask 2.33 at the fill, UNH 3.90 vs 3.70, TSLA
+      5.35 vs 5.15, GOOGL 3.60 vs 3.35). An exchange fills a marketable buy limit at the best ask (never above the
+      limit) and a marketable sell at the best bid (never below it). fill_price(): a buy fills at min(limit, ask), a
+      sell at max(limit, bid), of THE QUOTE THAT TRIGGERS THE FILL (the first quote received after the post that
+      reaches the limit - first_touch, unchanged). Every outcome carries .fill_price (rest, settle; entries and exits
+      alike); the engines book it instead of the posted price. Unchanged: the trigger (strict_fills), post-time-only
+      quotes, freshness, no fill while the ask is above the limit, whole-or-nothing fills. paper_orders unchanged:
+      posted is the limit, fill_bid / fill_ask the triggering quote, and the fill price (= min(posted, fill_ask) /
+      max(posted, fill_bid)) is in detail ("paper strict fill @ <fill> (limit <posted>; ...)").
 v5.1  2026-12-10  OTV5 r184 (LEAD.1; REC-20261208-6, approved 2026-12-08) — A PAPER ORDER MATCHES ONLY QUOTES RECEIVED AT
       OR AFTER ITS POST. SPX 2026-12-08 09:51:04: a buy 10.60 "filled at the post" against the 1.8 s old 10.50 / 10.60 it
       was priced on while the stream already showed 10.60 / 10.80 (nothing <= 10.60 until +2.4 s). rest() no longer
@@ -14,9 +25,9 @@ v5.0  2026-12-04  OTV5 r181 (PAPER.1) — new. PAPER FILLS ONLY WHEN THE MARKET 
       book the PRICE live posts; this makes paper fill only when the market actually trades through that price.
 
 THE RULE (every paper order: entries and exits, every strategy, single leg):
-  * a BUY posted at P fills, at P, only when an ASK <= P is seen at or after the post; a SELL posted at P fills, at P,
-    only when a BID >= P is seen at or after the post - strict_fills(). The fill price is the posted price, never
-    better (no price improvement is modelled).
+  * a BUY posted at P fills only when an ASK <= P is seen at or after the post; a SELL posted at P fills only when a
+    BID >= P is seen at or after the post - strict_fills(). v5.2 (r186): the fill price is that triggering quote's
+    ask (buy) / bid (sell), capped at P - fill_price(): min(P, ask) / max(P, bid). (v5.0 / v5.1 booked P itself.)
   * the quotes are the stream live prices on: the quote the order was priced on (the quote at the post), then every
     Quote event the candle feed stored for that contract after the post (feed_store.db quote_series, the full-fidelity
     tape, ts_epoch = the event's arrival) and its chain_marks row. Local reads only - no broker call, ever.
@@ -92,6 +103,23 @@ def strict_fills(side: str, posted, bid, ask) -> bool:
     return b > 0 and b >= p - STRICT_EPS
 
 
+def fill_price(side: str, posted, bid, ask) -> float:
+    """v5.2 (r186) THE PAPER FILL PRICE of a quote that strict_fills: a buy at min(posted, ask), a sell at
+    max(posted, bid) - a marketable limit fills at the touch, never worse than its limit. Unreadable / non-positive
+    touch: the posted price (strict_fills never passes such a quote)."""
+    sd = str(side or "").strip().lower()
+    if sd not in ("buy", "sell"):
+        raise ValueError("fill_price: side must be 'buy' or 'sell', got %r" % (side,))
+    p = float(posted)
+    try:
+        t = float(ask if sd == "buy" else bid)
+    except (TypeError, ValueError):
+        return p
+    if not (t == t) or t <= 0:
+        return p
+    return round(min(p, t), 4) if sd == "buy" else round(max(p, t), 4)
+
+
 def first_touch(side: str, posted, quotes) -> Optional[Tuple[float, float, float]]:
     """The first (ts, bid, ask) in time order that strict_fills, or None."""
     for q in sorted(quotes, key=lambda r: float(r[0])):
@@ -164,10 +192,11 @@ def flushed_through(db_path: Optional[str] = None) -> float:
     return best
 
 
-def _filled(posted, t_post, ts, b, a, how) -> SimpleNamespace:
+def _filled(side, posted, t_post, ts, b, a, how) -> SimpleNamespace:
+    px = fill_price(side, posted, b, a)
     return SimpleNamespace(filled=True, seconds=round(max(0.0, float(ts) - float(t_post)), 3), fill_bid=b, fill_ask=a,
-                           detail=f"paper strict fill @ {float(posted):.2f} ({how})", t_post=t_post, window=None,
-                           prior_hit=None)
+                           fill_price=px, detail=f"paper strict fill @ {px:.2f} (limit {float(posted):.2f}; {how})",
+                           t_post=t_post, window=None, prior_hit=None)
 
 
 def settle(window, clock=None, wait: bool = True, db_path: Optional[str] = None) -> Optional[SimpleNamespace]:
@@ -187,7 +216,7 @@ def settle(window, clock=None, wait: bool = True, db_path: Optional[str] = None)
                                                                  db_path))
     if hit is None:
         return None
-    return _filled(window.posted, window.t_post, hit[0], hit[1], hit[2],
+    return _filled(window.side, window.posted, window.t_post, hit[0], hit[1], hit[2],
                    f"reached before the cancel: {hit[1]:.2f} / {hit[2]:.2f}")
 
 
@@ -205,7 +234,8 @@ def rest(side: str, posted: float, quote_at_post: Tuple[float, float], deadline_
     order's unsettled window: if a quote that reached IT turns up during this rest, live would have filled that order
     in its cancel race and never posted this one - the outcome says so (prior_hit) and this order did not exist.
 
-    Returns SimpleNamespace(filled, seconds, fill_bid, fill_ask, detail, t_post, window, prior_hit). `clock` supplies
+    Returns SimpleNamespace(filled, seconds, fill_bid, fill_ask, detail, t_post, window, prior_hit) and, on a fill,
+    fill_price (v5.2: min(posted, ask) for a buy / max(posted, bid) for a sell, of the triggering quote). `clock` supplies
     monotonic / time / sleep (the calling engine's `time`, so a test's fake clock drives both); `reread` is the
     current quote when the contract has no streamer symbol (each read sees it as a quote arriving at that instant)."""
     clk = clock if clock is not None else _time
@@ -240,7 +270,7 @@ def rest(side: str, posted: float, quote_at_post: Tuple[float, float], deadline_
                 _warn_once("reread", exc)
         hit = first_touch(side, posted, qs)
         if hit is not None:
-            return _filled(posted, t_post, hit[0], hit[1], hit[2],
+            return _filled(side, posted, t_post, hit[0], hit[1], hit[2],
                            f"the market reached it: {hit[1]:.2f} / {hit[2]:.2f}")
         if float(clk.monotonic()) >= deadline:
             break

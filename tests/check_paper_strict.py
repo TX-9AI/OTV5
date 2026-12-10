@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_paper_strict.py  v5.1
+tests/check_paper_strict.py  v5.2
+v5.2  2026-12-10  OTV5 r186 (PAPER.2) — P9b: the ladder close (a SELL posted 1.15, touched by a 1.20 bid) is booked at
+      max(posted, the triggering bid) = 1.20 (paper_fill v5.2: a marketable order fills at the touch), not at 1.15; the
+      paper_orders row keeps posted = 1.15 and fill_bid = 1.20.
 v5.1  2026-12-10  OTV5 r184 (LEAD.1) — P1 drives paper_fill.rest directly (a mark plan's entry is one led resting order
       now) and adds P1c (REC-20261208-6: SPX 12-08 09:51:04, the priced-on quote never fills its own order) and P1d (the
       same for a sale); P3c / P5c / P6a / P9a read the ONE resting entry (filled on a post-time quote, booked by
@@ -610,8 +613,9 @@ def p9():
     RP.PRICING = "mark"
     rows = rows_since(m0)
     check("P9b the last order of a pass is settled before the pass ends: a ladder close's 8 s order touched at 7.5 s "
-          "(stored at 9 s) is booked filled at its posted price",
-          res.confirmed and len(rows) == 1 and rows[0]["filled"] == 1 and res.fill_price == rows[0]["posted"]
+          "(stored at 9 s) is booked filled at max(posted, the triggering bid) (r186: the touch, never under the limit)",
+          res.confirmed and len(rows) == 1 and rows[0]["filled"] == 1
+          and abs(res.fill_price - max(rows[0]["posted"], rows[0]["fill_bid"])) < 1e-9
           and abs((rows[0]["seconds_to_fill"] or -1) - 7.5) < 1e-6,
           f"{res} rows {[(x['posted'], x['filled'], x['seconds_to_fill']) for x in rows]}")
 

@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-tests/check_oneshot_lead.py  v5.1
+tests/check_oneshot_lead.py  v5.2
+v5.2  2026-12-10  OTV5 r186 (PAPER.2) — O6b: the resting paper buy is booked at the triggering quote's ask capped at its
+      limit (min(limit, ask), paper_fill v5.2), not at the limit. NEW O13: a marketable paper order fills at the touch
+      (buy above the ask -> the ask; the ask moving up but under the limit -> the new ask; the ask above the limit -> no
+      fill; a sell mirrors at max(limit, bid); a close at the mark that is not marketable fills at the mark as before;
+      the cancel race and the one-shot's later-tick booking carry the same price; paper_orders.posted stays the limit).
 v5.1  2026-12-10  OTV5 r185 (LEAD.2) — NEW O12 pins Q90_INDEX 0.020 / Q90_EQUITY 0.027 / OPEN_BUMP 0.010 / 0.020 and the
       half-open 09:30:00-09:44:59 ET window on a winter (EST) and a summer (EDT) date, and that led_price applies it;
       expected led prices are computed at the fake clock's own time (the bump depends on the time of day).
@@ -30,6 +35,8 @@ tests/broker_harness via check_mark_rapid's harness and fake clock; paper throug
   O10 while an entry rests, no other entry posts on the box
   O11 a live partial fill on the resting order: remainder cancelled, filled quantity booked and armed at once
   O12 r185: the buffer constants and the open bump's ET window (EST and EDT), applied by led_price
+  O13 r186: a marketable paper order fills at the touch of the quote that triggers it - min(limit, ask) for a buy,
+      max(limit, bid) for a sell - in rest(), settle() and the one-shot's booking; the trigger rules are unchanged
 Red on r181 (119a0a7): every section (no execution/lead_entry). No broker is reached.
 Run:  python3 tests/check_oneshot_lead.py   (needs the venv's tastytrade)
 """
@@ -295,9 +302,11 @@ def o6():
     with H.bind(b, EE):
         CLOCK.sleep(15.0)
         recs = EE.EntryEngine(paper_trading=True).tend_resting()
-    check("O6b ... and is filled by the first quote RECEIVED after it (ask <= limit) and booked on the next tick",
-          len(recs) == 1 and abs(float(recs[0].get("entry_premium")) - lim) < 1e-9 and b.calls() == 0,
-          f"{[x.get('entry_premium') for x in recs]} calls {b.calls()}")
+    want = min(lim, 3.50)                                          # r186: the triggering ask, capped at the limit
+    check("O6b ... and is filled by the first quote RECEIVED after it (ask <= limit) and booked on the next tick at "
+          "min(limit, that ask)",
+          len(recs) == 1 and abs(float(recs[0].get("entry_premium")) - want) < 1e-9 and b.calls() == 0,
+          f"{[x.get('entry_premium') for x in recs]} want {want} (limit {lim}) calls {b.calls()}")
     src = open(os.path.join(ROOT, "execution", "paper_fill.py")).read()
     check("O6c paper_fill.quotes_between reads quote_series only (no chain_marks row); rest() has no read-1 fill on the "
           "priced-on quote", "FROM chain_marks WHERE streamer_symbol" not in src and "marketable at the post" not in src)
@@ -471,9 +480,75 @@ def run(fn):
         check(f"{fn.__name__.upper()} raised", False, f"{type(exc).__name__}: {exc}")
 
 
+# ── O13 ── (r186 PAPER.2: a marketable paper order fills at the touch, never worse than its limit)
+def _rest13(side, posted, path, q_at_post, deadline=2.0):
+    """paper_fill.rest on the fake clock against quote_series events at (t from now, bid, ask); a miss is settled."""
+    setup()
+    t0 = CLOCK.t
+    for t, b, a in path:
+        qs_add(STREAM, t0 + t, b, a)
+    out = PF.rest(side, posted, q_at_post, deadline, streamer_symbol=STREAM, clock=CLOCK)
+    if not out.filled and out.window is not None:
+        out = PF.settle(out.window, CLOCK, wait=True) or out
+    return out
+
+
+def o13():
+    u = [PF.fill_price("buy", 2.40, 2.20, 2.26) == 2.26, PF.fill_price("buy", 2.40, 2.30, 2.40) == 2.40,
+         PF.fill_price("sell", 1.15, 1.20, 1.25) == 1.20, PF.fill_price("sell", 1.10, 1.10, 1.20) == 1.10,
+         PF.fill_price("buy", 2.40, 2.20, None) == 2.40, PF.fill_price("sell", 1.15, 0.0, 1.25) == 1.15]
+    try:
+        PF.fill_price("", 1.0, 1.0, 1.1)
+        u.append(False)
+    except ValueError:
+        u.append(True)
+    check("O13a fill_price: a buy at min(limit, ask), a sell at max(limit, bid); an unreadable touch keeps the limit; "
+          "a bad side raises", all(u), f"{u}")
+    o = _rest13("buy", 2.40, [(-0.3, 2.20, 2.26), (0.6, 2.20, 2.26)], (2.20, 2.26))
+    check("O13b a buy limit 2.40 ABOVE the ask (2.26) fills at the ask 2.26, not at 2.40 (QQQ 12-10)",
+          o.filled and abs(o.fill_price - 2.26) < 1e-9 and "@ 2.26 (limit 2.40" in o.detail, f"{o}")
+    o = _rest13("buy", 2.40, [(-0.3, 2.20, 2.26), (0.4, 2.27, 2.33), (1.1, 2.18, 2.24)], (2.20, 2.26))
+    check("O13c the ask moves UP to 2.33 but stays under the limit: the first post-time quote (2.33) triggers and fills "
+          "it at 2.33 - not the priced-on 2.26, not the later 2.24, not the limit",
+          o.filled and abs(o.fill_price - 2.33) < 1e-9 and abs(o.seconds - 0.4) < 1e-6, f"{o}")
+    o = _rest13("buy", 2.40, [(-0.3, 2.20, 2.26), (0.5, 2.38, 2.45), (1.5, 2.40, 2.50)], (2.20, 2.26))
+    check("O13d the ask ABOVE the limit (2.45, 2.50 over 2.40) through the rest and the cancel race: NO fill",
+          not o.filled and getattr(o, "fill_price", None) is None, f"{o}")
+    o = _rest13("buy", 2.40, [(-0.3, 2.20, 2.26), (0.5, 2.38, 2.45), (1.2, 2.30, 2.36), (1.6, 2.20, 2.25)],
+                (2.20, 2.26))
+    check("O13e the ask above the limit, then 2.36: the first quote that reaches it (2.36 at +1.2 s) fills at 2.36",
+          o.filled and abs(o.fill_price - 2.36) < 1e-9 and abs(o.seconds - 1.2) < 1e-6, f"{o}")
+    o = _rest13("sell", 1.15, [(-0.3, 1.10, 1.20), (0.7, 1.20, 1.25)], (1.10, 1.20))
+    check("O13f sell mirror: a sell limit 1.15 BELOW the bid (1.20) fills at the bid 1.20",
+          o.filled and abs(o.fill_price - 1.20) < 1e-9, f"{o}")
+    o = _rest13("sell", 1.15, [(-0.3, 1.10, 1.20), (0.7, 1.12, 1.20), (1.4, 1.14, 1.22)], (1.10, 1.20))
+    check("O13g sell mirror: the bid under the limit (1.12, 1.14 < 1.15): NO fill", not o.filled, f"{o}")
+    o = _rest13("sell", 1.10, [(-0.3, 1.00, 1.20), (0.9, 1.10, 1.20)], (1.00, 1.20))
+    o2 = _rest13("buy", 3.45, [(-0.3, 3.40, 3.50), (0.9, 3.40, 3.45)], (3.40, 3.50))
+    check("O13h a close / entry at the MARK that is not marketable is unchanged: a sell at the mark 1.10 fills at 1.10 "
+          "when the bid reaches 1.10; a buy at 3.45 at 3.45 when the ask comes down to it",
+          o.filled and abs(o.fill_price - 1.10) < 1e-9 and o2.filled and abs(o2.fill_price - 3.45) < 1e-9,
+          f"{o} / {o2}")
+    setup()
+    w = NS(side="buy", posted=2.40, t_post=CLOCK.time(), t_cancel=CLOCK.time() + 2.0, sym=STREAM)
+    qs_add(STREAM, CLOCK.t + 1.9, 2.30, 2.35)
+    ph = PF.settle(w, CLOCK, wait=False)
+    check("O13i the cancel race (settle) books the same price: a buy 2.40 touched by 2.35 inside its window -> 2.35",
+          ph is not None and abs(ph.fill_price - 2.35) < 1e-9, f"{ph}")
+    pf = open(os.path.join(ROOT, "execution", "paper_fill.py")).read()
+    ee = open(os.path.join(ROOT, "execution", "entry_engine.py")).read()
+    xe = open(os.path.join(ROOT, "execution", "exit_engine.py")).read()
+    check("O13j no paper path books the posted limit: the one-shot (_tend / _cancel) and _paper_fill_single return the "
+          "outcome's fill_price; _paper_close_strict books it; paper_fill.record still writes posted = the limit",
+          "return r.limit, r.oid, r.contracts" not in ee and "net_price=r.limit" not in ee
+          and "return float(o.limit), o.oid" not in ee and "return o.fill_price, r.oid, r.contracts" in ee
+          and "fill_price=float(o.posted)" not in xe and "fill_price=px" in xe
+          and '"posted": float(posted)' in pf and "execution/paper_fill.py  v5.2" in pf)
+
+
 def main():
     print("check_oneshot_lead")
-    for fn in (o1, o2, o3, o4, o5, o6, o7, o8, o9, o10, o11, o12):
+    for fn in (o1, o2, o3, o4, o5, o6, o7, o8, o9, o10, o11, o12, o13):
         run(fn)
     print("=" * 60)
     if FAILED:

@@ -1,5 +1,9 @@
 """
-execution/entry_engine.py  v5.19
+execution/entry_engine.py  v5.20
+v5.20 2026-12-10  OTV5 r186 (PAPER.2) — A PAPER ENTRY BOOKS ITS FILL AT THE TRIGGERING ASK, CAPPED AT ITS LIMIT
+      (paper_fill v5.2 fill_price: min(limit, ask)). _paper_fill_single's _booked, the one-shot's _paper_outcome / _tend
+      / _cancel (cancel race) return and time the outcome's fill_price instead of the posted limit; the trigger, the
+      resting rules and the record are unchanged (paper_orders.posted stays the limit).
 v5.19 2026-12-10  OTV5 r184 (LEAD.1) — ONE SHOT, ONE KILL: A MARK-PRICED ENTRY (Runaway, PARK) POSTS ONE LED ORDER ON A
       FRESH QUOTE AND LETS IT REST. The operator, 2026-12-10: "Stop fucking bidding on stale quotes. We are supposed to be
       leading the mark. One shot, one kill." then "Lead it and let it rest. Don't chase it. Don't cancel it unless it's
@@ -1351,13 +1355,14 @@ class EntryEngine:
 
         def _booked(o, outcome):
             _row(o, outcome)
-            self._timing_outcome(signal, _SN(filled=True, net_price=float(o.limit), order_id=o.oid,
+            _px = float(getattr(outcome, "fill_price", None) or o.limit)   # r186: the touch, capped at the limit
+            self._timing_outcome(signal, _SN(filled=True, net_price=_px, order_id=o.oid,
                                              quantity=int(contracts), detail=outcome.detail, working_order_id=None,
                                              fill_ids=None))
             self._walk_done(_key)
-            logger.info("[PAPER] %s BUY filled @ %.2f, %.1f s after its post (%s)", symbol, o.limit, outcome.seconds,
-                        outcome.detail)
-            return float(o.limit), o.oid, int(contracts)
+            logger.info("[PAPER] %s BUY filled @ %.2f (limit %.2f), %.1f s after its post (%s)", symbol, _px, o.limit,
+                        outcome.seconds, outcome.detail)
+            return _px, o.oid, int(contracts)
 
         while True:
             _n += 1
@@ -1659,10 +1664,11 @@ def _end(eng, r, why: str, spent: bool) -> None:
 
 
 def _paper_outcome(r, hit, t_end=None):
-    if hit is not None:
+    if hit is not None:                                        # r186: fills at the triggering ask, capped at the limit
+        px = _PF.fill_price("buy", r.limit, hit[1], hit[2])
         return _SN(filled=True, seconds=round(max(0.0, hit[0] - r.t_post), 3), fill_bid=hit[1], fill_ask=hit[2],
-                   detail=f"paper strict fill @ {r.limit:.2f} (the market reached it: {hit[1]:.2f} / {hit[2]:.2f})",
-                   t_post=r.t_post)
+                   fill_price=px, detail=(f"paper strict fill @ {px:.2f} (limit {r.limit:.2f}; the market reached it: "
+                                          f"{hit[1]:.2f} / {hit[2]:.2f})"), t_post=r.t_post)
     return _SN(filled=False, seconds=None, fill_bid=None, fill_ask=None, t_post=r.t_post,
                detail=f"not filled: cancelled after {float(t_end or time.time()) - r.t_post:.0f} s (paper strict fill)")
 
@@ -1713,12 +1719,12 @@ def _tend(eng, r, asked: bool, gone: str = ""):
         if hit is not None:
             o = _paper_outcome(r, hit)
             _paper_record(r, o)
-            eng._timing_outcome(sig, _SN(filled=True, net_price=r.limit, order_id=r.oid, quantity=r.contracts,
+            eng._timing_outcome(sig, _SN(filled=True, net_price=o.fill_price, order_id=r.oid, quantity=r.contracts,
                                          detail=o.detail, working_order_id=None, fill_ids=None))
             _end(eng, r, "filled", spent=False)
-            logger.info("[PAPER oneshot] %s BUY filled @ %.2f, %.1f s after its post (%s)", r.occ, r.limit,
-                        o.seconds, o.detail)
-            return r.limit, r.oid, r.contracts
+            logger.info("[PAPER oneshot] %s BUY filled @ %.2f (limit %.2f), %.1f s after its post (%s)", r.occ,
+                        o.fill_price, r.limit, o.seconds, o.detail)
+            return o.fill_price, r.oid, r.contracts
     if not gone:
         ok, w = eng._window_open(getattr(sig, "strategy_name", ""))
         if not ok:
@@ -1757,11 +1763,12 @@ def _cancel(eng, r, gone: str):
         if ph is not None:
             o = _paper_outcome(r, (r.t_post + ph.seconds, ph.fill_bid, ph.fill_ask))
             _paper_record(r, o)
-            eng._timing_outcome(sig, _SN(filled=True, net_price=r.limit, order_id=r.oid, quantity=r.contracts,
+            eng._timing_outcome(sig, _SN(filled=True, net_price=o.fill_price, order_id=r.oid, quantity=r.contracts,
                                          detail=o.detail, working_order_id=None, fill_ids=None))
             _end(eng, r, "filled", spent=False)
-            logger.info("[PAPER oneshot] %s %s: filled in the cancel race @ %.2f", r.occ, tag, r.limit)
-            return r.limit, r.oid, r.contracts
+            logger.info("[PAPER oneshot] %s %s: filled in the cancel race @ %.2f (limit %.2f)", r.occ, tag,
+                        o.fill_price, r.limit)
+            return o.fill_price, r.oid, r.contracts
         _paper_record(r, _paper_outcome(r, None, t_end), reason=tag)
         eng._timing_outcome(sig, _SN(filled=False, net_price=None, order_id=r.oid, quantity=0, detail=tag,
                                      working_order_id=None, fill_ids=None))

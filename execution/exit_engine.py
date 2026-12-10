@@ -1,5 +1,8 @@
 """
-execution/exit_engine.py  v5.34
+execution/exit_engine.py  v5.35
+v5.35  2026-12-10  OTV5 r186 (PAPER.2) — _paper_close_strict books the outcome's fill_price (paper_fill v5.2: a sell
+      at max(limit, bid), a buy-to-close at min(limit, ask), of the triggering quote) instead of the posted limit. A close
+      posted at the mark that is not marketable fills at the mark exactly as before.
 v5.34  2026-12-04  OTV5 r181 (PAPER.1; REC-20261204-4) — A PAPER SINGLE-LEG CLOSE FILLS ONLY WHEN THE MARKET REACHES ITS
       POSTED PRICE, AND AN UNFILLED PAPER CLOSE TAKES LIVE'S UNFILLED PATH. place_exit_order's paper branch hands every
       single-leg close but the 15:55 cross to NEW _paper_close_strict: the price is live's own (_post_mark's re-read
@@ -5222,9 +5225,10 @@ class ExitEngine:
         def _booked(o, outcome):
             _row(o, outcome)
             self._exit_walk_done(record)
-            logger.info(f"[PAPER] close {tid} filled @ {o.posted:.2f}, {outcome.seconds:.1f} s after its post "
-                        f"({outcome.detail})")
-            return FillResult(confirmed=True, fill_price=float(o.posted), detail=f"paper strict fill: {outcome.detail}")
+            px = float(getattr(outcome, "fill_price", None) or o.posted)   # r186: the touch, capped at the limit
+            logger.info(f"[PAPER] close {tid} filled @ {px:.2f} (limit {o.posted:.2f}), {outcome.seconds:.1f} s "
+                        f"after its post ({outcome.detail})")
+            return FillResult(confirmed=True, fill_price=px, detail=f"paper strict fill: {outcome.detail}")
 
         def _missed(detail):
             """The pass ends unfilled: the last order's cancel race is settled first (it may have filled)."""
