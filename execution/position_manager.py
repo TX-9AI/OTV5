@@ -1,5 +1,9 @@
 """
-execution/position_manager.py  v5.46
+execution/position_manager.py  v5.47
+v5.47  2026-12-11  OTV5 r190 (STRUCTURE.1; REC-20261211-6) — _manage_one calls exit_engine.runaway_structure_pass(record,
+      df_1m, mark) before the management plan decides, so a RunawayContinuation record carries its -35% structure floor
+      as stop_premium (and the old -20% stop / -35%-only control are recorded) before any spec stop is read. Never
+      raises; every other record is untouched.
 v5.46  2026-12-11  OTV5 r189 (EXIT.8) — A FIRED EXIT STAYS WORKING UNTIL IT FILLS. When the trigger does not say exit
       and no LIVE close has started (started_close), _manage_one asks exit_engine.latched_exit(record) (paper and live,
       single-leg, no broker call, the row's live_exit_state after a restart): an exit already fired on this position
@@ -1166,6 +1170,13 @@ class PositionManager:
         # trail, tightening after 100%, theta bleed, velocity stall) through
         # evaluate(); its intent is executed below by the SAME _execute_exit.
         # ORB, ADOPTED, tents and formed condors: the engine decides as ever.
+        # r190 (STRUCTURE.1) — the Runaway's -35% floor is on the record before any stop is read
+        try:
+            _rsp = getattr(exit_eng, "runaway_structure_pass", None)
+            if callable(_rsp):
+                _rsp(record, df_1m, current_premium)
+        except Exception:                                       # noqa: BLE001
+            pass
         decision = None
         try:
             from strategy.management import get_management_plan

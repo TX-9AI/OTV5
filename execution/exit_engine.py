@@ -1,5 +1,27 @@
 """
-execution/exit_engine.py  v5.36
+execution/exit_engine.py  v5.37
+v5.37  2026-12-11  OTV5 r190 (STRUCTURE.1; REC-20261211-6, REC-20261211-7) — THE RUNAWAY INVALIDATES ON 5m STRUCTURE.
+      The operator, 12-11: "It must invalidate on structure. Getting shaken out on normal price action is ridiculous"
+      (SOFI 12-11 runaway_thesis_dead on a 1m close 12.63 vs 12.60, -$297, then new lows 12.53; GOOGL 12-11
+      hard_stop_21% 12 s after entry; NFLX 12-11 hard_stop_23% while the 5m FVG held). For RunawayContinuation only
+      (the Hunt and PARK unchanged), with the rules in execution/runaway_structure.py:
+      - runaway_structure_pass (position_manager._manage_one before the plan, and evaluate) sets stop_premium to the
+        -35% floor (persisted) in place of the -20% hard stop, so the plan's spec stop, evaluate's 1b floor and the
+        quote watch read it; its exit says runaway_floor_35. It also tracks the peak mark.
+      - evaluate's Runaway block: _runaway_structure (a COMPLETED 5m close beyond the line: the nearest unfilled 5m
+        FVG's far edge, else the broken ORB edge; the FVG ratchet and the swing5 trail tighten it ->
+        runaway_structure_fvg5 / _orb5 / _ratchet / _swing5), then _runaway_profit_lock on the LIVE mark (armed at
+        +25%, keeps entry + 50% of the peak gain -> runaway_profit_lock). RATCHET_ENABLED and WINNER_MODE gate the
+        winner side; whatever does not act is RECORDED.
+      - _runaway_thesis_exits no longer returns runaway_thesis_dead or runaway_backstop for a Runaway (a 1m close never
+        exits it); fizzle is unchanged (as in the sealed study, not read on a pass whose close is past the old 50%).
+      - RECORD ONLY (_rw_cf: data/counterfactual/runaway_structure.jsonl + a "[rw-struct] CF" log line, once per trade
+        and event): the old thesis_dead / backstop, the old -20% stop, the -35%-only control, the frozen R2_T1 rule,
+        the base / FVG-ratchet / BE-lock / swing5 walks, the profit lock when it does not act.
+      - _FLOOR_REASONS gains "runaway_structure_", "runaway_floor_", "runaway_profit_lock": each posts at the mark as
+        stops post today and r189's latch keeps it working until filled.
+      Logs: the entry line (structure level, floor), every line move, the profit lock's arm and rises, a 1m close
+      inside the gap (once per minute).
 v5.36  2026-12-11  OTV5 r189 (EXIT.8) — A FIRED EXIT STAYS WORKING UNTIL IT FILLS. 12-10 CVX: runaway_thesis_dead fired
       10:01:03 on a 1m close 1.7c past the line; every later 1m close back inside the line made the trigger say HOLD,
       and position_manager._manage_one ran the close only while the trigger said exit (started_close covers a LIVE
@@ -1184,6 +1206,8 @@ from utils.time_utils import (is_hard_close_time, minutes_since, now_utc,
 from utils.time_utils import closed_pos as _closed_pos, closed_part as _closed_part   # r44 (BAR.1)
 from utils.time_utils import _epoch_s as _bar_epoch                                 # r52 (HUNT.15)
 from utils.time_utils import ET as _ET                                              # r62 (BRK.18)
+from execution import runaway_structure as _RS                                      # r190 (STRUCTURE.1)
+RW_FLOOR_LABEL = round(_RS.FLOOR_PCT * 100)        # r190: "runaway_floor_35" - the box's constant, not a per-trade value
 from execution.limit_ladder import limit_at_mark, hard_close_order_mode
 from execution import mark_order as _MO                        # r178 (MARK.2): rapid mark orders, plan-file choice
 from execution import paper_fill as _PF                        # r181 (PAPER.1): paper fills only when reached
@@ -1706,6 +1730,16 @@ def ogap_exit_step(st: dict, fill: float, mark: float, hm) -> str:
     if tuple(hm) >= tuple(OGAP_CLOSE_ET):
         return "ogap_close_%02d%02d" % tuple(OGAP_CLOSE_ET)
     return ""
+
+def _rw_floored(record, stop_prem) -> bool:
+    """r190 (STRUCTURE.1) — True when this record's stop is the Runaway's -35% structure floor."""
+    try:
+        return (str(record.get("strategy") or "") == "RunawayContinuation"
+                and isinstance(record.get("_rw_struct"), dict)
+                and abs(float(stop_prem) - float(record["_rw_struct"].get("floor") or -1)) < 1e-6)
+    except Exception:                                           # noqa: BLE001
+        return False
+
 
 class ExitEngine:
     """Evaluates every open options trade on each tick."""
@@ -2356,6 +2390,21 @@ class ExitEngine:
             decision.exit_reason = _ho
             logger.info("HANDOFF: %s %s", trade_id[:8], _ho)
             return decision
+        # ── r190 (STRUCTURE.1) — the Runaway exits on a completed 5m close through its structure line
+        if record.get("strategy") == "RunawayContinuation":
+            self.runaway_structure_pass(record, df_1m, current_premium)
+            _rs = self._runaway_structure(record, current_premium, df_1m)
+            if _rs:
+                decision.should_exit = True
+                decision.exit_reason = _rs
+                logger.info("RUNAWAY STRUCTURE EXIT: %s %s", trade_id[:8], _rs)
+                return decision
+            _pl = self._runaway_profit_lock(record, current_premium)
+            if _pl:
+                decision.should_exit = True
+                decision.exit_reason = _pl
+                logger.info("RUNAWAY PROFIT LOCK EXIT: %s %s", trade_id[:8], _pl)
+                return decision
         # ── v4.12: the runaway HOLDS while its thesis is true — no premium stop
         if _is_runaway:
             _rw = self._runaway_thesis_exits(record, direction, current_premium,
@@ -2380,6 +2429,8 @@ class ExitEngine:
             # either way for the exit_reason distributions.
             floor_pct = 1 - (stop_prem / entry_prem) if entry_prem > 0 else MAX_LOSS_PCT
             decision.exit_reason = f"hard_stop_{floor_pct:.0%} pnl={pnl_pct:.1%}"
+            if _rw_floored(record, stop_prem):                     # r190 (STRUCTURE.1): the -35% floor
+                decision.exit_reason = f"runaway_floor_{RW_FLOOR_LABEL} pnl={pnl_pct:.1%}"
             logger.info(
                 f"ORB HARD STOP: {trade_id[:8]} prem={current_premium:.2f} "
                 f"<= floor={stop_prem:.2f} (pnl={pnl_pct:.1%})"
@@ -2666,6 +2717,188 @@ class ExitEngine:
             logger.debug("handoff read failed: %s", exc)
             return ""
 
+    # ══ r190 (STRUCTURE.1) — THE RUNAWAY'S STRUCTURE LINE, ITS -35% FLOOR, AND THE RECORDED OLD RULES ══════════
+    _RW_CF_SAID: set = set()
+    _RW_SAID: set = set()
+
+    def _rw_cf(self, record, row: dict) -> None:
+        """RECORD ONLY, once per (trade, event) per process: data/counterfactual/runaway_structure.jsonl plus one
+        greppable "[rw-struct] CF" log line. Never raises."""
+        tid = str(record.get("trade_id", "") or "")
+        key = (tid, row.get("event"))
+        if not tid or key in ExitEngine._RW_CF_SAID:
+            return
+        ExitEngine._RW_CF_SAID.add(key)
+        try:
+            import json as _json, os as _os
+            d = _os.environ.get("OT_COUNTERFACTUAL_DIR") or _os.path.join(
+                _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))), "data", "counterfactual")
+            _os.makedirs(d, exist_ok=True)
+            out = {"ts_epoch": _epoch_now(), "trade_id": tid, "symbol": record.get("symbol"),
+                   "rule": "runaway_structure", "direction": record.get("direction"),
+                   "entry_premium": record.get("entry_premium"), **row}
+            with open(_os.path.join(d, "runaway_structure.jsonl"), "a") as fh:
+                fh.write(_json.dumps(out, default=str) + "\n")
+            _te = row.get("ts_event")
+            _ts = (datetime.fromtimestamp(float(_te), _ET).strftime("%H:%M:%S") if _te else "-")
+            logger.info("[rw-struct] CF %s %s %s at %s price=%s mark=%s%s", tid[:8], record.get("symbol"),
+                        row.get("event"), _ts, row.get("price"), row.get("mark"),
+                        f" line={row['line']}" if row.get("line") is not None else "")
+        except Exception as exc:                                # noqa: BLE001
+            logger.warning("[rw-struct] counterfactual row NOT written for %s: %s", tid[:8], exc)
+
+    def runaway_structure_pass(self, record, df_1m=None, current_premium=None) -> None:
+        """r190 — once per pass for a RunawayContinuation record, before any exit is decided: the -35% floor becomes
+        the record's stop_premium (persisted; the -20% it replaces is kept as _rw_struct["stop_old"]), and the
+        premium-side old rules are recorded (old -20% stop, the -35%-only control). Idempotent; never raises."""
+        if str(record.get("strategy") or "") != "RunawayContinuation":
+            return
+        try:
+            entry = float(record.get("entry_premium") or 0.0)
+            if entry <= 0:
+                return
+            fl = _RS.floor_premium(entry)
+            st = record.get("_rw_struct")
+            if not isinstance(st, dict) or "floor" not in st:
+                old = float(record.get("stop_premium") or 0.0)
+                if old <= fl + 1e-9:                    # a reloaded row already floored (or none): the -20% it had
+                    old = round(entry * (1.0 - _RS.OLD_STOP_PCT), 4)
+                st = dict(st or {}, floor=fl, stop_old=old)
+                record["_rw_struct"] = st
+            if abs(float(record.get("stop_premium") or 0.0) - fl) > 1e-9:
+                record["stop_premium"] = fl
+                try:
+                    self._trade_logger.update_fields(record["trade_id"], stop_premium=fl)
+                except Exception as exc:                        # noqa: BLE001
+                    logger.warning("[rw-struct] floor not persisted for %s: %s", str(record.get("trade_id"))[:8], exc)
+                logger.info("[rw-struct] %s %s floor -%d%% = %.2f (was the -20%% stop %.2f; entry %.2f)",
+                            str(record.get("trade_id"))[:8], record.get("symbol"), round(_RS.FLOOR_PCT * 100), fl,
+                            st["stop_old"], entry)
+            p = float(current_premium) if current_premium is not None else None
+            if p is not None and p > 0:
+                _seed = 0.0
+                if st.get("peak") is None:                # a reloaded row: the peak it already carries
+                    _seed = max(float(record.get("max_premium_seen") or 0.0), float(record.get("mfe_premium") or 0.0))
+                st["peak"] = max(float(st.get("peak") or 0.0), entry, p, _seed)
+                now = _bar_epoch(now_et())
+                if p <= float(st["stop_old"]):
+                    self._rw_cf(record, {"event": "old_stop20_would_exit", "ts_event": now, "mark": p,
+                                         "price": record.get("current_price"), "line": st["stop_old"]})
+                if p <= fl:
+                    self._rw_cf(record, {"event": "nofvg_ctrl_floor35_would_exit", "ts_event": now, "mark": p,
+                                         "price": record.get("current_price"), "line": fl})
+            if df_1m is not None and not st.get("said_entry"):
+                self._runaway_structure(record, current_premium, df_1m)
+        except Exception as exc:                                # noqa: BLE001
+            logger.warning("[rw-struct] pass failed for %s: %s", str(record.get("trade_id"))[:8], exc)
+
+    def _runaway_profit_lock(self, record, current_premium) -> str:
+        """r190 (amendment 3) — the premium profit lock on the LIVE mark: armed once the peak mark since entry is
+        >= +PROFIT_LOCK_ARM over the entry fill; floor = entry + PROFIT_LOCK_KEEP x (peak - entry), rising only. A mark
+        at or below it exits as runaway_profit_lock (posted at the mark, latched by r189) when the winner mode has it
+        on, else the would-exit is RECORDED. Logs the arm and each rise. Never raises."""
+        try:
+            entry = float(record.get("entry_premium") or 0.0)
+            p = float(current_premium or 0.0)
+            st = record.get("_rw_struct")
+            if entry <= 0 or p <= 0 or not isinstance(st, dict):
+                return ""
+            peak = max(float(st.get("peak") or 0.0), entry, p)
+            st["peak"] = peak
+            lock = _RS.profit_lock(entry, peak)
+            if lock is None:
+                return ""
+            tid = str(record.get("trade_id", "") or "")[:8]
+            old = st.get("lock")
+            if old is None:
+                logger.info("[rw-struct] %s %s profit lock ARMED: peak %.2f >= +%d%% of %.2f -> lock %.2f",
+                            tid, record.get("symbol"), peak, round(_RS.PROFIT_LOCK_ARM * 100), entry, lock)
+            elif lock > float(old) + 1e-9:
+                logger.info("[rw-struct] %s %s profit lock %.2f -> %.2f (peak %.2f)", tid, record.get("symbol"),
+                            float(old), lock, peak)
+            st["lock"] = lock = max(lock, float(old or 0.0))
+            if p <= lock:
+                reason = (f"runaway_profit_lock: mark {p:.2f} <= lock {lock:.2f} (peak {peak:.2f}, entry {entry:.2f}, "
+                          f"keep {_RS.PROFIT_LOCK_KEEP:.0%})")
+                if _RS.winner_active()[1]:
+                    return reason
+                self._rw_cf(record, {"event": "profit_lock_would_exit", "ts_event": _bar_epoch(now_et()), "mark": p,
+                                     "price": record.get("current_price"), "line": lock})
+        except Exception as exc:                                # noqa: BLE001
+            logger.warning("[rw-struct] profit lock read failed for %s: %s", str(record.get("trade_id"))[:8], exc)
+        return ""
+
+    def _runaway_structure(self, record, current_premium, df_1m, now=None) -> str:
+        """r190 — the acting structure exit reason, or "". Logs the entry line once, each line move once, a 1m close
+        inside the gap once per minute, and records every variant's would-exit. Never raises ("" on any failure:
+        the -35% floor still covers the trade)."""
+        try:
+            if df_1m is None or len(df_1m) < 2:
+                return ""
+            te = self._entry_epoch(record)
+            t = _bar_epoch(now if now is not None else now_et())
+            r = _RS.read(df_1m, record, t, te)
+            if r is None:
+                return ""
+            st = record.get("_rw_struct")
+            if not isinstance(st, dict):
+                st = {}
+                record["_rw_struct"] = st
+            tid = str(record.get("trade_id", "") or "")
+            sym = record.get("symbol")
+            act, mid = r["act"], r["mid"]
+            hh = _RS._hhmm
+            if not st.get("said_entry"):
+                st["said_entry"] = True
+                g0 = act["gap0"]
+                px = _RS.px
+                lvl = (f"5m FVG {px(min(g0['near'], g0['far']))}-{px(max(g0['near'], g0['far']))} "
+                       f"(c3 {hh(g0['c3_end'] - _RS.STRUCT_TF_MIN + 1)}) far edge {px(act['line0'])}"
+                       if g0 else f"no 5m FVG at entry: ORB edge {px(act['line0'])}")
+                c2 = r["r2t1"]["gap"]
+                ctl = (f"R2_T1 control 1m FVG {px(min(c2['near'], c2['far']))}-{px(max(c2['near'], c2['far']))} "
+                       f"CE {px(c2['ce'])}" if c2 else "R2_T1 control: no 1m FVG (study: old exits)")
+                logger.info("[rw-struct] ENTRY %s %s %s: line %s; exit = a completed 5m close beyond it; floor -%d%% "
+                            "= %.2f; ratchet %s (recorded BE lock at %s); %s", tid[:8], sym, record.get("direction"), lvl,
+                            round(_RS.FLOOR_PCT * 100), _RS.floor_premium(float(record.get("entry_premium") or 0)),
+                            ("ON (winner mode %s)" % _RS.WINNER_MODE) if _RS.RATCHET_ENABLED else "recorded only",
+                            px(act["be_level"]), ctl)
+            for mv in act["moves"]:
+                k = (tid, "move", mv[0], round(mv[2], 4))
+                if k not in ExitEngine._RW_SAID:
+                    ExitEngine._RW_SAID.add(k)
+                    logger.info("[rw-struct] %s %s line %s -> %s at %s (%s)", tid[:8], sym, _RS.px(mv[1]),
+                                _RS.px(mv[2]), hh(mv[0] + 1), mv[3])
+            # holding: the newest closed 1m bar closed inside the gap (once per minute)
+            g = act["gap"]
+            lm = r["last_min"]
+            if g is not None and lm >= r["m_entry"]:
+                c1m = r["B"][lm][3]
+                lo_, hi_ = min(g["near"], g["far"]), max(g["near"], g["far"])
+                k = (tid, "hold", lm)
+                if lo_ <= c1m <= hi_ and k not in ExitEngine._RW_SAID:
+                    ExitEngine._RW_SAID.add(k)
+                    logger.info("[rw-struct] %s %s holding: inside 5m FVG %s-%s, line %s, 1m close %s (%s)",
+                                tid[:8], sym, _RS.px(lo_), _RS.px(hi_), _RS.px(act["line"]), _RS.px(c1m), hh(lm))
+            # RECORD ONLY — every variant's would-exit, stamped at its bar's end
+            for name, w in (("base_struct_would_exit", r["base"]), ("fvg_ratchet_would_exit", r["fvg_ratchet"]),
+                            ("be_lock_would_exit", r["be_lock"]), ("swing5_would_exit", r["swing5"])):
+                if w["exit"]:
+                    m, c, line, src = w["exit"]
+                    self._rw_cf(record, {"event": name, "ts_event": _RS.bar_end_epoch(mid, m), "price": c,
+                                         "line": line, "source": src, "mark": current_premium})
+            c2 = r["r2t1"]
+            if c2["gap"] is None:
+                self._rw_cf(record, {"event": "r2t1_no_fvg", "ts_event": te, "price": None, "mark": None})
+            elif c2["exit"]:
+                self._rw_cf(record, {"event": "r2t1_ce_would_exit", "ts_event": _RS.bar_end_epoch(mid, c2["exit"][0]),
+                                     "price": c2["exit"][1], "line": c2["gap"]["ce"], "mark": current_premium})
+            if act["exit"]:
+                return _RS.exit_label(act["exit"])
+        except Exception as exc:                                # noqa: BLE001
+            logger.warning("[rw-struct] structure read failed for %s: %s", str(record.get("trade_id"))[:8], exc)
+        return ""
+
     def _runaway_thesis_exits(self, record, direction, current_premium, entry_prem,
                               pnl_pct, df_1m) -> str:
         """THESIS DEAD → FIZZLE, in that order. Returns the reason or ""."""
@@ -2724,6 +2957,12 @@ class ExitEngine:
                     self._hunt_cf(record, {"event": "old_line_would_exit", "line_old": _hunt_old,
                                            "line_used": tp50, "last_close": last_close, "band": band,
                                            "mark": current_premium, "entry_premium": entry_prem})
+            if lost and record.get("strategy") == "RunawayContinuation":
+                # r190 (STRUCTURE.1) — RECORDED, NEVER ACTED ON: a 1m close never exits the Runaway. As in the sealed
+                # study (its thesis wrapper returned ""), fizzle is not read on this pass.
+                self._rw_cf(record, {"event": "old_thesis_dead_would_exit", "ts_event": _bar_epoch(_now_c),
+                                     "price": last_close, "line": tp50, "band": band, "mark": current_premium})
+                return ""
             if lost:
                 # ⚠️ THE LABEL NAMES THE STRATEGY IT FIRED FOR. "runaway_thesis_dead"
                 # on a LiquidityHunt row cost a wrong diagnosis on 2026-09-18:
@@ -2822,6 +3061,11 @@ class ExitEngine:
                 if _hunt_old is not None:
                     boundary = tp50          # r285 (HUNT.8): the same line the thesis test used
             crossed = last_close < boundary if direction == "long" else last_close > boundary
+            if crossed and record.get("strategy") == "RunawayContinuation":
+                # r190 (STRUCTURE.1) — recorded only: the 1m backstop never exits the Runaway
+                self._rw_cf(record, {"event": "old_backstop_would_exit", "ts_event": _bar_epoch(_now_c),
+                                     "price": last_close, "line": boundary, "mark": current_premium})
+                crossed = False
             if crossed:
                 return (f"runaway_backstop: 1m close {last_close:.2f} through the ORB boundary "
                         f"{boundary:.2f}")
@@ -4987,9 +5231,11 @@ class ExitEngine:
     # closes are decided above this table and are unchanged.
     # 🔴 r166 (PARK.6) — PARK's X1 underlying stop ("park_stop: ...") is a stop and is priced as one (the sealed study
     # scored it so: mark, mark, bid, MARKET). The key matches no other reason (park_lock, park_delta_floor, park_close).
+    # r190 (STRUCTURE.1) — the Runaway's structure exits and its -35% floor are stops and post as stops post today.
     _FLOOR_REASONS = ("condor_stop", "hard_stop", "stop_hit", "adopted_stop",
                       "structure_stop", "tcs_breach", "orb_structure_stop",
-                      "thesis_dead", "runaway_backstop", "handoff:", "park_stop")
+                      "thesis_dead", "runaway_backstop", "handoff:", "park_stop",
+                      "runaway_structure_", "runaway_floor_", "runaway_profit_lock")
 
     @classmethod
     def _exit_policy(cls, record: TradeRecord, reason: str) -> str:

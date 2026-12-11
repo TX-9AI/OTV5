@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_dead_paths.py  v5.0
+tests/check_dead_paths.py  v5.1
+v5.1  2026-12-11  OTV5 r190 (STRUCTURE.1) — D7 also reads execution/runaway_structure.py, where the Runaway's structure exit
+      labels are built (exit_label returns "runaway_structure_fvg5 / _orb5 / _ratchet / _swing5: ..."; exit_engine
+      emits them through a variable). The check, its threshold and DEAD_KEYS are unchanged.
 v5.0  2026-11-27  OTV5 r170 (GATE.11) — new. EVERY DECLARED ENTRY AND EXIT PATH OF A LIVE SETUP RESOLVES AND RUNS. The OTVpro
       gauntlet (~/reviews/otvpro/GAUNTLET.md, class D1 gx_dead_path_executes, 2026-11-27) found the class's worst incidents
       without a live gate here: OTV4 r46 (EVERY intraday exit was dead code for seven revisions behind a green board: the
@@ -277,7 +280,8 @@ def main():
 
     # ── D7 every floor key names a reason the exit code emits ──────────────────────────────────────────────────
     emitted = []
-    for rel in ("execution/exit_engine.py", "execution/position_manager.py", "strategy/management.py"):
+    for rel in ("execution/exit_engine.py", "execution/position_manager.py", "strategy/management.py",
+                "execution/runaway_structure.py"):                      # r190: the structure exit labels
         for n in ast.walk(_tree(rel)):
             if isinstance(n, ast.keyword) and n.arg == "exit_reason":
                 emitted += list(_strings(n.value))

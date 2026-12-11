@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_exit_executes.py  v5.2
+tests/check_exit_executes.py  v5.3
+v5.3  2026-12-11  OTV5 r190 (STRUCTURE.1) — RE-POINTED to the new behaviour: a RunawayContinuation record's floor is now -35%
+      of entry (exit_engine.runaway_structure_pass replaces the -20% / the fixture's 0.75 stop with 0.65), so the breach is
+      0.60 and the reason reads runaway_floor_35. What the check proves (the floor fires through evaluate) is unchanged.
 v5.2  2026-11-27  OTV5 r169 (CLOCK.1) — RE-POINTED (WA section 38.4): _eod_due reads exit_engine's now_et(), not its datetime: the frozen 13:00 clock pins XE.now_et too (restored). Every assertion unchanged.
 v5.1  2026-11-15  OTV5 r123 (HYG.27) — FIXTURES RE-POINTED (the Saturday brief 11-14 section 5 item 10): ORBStrategy -> RunawayContinuation; what each check proves is unchanged.
 v5.0  2026-10-25  OTV5 r7 (SPLIT.1) — HEADER RESET AT THE LINEAGE SPLIT. Every entry below this line is the predecessor's history (cited by its own prefix); from here each change to this file counts v5.1, v5.2, ...
@@ -97,9 +100,10 @@ def main(argv):
         d_hold = eng.evaluate(dict(rec), 1.00)
         check("evaluate() EXECUTES and returns a decision",
               d_hold is not None and hasattr(d_hold, "should_exit"))
-        d_stop = eng.evaluate(dict(rec), 0.70)
-        check("the premium floor fires on a breach (0.70 <= stop 0.75)",
-              d_stop.should_exit, f"reason={getattr(d_stop, 'exit_reason', None)}")
+        d_stop = eng.evaluate(dict(rec), 0.60)          # r190: the Runaway's floor is -35% (0.65), not the 0.75 stop
+        check("the premium floor fires on a breach (0.60 <= the Runaway's -35% floor 0.65)",
+              d_stop.should_exit and str(d_stop.exit_reason).startswith("runaway_floor_35"),
+              f"reason={getattr(d_stop, 'exit_reason', None)}")
 
         # ── 2. the condor leg stop: 15% unhedged / 25% hedged (TRADES.md 5) ──
         def leg():

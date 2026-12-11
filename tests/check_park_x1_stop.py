@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-tests/check_park_x1_stop.py  v5.3
+tests/check_park_x1_stop.py  v5.4
+v5.4  2026-12-11  OTV5 r190 (STRUCTURE.1) — X8 RE-POINTED (not dropped): the Runaway's decisions changed BY DESIGN at r190
+      (the -20% stop became the -35% floor; the premium profit lock), so its digest is r190's, measured with this harness
+      for EACH winner-side setting CONTROL may choose before the land (execution/runaway_structure RATCHET_ENABLED x
+      WINNER_MODE), each run with the constants pinned and restored. The PARK-without-a-level digest is r162's,
+      unchanged. X8 still proves PARK's X1 stop leaves the Runaway's path exactly as its own code decides it.
 v5.3  2026-12-04  OTV5 r181 (PAPER.1) — this check's paper fixtures pin the pre-r181 INSTANT paper fill
       (execution/paper_fill.INSTANT = True, set right after the sys.path insert): since r181 a paper order fills only
       when the market reaches its price (tests/check_paper_strict.py). Every assertion is unchanged.
@@ -44,8 +49,8 @@ v5.0  2026-11-26  OTV5 r166 (PARK.6) — new. PARK'S X1 UNDERLYING STOP, EXACTLY
       when the completed close reaches the level; the row is closed, exit_reason park_stop, P&L at the mark
   X7  A RESTART MID-POSITION KEEPS stop_level: a new TradeLogger and a new PositionManager load the open row from the
       store (get_open_trades, SELECT *), the record carries the same park_stop_level, and the stop fires on the same bar
-  X8  RUNAWAY BYTE-IDENTICAL: a RunawayContinuation row's evaluate() decisions over a fixed path digest RUNAWAY_DIGEST,
-      measured on r162 9f2cdeb; and a PARK row WITHOUT a level (lock / delta floor / close paths) digests
+  X8  RUNAWAY BYTE-IDENTICAL: a RunawayContinuation row's evaluate() decisions over a fixed path digest
+      RUNAWAY_DIGESTS_R190 (r190 re-point, per winner-side setting; RUNAWAY_DIGEST was r162 9f2cdeb's); and a PARK row WITHOUT a level (lock / delta floor / close paths) digests
       PARK_NOLEVEL_DIGEST, also r162's
   X9  THE COLUMN: trades has park_stop_level REAL with no default (NULL on a row that carries none); a Runaway row booked
       through _book_fill leaves it NULL
@@ -84,7 +89,11 @@ WALL = "--wall" in sys.argv[1:]
 ET = ZoneInfo("America/New_York")
 FAILED = []
 STUDY = "/home/ubuntu/reviews/studies/PARK_EXHAUSTION_20261126"
-RUNAWAY_DIGEST = "3d2afa8219b6494c"         # X8: measured on r162 9f2cdeb with this harness
+RUNAWAY_DIGEST = "3d2afa8219b6494c"         # X8: measured on r162 9f2cdeb with this harness (history; r190 re-pointed)
+# X8: (RATCHET_ENABLED, WINNER_MODE) -> digest, measured on the r190 build. Without the profit lock the path is r162's
+# exactly (the engine's FVG trail exits at 1.70); with it the lock (1.90 off the 2.40 peak) takes the same tick first.
+RUNAWAY_DIGESTS_R190 = {(True, "both"): "6d3655088f75a03e", (True, "profit_lock"): "6d3655088f75a03e",
+                        (True, "swing5"): RUNAWAY_DIGEST, (False, "both"): RUNAWAY_DIGEST}
 PARK_NOLEVEL_DIGEST = "2a799f10a8bcf1be"     # X8: measured on r162 9f2cdeb with this harness
 
 if not WALL:
@@ -764,12 +773,23 @@ def main():
               "orb_range_high": 703.0, "orb_range_low": 701.0, "park_stop_level": 701.0}
         path = [(10, 1, 1.40), (10, 5, 1.55), (10, 10, 1.90), (10, 20, 2.40), (10, 30, 2.10), (10, 40, 1.70),
                 (10, 50, 1.20), (11, 0, 1.00), (11, 10, 0.95)]
-        seq = []
-        for h, m, px in path:
-            d = ev(rw, px, at(h, m))
-            seq.append((h, m, px, bool(d.should_exit), d.exit_reason, d.new_trail_stop))
-            if d.should_exit:
-                break
+        import execution.runaway_structure as _RS
+        _keep = (_RS.RATCHET_ENABLED, _RS.WINNER_MODE)
+        got_rs, seqs = {}, {}
+        try:
+            for cfg in ((True, "both"), (True, "profit_lock"), (True, "swing5"), (False, "both")):
+                _RS.RATCHET_ENABLED, _RS.WINNER_MODE = cfg
+                rwc = dict(rw, trade_id=f"x8-run-{int(cfg[0])}-{cfg[1]}")
+                seq = []
+                for h, m, px in path:
+                    d = ev(rwc, px, at(h, m))
+                    seq.append((h, m, px, bool(d.should_exit), str(d.exit_reason).replace(rwc["trade_id"], ""),
+                                d.new_trail_stop))
+                    if d.should_exit:
+                        break
+                got_rs[cfg], seqs[cfg] = dg(seq), seq
+        finally:
+            _RS.RATCHET_ENABLED, _RS.WINNER_MODE = _keep
         pk = []
         for tag, extra, marks in (("lock", {}, [(11, 5, 1.70), (11, 20, 3.30), (11, 40, 2.30)]),
                                   ("delta", {"current_delta": 0.25}, [(11, 29, 1.80), (11, 30, 1.80)]),
@@ -778,14 +798,15 @@ def main():
             for h, m, px in marks:
                 d = ev(r, px, at(h, m))
                 pk.append((tag, h, m, px, bool(d.should_exit), d.exit_reason))
-        got_r, got_p = dg(seq), dg(pk)
-        ok8 = got_r == RUNAWAY_DIGEST and got_p == PARK_NOLEVEL_DIGEST
-        d8 = f"runaway={got_r} (want {RUNAWAY_DIGEST}) park={got_p} (want {PARK_NOLEVEL_DIGEST}) seq={seq} pk={pk}"
-        print(f"        X8 digests: runaway {got_r}  park_nolevel {got_p}")
+        got_p = dg(pk)
+        ok8 = got_rs == RUNAWAY_DIGESTS_R190 and got_p == PARK_NOLEVEL_DIGEST
+        d8 = (f"runaway={got_rs} (want {RUNAWAY_DIGESTS_R190}) park={got_p} (want {PARK_NOLEVEL_DIGEST}) "
+              f"seq={seqs} pk={pk}")
+        print(f"        X8 digests: runaway {got_rs}  park_nolevel {got_p}")
     except Exception as exc:                                    # noqa: BLE001
         d8 = f"{type(exc).__name__}: {exc}"
-    check("X8 Runaway's exit decisions are r162's byte for byte (digest), and a PARK row without a level runs r162's "
-          "lock / delta floor / close", ok8, d8)
+    check("X8 Runaway's exit decisions are its own code's byte for byte (r190 digest per winner-side setting), and a "
+          "PARK row without a level runs r162's lock / delta floor / close", ok8, d8)
 
     # ── X9 the column ───────────────────────────────────────────────────────────────────────────────────────────
     ok9, d9 = False, ""

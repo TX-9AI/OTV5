@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_trail_restart.py  v5.2
+tests/check_trail_restart.py  v5.3
+v5.3  2026-12-11  OTV5 r190 (STRUCTURE.1) — the Runaway's r190 winner side (the premium profit lock, which takes the same
+      1.70 tick here as runaway_profit_lock) is pinned OFF for this checker (runaway_structure.RATCHET_ENABLED = False),
+      exactly as OT_DECAY_STOP=0 pins the decay stop off: this checker proves the recovered trail in isolation; the
+      profit lock is gated in tests/check_runaway_structure.py. Every assertion unchanged.
 v5.2  2026-11-15  OTV5 r123 (HYG.27) — OT_RESTING_DB leaves the scratch env (r118 deleted execution/resting_orders.py, its only reader).
 v5.1  2026-10-30  OTV5 r58 (DECAY.1) — OT_DECAY_STOP=0 HERE: this checker pins a pre-decay exit in isolation. T2b (a Breakout restart at peak 2.40, mark 1.95) now closes on the peak-decay stop before the recovered trail is reached, which is the r57 rule working;
       the decay stop itself is gated by tests/check_decay_stop.py. No assertion changed.
@@ -48,6 +52,8 @@ for _sp in _glob.glob(os.path.join(_root, "venv", "lib", "python*", "site-packag
 os.environ.setdefault("OT_INSTRUMENT", "QQQ")
 # r58 (DECAY.1): this checker pins a pre-decay exit in isolation; the peak-decay stop is gated in tests/check_decay_stop.py
 os.environ["OT_DECAY_STOP"] = "0"
+import execution.runaway_structure as _RS190                    # r190: the winner side is gated elsewhere
+_RS190.RATCHET_ENABLED = False                                  # (tests/check_runaway_structure.py); the trail in isolation
 _SCR = tempfile.mkdtemp(prefix="chk_trail_restart_")
 for _k, _v in (("OT_TRADES_DB", "t.db"), ("OT_DERIVED_DB", "d.db"), ("OT_FEED_DB", "f.db"), ("OT_LOG_FILE", "bot.log"),
                ("OT_COUNTERFACTUAL_DIR", "cf"), ("OT_SIGNAL_JOURNAL_DIR", "sj")):

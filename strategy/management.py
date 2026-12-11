@@ -1,5 +1,10 @@
 """
-strategy/management.py  v5.10
+strategy/management.py  v5.11
+v5.11  2026-12-11  OTV5 r190 (STRUCTURE.1; REC-20261211-6) — THE RUNAWAY'S SPEC STOP IS ITS -35% STRUCTURE FLOOR. The
+      record's stop_premium is set to entry x (1 - 0.35) by exit_engine.runaway_structure_pass before decide() runs, so
+      the spec condition below fires there; when the record's stop IS that floor (exit_engine._rw_floored) the reason
+      reads "runaway_floor_35 pnl=..." (condition still hard_stop, priced as a floor). EXIT_CONDITIONS narrates the
+      structure exit (a completed 5m close through the line). No other intent changes.
 v5.10  2026-11-22  OTV5 r147 (QTIME.1; record only) — A /manage ROW CARRIES ITS MARK'S STORE TIME. decide() and the per-record row set PlanTick.quote_epoch from the record's _mark_epoch (r139: the oldest priced leg's chain_marks.updated_epoch, stamped by the pass that priced it; absent when the mark came from REST or the entry premium), so plan_tick.quote_epoch names the quote behind the row's "now" mark. Every condition, intent and row text is unchanged.
 v5.9  2026-11-14  OTV5 r120 (HYG §5.7, HYG.25) — THE RETIRED SWEEP NAME LEAVES THE TWO CREDIT-SIGN READS. decide() only runs for a record covers() accepts (COVERED = RunawayContinuation, Breakout, both debits), so `strategy in ("SweepCreditSpread",)` there could never be true; credit is is_credit_vertical alone. _one() (narration rows, never a decision) keeps IronCondorStrategy (dormant entry, CondorManagement active) and drops SweepCreditSpread: no open row of it on any box (CRM read-only, the S3 trade warehouse 08-15..11-14). Every intent and every row is unchanged.
 v5.8  2026-11-09  OTV5 r103 (RETIRE.5 step 2) — THE GEX PIN BUTTERFLY IS REMOVED: its EXIT_CONDITIONS row, BUTTERFLIES, its COVERED entry and the HOLD_TO_CLOSE_STRATEGIES reads (the fly was the only member) go. The live strategies' conditions and intents are unchanged. The operator, 2026-11-08: "I concur on both, in that order" (cut 11-09, code removed after that close).
@@ -202,7 +207,11 @@ EXIT_CONDITIONS: Dict[str, Dict[str, str]] = {
         # r168 — NO price stop. Operator: a 20% premium loss, decay or adverse
         # move; "the runaway needs room to breathe. A few pullbacks in an
         # uptrend are ok." The ORB structure stop is ORB's alone.
-        "hard_stop":      "premium <= stop_premium (the 20% floor set at entry)",
+        # r190 (STRUCTURE.1) — the -20% hard stop and the 1m thesis line are gone: the floor is -35% and the
+        # structure exit is a COMPLETED 5m close through the line (exit_engine._runaway_structure).
+        "hard_stop":      "premium <= stop_premium (the -35% structure floor, set on the first pass)",
+        "structure":      "a completed 5m close beyond the 5m FVG far edge / broken ORB edge (ratchet: tighter only)",
+        "profit_lock":    "mark <= entry + 50% of the peak gain, once the mark has been >= +25% (winner mode)",
         "trail":          "premium <= trail_stop, once the trail has armed at +50%",
         "target":         "premium >= target_premium, then the tightening off the peak",
     },
@@ -677,7 +686,12 @@ class ManagementPlan:
                 if hit:
                     name = "premium_stop" if credit else "hard_stop"
                     floor_pct = (abs(stop_p - entry) / entry) if entry else 0.0
-                    intent = Intent("CLOSE", f"{name}_{floor_pct:.0%} pnl={pnl:.1%}", name, pnl_pct=pnl)
+                    _why = f"{name}_{floor_pct:.0%} pnl={pnl:.1%}"
+                    if not credit and strategy == "RunawayContinuation":     # r190 (STRUCTURE.1)
+                        from execution.exit_engine import _rw_floored, RW_FLOOR_LABEL
+                        if _rw_floored(record, stop_p):
+                            _why = f"runaway_floor_{RW_FLOOR_LABEL} pnl={pnl:.1%}"
+                    intent = Intent("CLOSE", _why, name, pnl_pct=pnl)
             if intent is None and ustop and last_close is not None:
                 side = str(record.get("option_side", "") or "")
                 if not credit and record.get("direction") in ("long", "short"):

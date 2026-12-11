@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_fizzle_fallbacks.py  v5.0
+tests/check_fizzle_fallbacks.py  v5.1
+v5.1  2026-12-11  OTV5 r190 (STRUCTURE.1) — F5 RE-POINTED to the new behaviour: the thesis line still RUNS when fizzle is
+      skipped, but for a Runaway a close back through the 50 no longer exits (the operator, 12-11: "It must invalidate on
+      structure"); it is RECORDED as old_thesis_dead_would_exit in runaway_structure.jsonl. F5 now proves the line was read
+      (the row) and returned nothing. F1-F4b unchanged.
 v5.0  2026-11-15  OTV5 r124 (AM.13 + AM.14) — FIZZLE NEVER READS THE WHOLE SESSION, AND A LOST DIAL IS SAID.
       The amnesty bucket (~/reviews/AMNESTY_BUCKET.md) found two silent fallbacks in
       ExitEngine._runaway_thesis_exits: an unreadable entry_time (or a since-entry filter that raised) graded
@@ -14,7 +18,8 @@ v5.0  2026-11-15  OTV5 r124 (AM.13 + AM.14) — FIZZLE NEVER READS THE WHOLE SES
   F3   🔴 a since-entry filter that raises (an untimed index) does NOT fall through to the whole session
   F4   a measure() that raises still drops only that dial (the same exit decision as a measure with no dial)
   F4b  ...and is said: one WARNING naming acceptance_decay and the exception type, and a note in _fizzle_read
-  F5   the thesis line still runs when fizzle is skipped (a close back through the 50 still exits)
+  F5   the thesis line still runs when fizzle is skipped (r190: a close back through the 50 is RECORDED for a Runaway,
+       old_thesis_dead_would_exit, and returns nothing)
 """
 import logging
 import os
@@ -130,7 +135,12 @@ def main():
 
     dead = _frame([(101.8, 101.9, 101.2, 101.3), (101.3, 101.4, 101.2, 101.35), (101.35, 101.4, 101.3, 101.36)])
     r5 = run(dict(base, trade_id="fz-5", entry_time="garbage"), dead)
-    check("F5 the thesis line still runs when fizzle is skipped", "thesis_dead" in r5, r5)
+    import json as _json
+    _cfp = os.path.join(os.environ["OT_COUNTERFACTUAL_DIR"], "runaway_structure.jsonl")
+    _rows = ([_json.loads(x) for x in open(_cfp)] if os.path.exists(_cfp) else [])
+    _seen = [x for x in _rows if x.get("trade_id") == "fz-5" and x.get("event") == "old_thesis_dead_would_exit"]
+    check("F5 the thesis line still runs when fizzle is skipped (r190: recorded, not acted on, for a Runaway)",
+          r5 == "" and len(_seen) == 1, f"{r5!r} rows={len(_seen)}")
 
 
 if __name__ == "__main__":

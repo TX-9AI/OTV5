@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_key_vocabulary.py  v5.0
+tests/check_key_vocabulary.py  v5.1
+v5.1  2026-12-11  OTV5 r190 (STRUCTURE.1) — POLICY classifies the Runaway's new -35% floor label "runaway_floor_" as a stop
+      ('floor'); the label's number is the box's constant exit_engine.RW_FLOOR_LABEL (35), rendered the same both times.
+      Every check is unchanged.
 v5.0  2026-11-27  OTV5 r170 (GATE.11) — new. THE KEYS AND THE VOCABULARY A WRITER USES ARE THE ONES ITS READERS GROUP,
       PRICE AND ROUTE ON (the gauntlet class D2 `gx_keys_and_vocabulary`, ~/reviews/otvpro/GAUNTLET.md Appendix A: OTV4 r16
       "ORB's entire 107-trade record was invisible ... reasons carry per-trade %s and must group to one reason row", OTV4
@@ -83,6 +86,7 @@ _HELD = {"floor_pct"}                       # the record's stop floor: per-strat
 # stem -> what ExitEngine._exit_policy must say for it on a debit single leg
 POLICY = {
     "hard_stop_": "floor", "orb_structure_stop": "floor", "runaway_thesis_dead": "floor",
+    "runaway_floor_": "floor",                                  # r190 (STRUCTURE.1): the Runaway's -35% floor
     "hunt_thesis_dead": "floor", "runaway_backstop": "floor", "handoff": "floor", "park_stop": "floor",
     "theta_bleed": "walk", "orb_trail_stop": "walk", "orb_fvg_trail_stop": "walk", "runaway_fizzle": "walk",
     "park_lock": "walk", "park_delta_floor": "walk", "park_close_": "walk", "hunt_target_wicked": "walk",

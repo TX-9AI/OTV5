@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-tests/check_runaway_plan.py  v5.2
+tests/check_runaway_plan.py  v5.3
+v5.3  2026-12-11  OTV5 r190 (STRUCTURE.1) — X2, X3, X5 RE-POINTED to the new behaviour (none dropped). The operator, 12-11: "It
+      must invalidate on structure. Getting shaken out on normal price action is ridiculous." X2: the premium at the old
+      20% floor HOLDS (the floor is -35% now); past -35% the Runaway is STOPPED as runaway_floor_35. X3: a 1m close back
+      through the 50 no longer exits; it is RECORDED (old_thesis_dead_would_exit). X5: a 5m close back through the ORB
+      boundary exits as runaway_structure_orb5. X2b, X4, X6 unchanged.
 v5.2  2026-11-15  OTV5 r123 (HYG.27) — FIXTURES RE-POINTED (the Saturday brief 11-14 section 5 item 10): X1b/X6's ORBStrategy record -> Breakout (the ORB family's own floor); what each check proves is unchanged.
 v5.1  2026-10-26  OTV5 r38 (HYG.18) — scratch no longer names dir="/var/tmp": mkdtemp honours TMPDIR, which boot_sweep and land.sh point
       at a per-run dir they remove (HYG.14), so a sweep leaves nothing behind (237 dirs had piled up on SOFI). No check changed.
@@ -46,11 +51,10 @@ v1.0  2026-09-08  OTV4TEST r3 — THE RUNAWAY PLAN AND ITS EXITS, ON HYPOTHETICA
   R9   past the cutoff (15:40 since r149) -> DORMANT; before 09:35 -> DORMANT; one row each, then silence
   X1   🔴 REJECTED handoff: a pool above the entry rejected on close -> exit,
        for a RUNAWAY record and for an ORB record
-  X2   🔴 runaway: premium at the old 20% floor with price still beyond the 50
-       -> HELD, would-have-floored recorded
-  X3   runaway: a 1m close back through the 50 -> thesis dead
+  X2   🔴 runaway: premium at the old 20% floor -> HELD (r190: the floor is -35%); past -35% -> runaway_floor_35
+  X3   runaway: a 1m close back through the 50 -> r190: NO exit, old_thesis_dead_would_exit recorded
   X4   runaway: fizzle — higher-low broken + range contraction -> exit
-  X5   runaway: a close through the ORB boundary -> backstop
+  X5   runaway: a completed 5m close through the ORB boundary -> runaway_structure_orb5 (r190)
   X6   ORB record: the 25% floor still fires (nothing about ORB's own list moved)
 
 Born red at OTV4TEST r2: R1/R2 (wick invalidation), R4-R8 (`strategy.runaway_plan`
@@ -390,9 +394,12 @@ def main():
         # X2 HOLD at the old floor while price is beyond the 50
         rec = dict(base)
         d = xe._evaluate_orb(rec, 0.78, held)
-        check("X2 (r209, RUN.10) premium at the 20% floor -> the Runaway is STOPPED; nothing is held",
-              d.should_exit and "hard_stop" in str(d.exit_reason) and not rec.get("_would_have_floored"),
-              f"{d.should_exit}:{d.exit_reason} rec={rec.get('_would_have_floored')}")
+        d35 = xe._evaluate_orb(rec, 0.64, held)
+        check("X2 (r190) premium at the old 20% floor HOLDS; past the -35% floor the Runaway is STOPPED "
+              "(runaway_floor_35); nothing is would-have-floored",
+              not d.should_exit and d35.should_exit and str(d35.exit_reason).startswith("runaway_floor_35")
+              and not rec.get("_would_have_floored"),
+              f"{d.should_exit}:{d.exit_reason} / {d35.exit_reason} rec={rec.get('_would_have_floored')}")
         rec_h = dict(base, trade_id="x2-hunt", strategy="LiquidityHunt")
         _sv_ht = xe._hunt_at_target
         xe._hunt_at_target = lambda *a, **k: ""
@@ -405,9 +412,14 @@ def main():
               f"{d_h.should_exit}:{d_h.exit_reason} rec={rec_h.get('_would_have_floored')}")
         # X3 thesis dead: close back through 101.5
         dead = _frame([(101.8, 101.9, 101.2, 101.3), (101.3, 101.4, 101.2, 101.35)], "10:19")
-        d = xe._evaluate_orb(dict(base), 0.95, dead)
-        check("X3 a 1m close back through the 50 -> runaway_thesis_dead",
-              d.should_exit and "thesis_dead" in str(d.exit_reason), str(d.exit_reason))
+        d = xe._evaluate_orb(dict(base, trade_id="x3-run"), 0.95, dead)
+        import json as _json
+        _cfp = os.path.join(os.environ.get("OT_COUNTERFACTUAL_DIR") or "", "runaway_structure.jsonl")
+        _x3 = [r for r in (_json.loads(x) for x in open(_cfp)) if r.get("trade_id") == "x3-run"
+               and r.get("event") == "old_thesis_dead_would_exit"] if os.path.exists(_cfp) else []
+        check("X3 (r190) a 1m close back through the 50 no longer exits; old_thesis_dead_would_exit recorded",
+              not (d.should_exit and "thesis_dead" in str(d.exit_reason)) and len(_x3) == 1,
+              f"{d.exit_reason!r} rows={len(_x3)}")
         # X4 fizzle: higher-low broken + range contraction, price still beyond 101.5
         fz = _frame([(101.6, 102.4, 101.5, 102.3), (102.3, 102.9, 102.2, 102.8),
                      (102.8, 103.2, 102.6, 103.0), (103.0, 103.15, 102.95, 103.05),
@@ -422,9 +434,8 @@ def main():
         # X5 backstop: a close through the boundary (also through the 50 -> thesis first)
         bs = _frame([(101.6, 101.7, 100.7, 100.8), (100.8, 100.9, 100.7, 100.85)], "10:19")
         d = xe._evaluate_orb(dict(base), 0.60, bs)
-        check("X5 a close through the boundary exits (thesis dead fires first, beneath it the backstop)",
-              d.should_exit and ("thesis_dead" in str(d.exit_reason) or "backstop" in str(d.exit_reason)),
-              str(d.exit_reason))
+        check("X5 (r190) a completed 5m close through the boundary exits as runaway_structure_orb5",
+              d.should_exit and str(d.exit_reason).startswith("runaway_structure_orb5"), str(d.exit_reason))
         # X6 ORB floor unchanged
         d = xe._evaluate_orb(dict(base, trade_id="x-orb2", strategy="Breakout",
                                   underlying_stop=100.5, stop_premium=0.75), 0.70, held)
