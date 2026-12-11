@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_mark_rapid.py  v5.2
+tests/check_mark_rapid.py  v5.3
+v5.3  2026-12-11  OTV5 r188 (LEAD.4) — entries post lead_entry.lead_limit (the predicted mark + a speed-scaled share of
+      the half-spread, under the ask): _led reads it; M1c's tape brings the ask down to the mark-led 3.48 (3.41 / 3.47,
+      was 3.44 / 3.50 - the r185 limit sat above the ask). Every other assertion unchanged (M5's 0.00 / 0.05 is a
+      VERY WIDE skip on both paper and live: None == None == None).
 v5.2  2026-12-10  OTV5 r184 (LEAD.1) — a mark plan's ENTRY is ONE led order that rests (execution/lead_entry): M1 / M2a /
       M3b / M5 / M6a / M8a / M8c assert one post at lead_entry.led_price, no re-price, no second order; M3c: an
       unchanged 10 s row is refused for an entry (QUOTE_HARD_CAP_S). _setup clears _RESTING / _SPENT; signal() carries
@@ -355,8 +359,8 @@ def m1():
     r = enter(b, [(0, 3.40, 3.50)])
     more = _again(b, 3)
     p = posts(b)
-    check("M1a (r184) a Runaway entry on a still 3.40/3.50 posts ONE LIMIT at the led price (no underlying: the "
-          "arrival ask + q90 of premium, up to the tick), it RESTS (still working) and three more asks of the same fire post nothing",
+    check("M1a (r184) a Runaway entry on a still 3.40/3.50 posts ONE LIMIT at the led price (r188: no underlying, no "
+          "ATR: the predicted mark, up to the tick), it RESTS (still working) and three more asks of the same fire post nothing",
           r == (None, "", 0) and p == [_led(3.40, 3.50)] and b.types == ["Limit"] and len(b.working()) == 1
           and all(x == (None, "", 0) for x in more), f"posts {p} ret {r} more {more} working {b.working()}")
     _setup()
@@ -365,7 +369,7 @@ def m1():
     check("M1b a PARK entry likewise posts ONE order at the same led price", posts(b) == [_led(3.40, 3.50)], f"posts {posts(b)}")
     _setup()
     b = CountingBroker()
-    r = enter(b, [(0, 3.40, 3.55), (5.0, 3.44, 3.50)], touch="buy")
+    r = enter(b, [(0, 3.40, 3.55), (5.0, 3.41, 3.47)], touch="buy")   # r188: the ask comes down to the mark-led 3.48
     more = _again(b, 1)
     check("M1c the resting order filled by the market (the ask comes to it later) is booked at the broker's price on the "
           "next ask of the fire",
@@ -519,7 +523,7 @@ def _led(bid, ask):
     from types import SimpleNamespace as _NS
     bk = _NS(sym=STREAM, bid=bid, ask=ask, q_rx=CLOCK.time(), delta=0.0, gamma=0.0, known=CLOCK.time(), u=None,
              u_rx=None, u_at_q=None, v=0.0, ov=0.0)
-    return LE.led_price(bk, CLOCK.time(), "SOFI")[0]
+    return LE.lead_limit(bk, CLOCK.time(), "SOFI")[0]                # r188 (LEAD.4)
 
 
 def _paper_out(bid, ask, reason, mark):
@@ -551,7 +555,7 @@ def m5():
         b = CountingBroker()
         enter(b, [(0, bid, ask)])
         lp = posts(b)[0] if posts(b) else None
-        ml = _led(bid, ask)                                     # r184: entries post lead_entry.led_price
+        ml = _led(bid, ask)                                     # r188: entries post lead_entry.lead_limit
         if not (pp == lp == ml):
             bad.append(("buy", bid, ask, pp, lp, ml))
         _setup(EXIT_ET)
@@ -562,7 +566,7 @@ def m5():
         ms = MO.mark_limit(bid, ask, "sell", "SOFI")
         if not (po == lo == ms):
             bad.append(("sell", bid, ask, po, lo, ms))
-    check("M5b over a sweep of quotes: paper's posted price == live's posted price == lead_entry.led_price (buy) / "
+    check("M5b over a sweep of quotes: paper's posted price == live's posted price == lead_entry.lead_limit (buy) / "
           "mark_limit (sell)", not bad,
           f"{bad}")
 

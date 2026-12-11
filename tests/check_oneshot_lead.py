@@ -1,6 +1,17 @@
 #!/usr/bin/env python3
 """
-tests/check_oneshot_lead.py  v5.3
+tests/check_oneshot_lead.py  v5.4
+v5.4  2026-12-11  OTV5 r188 (LEAD.4, THE HYBRID) — entries post lead_entry.lead_limit: a quote <= SPREAD_TIGHT_PCT 5% wide at
+      r185's led_price exactly; wider at the price map's predicted MARK + half-spread x (CUSHION_MIN 0 + (CUSHION_MAX 0.8
+      - CUSHION_MIN) x speed), speed = |v| / ATR_1m-per-s / SPEED_FULL 0.5 (FROZEN_V5), floor the mid, one tick under
+      the ask above 2 ticks; no skip at any width. O2 / O5d / O6 / O9 / O11 / O14 read lead_limit; paper fills ride
+      TAPE_DOWN. O3 re-written (the map on the map path; O3d the hybrid: 12-10 QQQ / SPX / TSLA priced exactly as r185).
+      O12a-c keep r185's pins (the tight price); NEW O12d no open bump on the map path. NEW O15a-j: slow tape = the
+      predicted mark; fast tape = mark + CUSHION_MAX x half-spread < ask; speed scales it; a 1-2 tick wide quote may
+      post the ask; NEW O15k + pin: the wide cap (<= the fresh mid + WIDE_CAP_FRAC 0.5 x half-spread, down to the tick, on
+      > 2-tick wide quotes; CVX fast 1.41); no skip (CVX 21.6% posts under the ask; the dormant skip branch still spends the fire if set); RAN
+      not triggered at the post on a wide quote; the post line's components; the pin (> 5% wide, > 2 ticks: never >=
+      the ask; the one-shot prices only through lead_limit); atr_per_s = FROZEN_V5 atr_s; the constants.
 v5.3  2026-12-10  OTV5 r187 (LEAD.3) — NEW O14: a resting one-shot fill is booked within ONE ~2 s observer slice
       (fill_observers.sleep_observing slice_fn -> tend_resting(fills_only=True)), not on the next 15 s tick; the tick's
       tend afterwards books nothing more; a held _TEND_LOCK books nothing; zero broker calls when nothing rests; live: at
@@ -21,9 +32,9 @@ DRIVEN THROUGH THE REAL PATHS (EntryEngine._place_single_leg -> _oneshot_entry /
 tests/broker_harness via check_mark_rapid's harness and fake clock; paper through execution/paper_fill).
   O1  a stale quote posts NOTHING: a quote whose store is not current within MAX_QUOTE_AGE_S (and stays so for
       FRESH_WAIT_S) -> no order, zero broker calls; a contract whose own newest quote is over QUOTE_HARD_CAP_S -> none
-  O2  a fresh quote posts exactly ONE led order (live and paper the same price), LIMIT, at lead_entry.led_price
-  O3  led price: the arrival ask moves with delta x (underlying + v x L - underlying at the quote) + 1/2 gamma dU^2;
-      + Q90 of premium (index vs equity); rounded UP to the tick; floor the mid; ceiling the ask + CEIL_PCT of premium
+  O2  a fresh quote posts exactly ONE led order (live and paper the same price), LIMIT, at lead_entry.lead_limit
+  O3  r188 led price: the predicted MARK moves with delta x (underlying + v x L - underlying at the quote) + 1/2 gamma
+      dU^2; rounded UP to the tick; floor the mid; cap one tick under the ask; r185 exactly on <= 5% wide quotes (the hybrid)
   O4  a miss is never re-posted or re-priced: the order rests through more asks of the fire and a moving tape; after
       a cancel the fire is SPENT (nothing posts while the plan keeps asking; PIN_IDLE_S idle = a new fire)
   O5  cancels only when not coming back: THESIS (the plan stopped asking ASK_GRACE_S), WINDOW (entry window ended),
@@ -38,11 +49,13 @@ tests/broker_harness via check_mark_rapid's harness and fake clock; paper throug
       trade row equals the enter()-booked one; enter() books the fire's contract, not a re-pick
   O10 while an entry rests, no other entry posts on the box
   O11 a live partial fill on the resting order: remainder cancelled, filled quantity booked and armed at once
-  O12 r185: the buffer constants and the open bump's ET window (EST and EDT), applied by led_price
+  O12 r185's buffer constants and open-bump window (EST and EDT), applied by led_price (the r188 fallback); O12d no
+      open bump on the map path
   O13 r186: a marketable paper order fills at the touch of the quote that triggers it - min(limit, ask) for a buy,
       max(limit, bid) for a sell - in rest(), settle() and the one-shot's booking; the trigger rules are unchanged
   O14 r187: a resting fill is booked inside the end-of-tick sleep's first ~2 s slice (paper and live), once; zero
       broker calls with nothing resting; live <= 1 get_order per slice while resting; cancels stay on the tick
+  O15 r188: > 5% wide: lead from the map, the tape's speed and the quote's width; never >= the ask above 2 ticks; no skip
 Red on r181 (119a0a7): every section (no execution/lead_entry). No broker is reached.
 Run:  python3 tests/check_oneshot_lead.py   (needs the venv's tastytrade)
 """
@@ -119,6 +132,11 @@ def setup(start=H.ENTRY_ET):
     c.close()
 
 
+# r188 (LEAD.4): a slow tape posts at the predicted mark (3.45 on 3.40 / 3.50), so a paper fill needs the ask to come
+# down to it: the priced-on 3.40 / 3.50, then 3.40 / 3.45 received 0.5 s after the post.
+TAPE_DOWN = [(0, 3.40, 3.50), (0.5, 3.40, 3.45)]
+
+
 def book(**kw):
     d = dict(sym=STREAM, bid=3.40, ask=3.50, q_rx=1000.0, delta=0.0, gamma=0.0, known=1000.0, u=None, u_rx=None,
              u_at_q=None, v=0.0)
@@ -162,7 +180,7 @@ def o2():
     with H.bind(b, EE):
         CLOCK.market = H.Market(b, [(0, 3.40, 3.50)])
         r = EE.EntryEngine(paper_trading=False)._place_single_leg(H.signal(H.contract(3.40, 3.50)), 1)
-    want = LE.led_price(book(), CLOCK.time(), "SOFI")[0]
+    want = LE.lead_limit(book(), CLOCK.time(), "SOFI")[0]
     check("O2a a fresh quote posts exactly ONE LIMIT order at lead_entry.led_price (it rests: one working order)",
           r == (None, "", 0) and H.posts(b) == [want] and b.types == ["Limit"] and len(b.working()) == 1,
           f"{r} posts {H.posts(b)} want {want}")
@@ -175,24 +193,64 @@ def o2():
 
 
 # ── O3 ──
+def _inc(bid, ask, px=None):
+    from execution.entry_ladder import _increment
+    return _increment("SOFI", (bid + ask) / 2.0 if px is None else px, bid, ask)
+
+
+def _up(px, inc):
+    import math
+    return round(math.ceil(px / inc - 1e-9) * inc, 4)
+
+
 def o3():
-    base = LE.led_price(book(), 1000.0, "SOFI")[0]
-    up = LE.led_price(book(delta=0.5, u=13.10, u_rx=1000.0, u_at_q=13.00, v=0.05), 1000.0, "SOFI")
-    pa = 3.50 + 0.5 * ((13.10 + LE.VELOCITY_GAIN * 0.05 * LE.ORDER_LATENCY_S) - 13.00)
-    exp = round(pa + LE.Q90_EQUITY * 3.45 + 0.004999, 2)
-    check("O3a the arrival ask moves with delta x (underlying + VELOCITY_GAIN x v x L - underlying at the quote): "
-          "3.50 + 0.5 x 0.1 = 3.55 (gain 0), + Q90 x premium, up to the cent; VELOCITY_GAIN is OFF (0.0)",
-          abs(up[0] - exp) < 1e-9 and up[0] > base and LE.VELOCITY_GAIN == 0.0, f"{up} exp {exp}")
-    down = LE.led_price(book(delta=0.5, u=12.0, u_rx=1000.0, u_at_q=13.0, v=0.0), 1000.0, "SOFI")[0]
-    ceil = LE.led_price(book(delta=0.9, u=20.0, u_rx=1000.0, u_at_q=13.0, v=0.0), 1000.0, "SOFI")[0]
-    check("O3b floor at the fresh mid (an underlying that fell): 3.45; ceiling the ask + 15% of premium (a bad tick): "
-          "<= 3.50 + 0.5175", down == 3.45 and ceil <= 3.50 + LE.CEIL_PCT * 3.45 + 1e-9 and ceil >= 3.95,
-          f"floor {down} ceil {ceil}")
-    g = LE.predicted_ask(book(delta=0.5, gamma=0.1, u=14.0, u_rx=1000.0, u_at_q=13.0, v=0.0))
-    check("O3c gamma: + 1/2 gamma dU^2 (3.50 + 0.5 + 0.05 = 4.05)", abs(g - 4.05) < 1e-9, f"{g}")
-    check("O3d Q90 per class: index (SPX, QQQ) Q90_INDEX, equity Q90_EQUITY; both > 0 (err to the fill)",
-          LE.q90_for("SPX") == LE.Q90_INDEX and LE.q90_for("QQQ") == LE.Q90_INDEX and LE.q90_for("SOFI") == LE.Q90_EQUITY
-          and LE.Q90_INDEX > 0 and LE.Q90_EQUITY > 0)
+    keep3 = LE.SPREAD_TIGHT_PCT
+    LE.SPREAD_TIGHT_PCT = 0.0                                   # O3a / O3b read the MAP path on a 3.40 / 3.50 quote
+    try:
+        _o3_map()
+    finally:
+        LE.SPREAD_TIGHT_PCT = keep3
+    _o3_rest()
+
+
+def _o3_map():
+    inc = _inc(3.40, 3.50)
+    up = LE.lead_limit(book(delta=0.5, u=13.04, u_rx=1000.0, u_at_q=13.00, v=0.0), 1000.0, "SOFI")
+    upv = LE.lead_limit(book(delta=0.5, u=13.04, u_rx=1000.0, u_at_q=13.00, v=0.02), 1000.0, "SOFI")
+    pmv = 3.45 + 0.5 * ((13.04 + LE.VELOCITY_GAIN * 0.02 * LE.ORDER_LATENCY_S) - 13.00)
+    check("O3a r188 THE MAP: the predicted MARK moves with delta x (the underlying at send + VELOCITY_GAIN x v x L - "
+          "the underlying at the quote): v 0 -> 3.45 + 0.5 x 0.04 = 3.47; v 0.02/s -> 3.45 + 0.5 x (0.04 + gain x 0.04); "
+          "no ATR = speed 0 = no cushion",
+          up[2] == "POST" and abs(up[0] - 3.47) < 1e-9 and abs(upv[0] - min(_up(pmv, inc), 3.49, _wcap(3.40, 3.50, inc))) < 1e-9
+          and "map: u at send" in up[1], f"{up} {upv} pmv {pmv} inc {inc}")
+    down = LE.lead_limit(book(delta=0.5, u=12.0, u_rx=1000.0, u_at_q=13.0, v=0.0), 1000.0, "SOFI")[0]
+    ceil = LE.lead_limit(book(delta=0.9, u=20.0, u_rx=1000.0, u_at_q=13.0, v=0.0), 1000.0, "SOFI")[0]
+    cap = 3.50 if round(0.10 / inc) <= LE.CAP_AT_ASK_TICKS else min(round(3.50 - inc, 4), _wcap(3.40, 3.50, inc))
+    check("O3b floor at the fresh mid (an underlying that fell): 3.45; a predicted mark past the ask is CAPPED (one "
+          "tick under the ask, then the wide cap mid + 0.5 x half-spread, on a > 2-tick spread: 3.47)", down == 3.45 and ceil == cap and ceil < 3.50 + 1e-9,
+          f"floor {down} ceil {ceil} cap {cap}")
+
+
+def _o3_rest():
+    g = LE.predicted_mark(book(delta=0.5, gamma=0.1, u=14.0, u_rx=1000.0, u_at_q=13.0, v=0.0))
+    check("O3c gamma: + 1/2 gamma dU^2 on the mark (3.45 + 0.5 + 0.05 = 4.00)", abs(g - 4.00) < 1e-9, f"{g}")
+    fx = [book(bid=2.25, ask=2.26, delta=0.28, u=648.22, u_at_q=648.0, v=0.147),        # QQQ 12-10
+          book(bid=17.60, ask=17.80, delta=-0.26, u=6718.0, u_at_q=6718.475, v=-0.167),   # SPX 12-10
+          book(bid=4.95, ask=5.10, delta=0.45, u=440.005, u_at_q=440.0, v=0.116),         # TSLA 12-10
+          book(bid=3.40, ask=3.50)]
+    on = [(LE.lead_limit(b, 1000.0, "QQQ"), LE.led_price(b, 1000.0, "QQQ")[0], LE.spread_pct(b)) for b in fx]
+    wide = LE.lead_limit(book(bid=1.30, ask=1.49), 1000.0, "SOFI")[1]
+    keep = LE.SPREAD_TIGHT_PCT
+    try:
+        LE.SPREAD_TIGHT_PCT = 0.0
+        off = [LE.lead_limit(b, 1000.0, "SOFI")[1].startswith("lead: mid") for b in fx]
+    finally:
+        LE.SPREAD_TIGHT_PCT = keep
+    ok_on = all(r[2] <= 0.05 and r[0][0] == r[1] and r[0][1].startswith("r185 TIGHT") for r in on)
+    check("O3d THE HYBRID: SPREAD_TIGHT_PCT 0.05 - the 12-10 QQQ / SPX / TSLA quotes and 3.40 / 3.50 (all <= 5% wide) "
+          "are priced EXACTLY as r185's led_price (arrival ask + q90 [+ bump], floor mid, ceiling); a wider quote is "
+          "map-led; 0.0 = map-led everywhere", LE.SPREAD_TIGHT_PCT == 0.05 and ok_on and wide.startswith("lead: mid")
+          and all(off), f"on {[(r[0][0], r[1], round(r[2], 4)) for r in on]} off {off}")
     v = LE.velocity([(0.0, 10.0), (1.0, 10.1), (2.0, 10.2), (2.5, 15.0), (3.0, 10.3), (4.0, 10.4)], 4.0)
     check("O3e velocity is the median of >= 1 s slopes (one bad tick does not move it): ~0.1 / s", abs(v - 0.1) < 0.05,
           f"{v}")
@@ -282,7 +340,7 @@ def o5():
     # a fill in the cancel race is booked
     setup()
     b4 = H.CountingBroker()
-    lim = LE.led_price(book(), CLOCK.time(), "SOFI")[0]
+    lim = LE.lead_limit(book(), CLOCK.time(), "SOFI")[0]
     with H.bind(b4, EE):
         CLOCK.market = H.Market(b4, [(0, 3.40, 3.50)])
         EE.EntryEngine(paper_trading=False)._place_single_leg(H.signal(H.contract(3.40, 3.50)), 1)
@@ -300,15 +358,15 @@ def o6():
     setup()
     b = H.CountingBroker()
     with H.bind(b, EE):
-        CLOCK.market = Tape(b, [(0, 3.40, 3.50)])
-        lim = LE.led_price(book(), CLOCK.time(), "SOFI")[0]
+        CLOCK.market = Tape(b, TAPE_DOWN)
+        lim = LE.lead_limit(book(), CLOCK.time(), "SOFI")[0]
         r = EE.EntryEngine(paper_trading=True)._place_single_leg(H.signal(H.contract(3.40, 3.50)), 1)
     check("O6a the paper order does NOT fill on the quote it was priced on (received at / before the post)",
           r == (None, "", 0) and len(EE._RESTING) == 1, f"{r}")
     with H.bind(b, EE):
         CLOCK.sleep(15.0)
         recs = EE.EntryEngine(paper_trading=True).tend_resting()
-    want = min(lim, 3.50)                                          # r186: the triggering ask, capped at the limit
+    want = min(lim, 3.45)                                          # r186: the triggering ask, capped at the limit
     check("O6b ... and is filled by the first quote RECEIVED after it (ask <= limit) and booked on the next tick at "
           "min(limit, that ask)",
           len(recs) == 1 and abs(float(recs[0].get("entry_premium")) - want) < 1e-9 and b.calls() == 0,
@@ -375,7 +433,7 @@ def o9():
         got = []
         eng = EE.EntryEngine(paper_trading=True)
         with H.bind(b, EE):
-            CLOCK.market = Tape(b, [(0, 3.40, 3.50)])
+            CLOCK.market = Tape(b, TAPE_DOWN)
             eng._post_fill_hook = got.append
             first = eng.enter(H.signal(H.contract(3.40, 3.50)), sizing)
             eng._post_fill_hook = None
@@ -426,7 +484,7 @@ def o10():
 def o11():
     setup()
     b = H.CountingBroker()
-    lim = LE.led_price(book(), CLOCK.time(), "SOFI")[0]
+    lim = LE.lead_limit(book(), CLOCK.time(), "SOFI")[0]
     got = []
     with H.bind(b, EE):
         CLOCK.market = H.Market(b, [(0, 3.40, 3.50)])
@@ -446,7 +504,7 @@ def o11():
           f"working {b.working()} pos {b.position(H.OCC)}")
 
 
-# ── O12 ── r185 (LEAD.2): the buffer and the open bump
+# ── O12 ── r185 (LEAD.2): the buffer and the open bump - kept for the r185 fallback (SPREAD_TIGHT_PCT > 0)
 def o12():
     from datetime import datetime
     from utils.time_utils import ET
@@ -475,6 +533,15 @@ def o12():
     p_in, p_out = LE.led_price(b, t_in, "SOFI")[0], LE.led_price(b, t_out, "SOFI")[0]
     check("O12c led_price applies it: SOFI 3.40 / 3.50 -> 3.50 + 0.047 x 3.45 = 3.67 at 09:35 ET, 3.50 + 0.027 x 3.45 "
           "= 3.60 at 10:05 ET", (p_in, p_out) == (3.67, 3.60), f"{p_in} {p_out}")
+    bad = []
+    for bk in (book(bid=3.40, ask=3.70), book(bid=1.30, ask=1.49, v=0.02, atr_s=0.01),
+               book(bid=0.18, ask=0.19, v=0.2, atr_s=0.05)):
+        p_in, p_out = LE.lead_limit(bk, ep(2026, 12, 10, 9, 35, 0), "SOFI")[0], \
+            LE.lead_limit(bk, ep(2026, 12, 10, 10, 5, 0), "SOFI")[0]
+        if p_in != p_out:
+            bad.append((bk.bid, bk.ask, p_in, p_out))
+    check("O12d r188: no open bump on the MAP path (> 5% wide quotes) - the same quote and tape price the same at 09:35 "
+          "ET and 10:05 ET", not bad, f"{bad}")
 
 
 def run(fn):
@@ -576,8 +643,8 @@ def o14():
     got = []
     eng = EE.EntryEngine(paper_trading=True)
     with H.bind(b, EE):
-        CLOCK.market = Tape(b, [(0, 3.40, 3.50)])
-        lim = LE.led_price(book(), CLOCK.time(), "SOFI")[0]
+        CLOCK.market = Tape(b, TAPE_DOWN)
+        lim = LE.lead_limit(book(), CLOCK.time(), "SOFI")[0]
         eng._post_fill_hook = lambda rec: got.append((CLOCK.t, rec))
         first = eng.enter(H.signal(H.contract(3.40, 3.50)), sizing)
         eng._post_fill_hook = None
@@ -586,7 +653,7 @@ def o14():
         t_end = CLOCK.t
         left = eng.tend_resting()                              # the main tick after it
     ok_a = (first is None and len(got) == 1 and got[0][0] - t0 <= W + 1e-6
-            and abs(float(got[0][1].get("entry_premium")) - min(lim, 3.50)) < 1e-9 and not EE._RESTING)
+            and abs(float(got[0][1].get("entry_premium")) - min(lim, 3.45)) < 1e-9 and not EE._RESTING)
     check("O14a a resting PAPER fill is booked by the first observer slice (<= WATCH_EVERY_S after the post, not the "
           "15 s tick), through the post-fill hook, at min(limit, ask)", ok_a and abs(t_end - t0 - 15.0) < 1e-6,
           f"first {first} got {[(round(t, 3), r.get('entry_premium')) for t, r in got]} t0 {t0} lim {lim}")
@@ -598,7 +665,7 @@ def o14():
     got = []
     eng = EE.EntryEngine(paper_trading=True)
     with H.bind(b, EE):
-        CLOCK.market = Tape(b, [(0, 3.40, 3.50)])
+        CLOCK.market = Tape(b, TAPE_DOWN)
         eng._post_fill_hook = lambda rec: got.append(rec)
         eng.enter(H.signal(H.contract(3.40, 3.50)), sizing)
         eng._post_fill_hook = None
@@ -666,9 +733,205 @@ def o14():
           f"got {[(round(t, 3), r.get('entry_premium')) for t, r in got]} per {per} left {left} {b.n}")
 
 
+
+# ── O15 ── (r188 LEAD.4: lead from the speed of the tape and the width of the quote; never pay the spread)
+class _Cap:
+    def __init__(self, name):
+        import logging
+        self.lg, self.rows = logging.getLogger(name), []
+        self.h = logging.Handler()
+        self.h.emit = lambda rec: self.rows.append(rec.getMessage())
+
+    def __enter__(self):
+        import logging
+        self.lvl = self.lg.level
+        self.lg.setLevel(logging.INFO)
+        self.lg.addHandler(self.h)
+        return self.rows
+
+    def __exit__(self, *a):
+        self.lg.removeHandler(self.h)
+        self.lg.setLevel(self.lvl)
+
+
+def _cap_of(b, a, inc):
+    import math
+    return a if round((a - b) / inc) <= LE.CAP_AT_ASK_TICKS else round((math.ceil(a / inc - 1e-9) - 1) * inc, 4)
+
+
+def _down(px, inc):
+    import math
+    return round(math.floor(px / inc + 1e-9) * inc, 4)
+
+
+def _wcap(b, a, inc):
+    """r188: the wide cap - the fresh mid + WIDE_CAP_FRAC x half-spread, DOWN to the tick (only above 2 ticks)."""
+    if round((a - b) / inc) <= LE.CAP_AT_ASK_TICKS:
+        return a
+    return _down((a + b) / 2.0 + LE.WIDE_CAP_FRAC * (a - b) / 2.0, inc)
+
+
+def _want(bk):
+    """The spec, written out: max(up(pm + cushion), up(mid)), capped at the ask cap, then the wide cap."""
+    b, a = bk.bid, bk.ask
+    mid, half = (a + b) / 2.0, (a - b) / 2.0
+    pm = LE.predicted_mark(bk)
+    spd = LE.speed(bk)[0]
+    inc = _inc(b, a, max(pm + half * (LE.CUSHION_MIN + (LE.CUSHION_MAX - LE.CUSHION_MIN) * spd), mid))
+    tgt = pm + half * (LE.CUSHION_MIN + (LE.CUSHION_MAX - LE.CUSHION_MIN) * spd)
+    return round(min(max(_up(tgt, inc), _up(mid, inc)), _cap_of(b, a, inc), _wcap(b, a, inc)), 4), pm, inc
+
+
+def o15():
+    setup()                                                    # the harness's SOFI venue tick (0.01)
+    W = (1.30, 1.49)                                           # 13.6% wide, 19 ticks
+    slow = book(bid=W[0], ask=W[1], v=0.0, atr_s=0.01)
+    ps, ds, cs = LE.lead_limit(slow, 1000.0, "SOFI")
+    pm = LE.predicted_mark(slow)
+    check("O15a a SLOW tape on a WIDE quote (1.30 / 1.49, v 0) posts at the predicted mark (1.395 -> 1.40 up to the "
+          "tick): no cushion, < ask", cs == "POST" and ps == _want(slow)[0] and abs(ps - pm) <= _inc(*W) + 1e-9
+          and ps < W[1], f"{ps} {ds}")
+    fast = book(bid=W[0], ask=W[1], v=0.05, atr_s=0.01)        # |v| / ATR/s = 5 -> speed 1
+    pf, df, cf = LE.lead_limit(fast, 1000.0, "SOFI")
+    want = _up(1.395 + LE.CUSHION_MAX * 0.095, _inc(*W))
+    wc = _wcap(*W, _inc(*W))
+    check("O15b a FAST tape on the same quote: predicted mark + CUSHION_MAX x half-spread "
+          f"(1.395 + {LE.CUSHION_MAX} x 0.095 -> {want:.2f}), then the WIDE CAP mid + {LE.WIDE_CAP_FRAC} x half-spread "
+          f"down to the tick ({wc:.2f}); < ask", cf == "POST" and LE.speed(fast)[0] == 1.0
+          and pf == min(want, _cap_of(*W, _inc(*W)), wc) and pf < W[1] and "wide cap mid + " in df, f"{pf} {df}")
+    half = book(bid=W[0], ask=W[1], v=0.005 * LE.SPEED_FULL, atr_s=0.01)   # speed 0.5
+    ph = LE.lead_limit(half, 1000.0, "SOFI")[0]
+    check("O15c speed scales the cushion: speed 0.5 -> CUSHION_MIN + half the range; ps <= ph <= pf",
+          abs(LE.speed(half)[0] - 0.5) < 1e-9 and ph == _want(half)[0] and ps <= ph <= pf, f"{ps} {ph} {pf}")
+    one = book(bid=0.18, ask=0.19, v=0.2, atr_s=0.01)          # SOFI 12-10: 1 tick, 5.4% wide, fast
+    po = LE.lead_limit(one, 1000.0, "SOFI")[0]
+    two = book(bid=0.30, ask=0.32, v=0.3, atr_s=0.01)          # 2 ticks, 6.5%, fast
+    pt = LE.lead_limit(two, 1000.0, "SOFI")[0]
+    three = book(bid=0.30, ask=0.33, v=0.3, atr_s=0.01, delta=0.5, u=20.0, u_at_q=19.0)   # 3 ticks, ran
+    p3 = LE.lead_limit(three, 1000.0, "SOFI")[0]
+    check("O15d a 1-tick wide quote (0.18 / 0.19, fast) MAY post the ask (0.19); a 2-tick one too (0.32); 3 ticks: never "
+          "the ask (0.32 at most)", po == 0.19 and pt == 0.32 and p3 == 0.32, f"{po} {pt} {p3}")
+    cvx = book(bid=1.20, ask=1.49, v=0.01, atr_s=0.01)         # CVX 12-10: 21.6%
+    pc, dc, cc = LE.lead_limit(cvx, 1000.0, "CVX")
+    pw, dw, cw = LE.lead_limit(book(bid=0.50, ask=1.50, v=0.0, atr_s=0.01), 1000.0, "SOFI")     # 100% wide
+    keep = LE.SPREAD_SKIP_PCT
+    try:
+        LE.SPREAD_SKIP_PCT = 0.20
+        sk = LE.lead_limit(cvx, 1000.0, "CVX")
+    finally:
+        LE.SPREAD_SKIP_PCT = keep
+    check("O15e NO SKIP at any width (SPREAD_SKIP_PCT None): CVX 1.20 / 1.49 (21.6%) POSTS below the ask, at or above "
+          "the mid (1.345 + speed x 0.8 x 0.145, under 1.49); a 100% wide 0.50 / 1.50 posts 1.00 (slow tape); set to "
+          "0.20 the skip branch returns SKIP naming bid / ask / spread",
+          LE.SPREAD_SKIP_PCT is None and cc == "POST" and 1.345 <= pc < 1.49 and cw == "POST" and pw == 1.00
+          and sk[2] == "SKIP" and sk[0] is None and "bid 1.20 ask 1.49 spread 21.6% > 20%" in sk[1], f"{pc} {dc} {pw} {sk}")
+    cf_ = LE.lead_limit(book(bid=1.20, ask=1.49, v=0.05, atr_s=0.01), 1000.0, "CVX")
+    check("O15k the WIDE CAP (operator 12-11): CVX 1.20 / 1.49 on a FAST tape (speed 1: mark 1.345 + 0.8 x 0.145 = "
+          "1.461) is capped at the FRESH mid + WIDE_CAP_FRAC 0.5 x half-spread = 1.4175 rounded DOWN -> 1.41",
+          LE.WIDE_CAP_FRAC == 0.5 and cf_[0] == 1.41 and cf_[2] == "POST", f"{cf_}")
+    # through the real path: CVX posts ONE order under the ask (no SKIP line); with the skip set it spends the fire
+    res = {}
+    for paper in (False, True):
+        for skip in (None, 0.20):
+            setup()
+            b = H.CountingBroker()
+            keep = LE.SPREAD_SKIP_PCT
+            LE.SPREAD_SKIP_PCT = skip
+            try:
+                with _Cap("execution.entry_engine") as rows, H.bind(b, EE):
+                    CLOCK.market = H.Market(b, [(0, 1.20, 1.49)])
+                    r1 = EE.EntryEngine(paper_trading=paper)._place_single_leg(H.signal(H.contract(1.20, 1.49)), 1)
+                    lim = [x.limit for x in EE._RESTING.values()]
+                    spent = [v["why"] for v in EE._SPENT.values()]
+            finally:
+                LE.SPREAD_SKIP_PCT = keep
+            skips = [x for x in rows if x.startswith("[oneshot] SKIP wide quote")]
+            res[(paper, skip)] = (r1, b.n["place"], lim, len(skips), spent)
+    ok = all(res[(p, None)][3] == 0 and len(res[(p, None)][2]) == 1 and res[(p, None)][2][0] < 1.49
+             and res[(p, None)][2][0] >= 1.345 for p in (False, True)) and res[(False, None)][1] == 1 \
+        and res[(True, None)][1] == 0 \
+        and all(res[(p, 0.20)][1] == 0 and res[(p, 0.20)][3] == 1 and res[(p, 0.20)][4] == ["ONE_SHOT_SKIP_WIDE"]
+                and not res[(p, 0.20)][2] for p in (False, True))
+    check("O15f the real path (live and paper): CVX 1.20 / 1.49 posts ONE order under the ask, no SKIP line (live: one "
+          "place call); the skip branch (SPREAD_SKIP_PCT set to 0.20) posts nothing, logs ONE SKIP line and spends the "
+          "fire (ONE_SHOT_SKIP_WIDE)", ok, f"{res}")
+    # RAN is not triggered at the post on a wide quote; the post line carries the components
+    setup()
+    b = H.CountingBroker()
+    with _Cap("execution.entry_engine") as rows, H.bind(b, EE):
+        CLOCK.market = H.Market(b, [(0, 3.40, 3.70)])          # 8.5% wide: limit at the mark, far under the ask
+        EE.EntryEngine(paper_trading=False)._place_single_leg(H.signal(H.contract(3.40, 3.70)), 1)
+        r = next(iter(EE._RESTING.values()), None)
+        ran0 = EE._ran(r) if r is not None else None
+        _ask_again(b, 1)
+    post = [x for x in rows if "BUY 1 order @" in x]
+    check("O15g RAN is NOT triggered at the post on a wide quote (3.40 / 3.70: the limit sits at the predicted mark, "
+          "under the ask; RAN's basis is that same predicted mark): no cancel at the next read, still resting",
+          r is not None and r.limit < 3.70 and ran0 is False and b.n["delete"] == 0 and len(EE._RESTING) == 1,
+          f"limit {r and r.limit} ran {ran0} {b.n}")
+    comp = ["mid 3.550", "spread 0.30", "predicted_mark 3.550", "speed 0.00", "cushion 0.000", "limit 3.55"]
+    check("O15h the [oneshot] post line logs mid, spread, predicted_mark, speed, cushion and limit",
+          len(post) == 1 and all(c in post[0] for c in comp), f"{post}")
+    # the pin: no path posts >= the ask on a spread over 2 ticks
+    import random
+    rnd = random.Random(188)
+    bad = []
+    npin = [0]
+    for _ in range(4000):
+        inc = rnd.choice((0.01, 0.05))
+        bid = round(rnd.choice((0.05, 0.3, 1.0, 3.0, 8.0, 20.0)) * rnd.uniform(0.5, 2.0) / inc) * inc
+        ticks = rnd.randint(LE.CAP_AT_ASK_TICKS + 1, 60)
+        ask = round(bid + ticks * inc, 4)
+        bk = book(bid=round(bid, 4), ask=ask, delta=rnd.uniform(-1, 1), gamma=rnd.uniform(0, 0.5),
+                  u=100.0 + rnd.uniform(-5, 5), u_at_q=100.0, v=rnd.uniform(-2, 2), atr_s=rnd.choice((None, 0.001, 0.05)))
+        if (LE.spread_pct(bk) or 0.0) <= LE.SPREAD_TIGHT_PCT + 1e-12:
+            continue                                            # <= 5% wide is r185's (the hybrid), not pinned here
+        npin[0] += 1
+        from execution import tick_size as _TS
+        _TS.cache_venue_rule("PIN", [NS(threshold=None, value=inc)])
+        px, _d, cls = LE.lead_limit(bk, 1000.0, "PIN")
+        if cls == "POST" and px is not None and (px >= ask - 1e-9 or px <= 0
+                                                 or px > (bk.bid + ask) / 2 + LE.WIDE_CAP_FRAC * (ask - bk.bid) / 2 + 1e-9):
+            bad.append((bk.bid, ask, inc, px))
+    ee = open(os.path.join(ROOT, "execution", "entry_engine.py")).read()
+    one_shot = ee[ee.index("def _oneshot_entry("):ee.index("def resting_block(")]
+    le = open(os.path.join(ROOT, "execution", "lead_entry.py")).read()
+    check("O15i PIN: of 4,000 random quotes over 2 ticks, every one WIDER THAN 5% (the map path; any delta / gamma / "
+          "move / speed, penny and nickel grids) posts under the ask AND at or under the fresh mid + WIDE_CAP_FRAC x "
+          "half-spread; _oneshot_entry prices ONLY through _LE.lead_limit "
+          "and posts only its price; lead_limit caps one tick under the ask above 2 ticks; r185 only <= SPREAD_TIGHT_PCT",
+          not bad and npin[0] > 1000 and one_shot.count("_LE.lead_limit(") == 1 and "led_price" not in one_shot
+          and "price=Decimal(str(-float(limit)))" in one_shot and "if scls == \"SKIP\":" in one_shot
+          and 'cap = snap_fill(a - 0.5 * inc, "sell", inc=inc)' in le and "if SPREAD_TIGHT_PCT > 0 and sp <= SPREAD_TIGHT_PCT" in le
+          and LE.SPREAD_TIGHT_PCT == 0.05, f"{bad[:5]} n {npin[0]}")
+    # the ATR read (FROZEN_V5 atr_s)
+    path = os.path.join(_TD, "feed_o15.db")
+    c = sqlite3.connect(path)
+    c.execute("CREATE TABLE quote_series (streamer_symbol TEXT, ts_epoch REAL, bid_price REAL, ask_price REAL)")
+    t0 = 1_000_000_020.0 - (1_000_000_020.0 % 60)               # a minute boundary
+    mids = {0: (10.00, 10.20, 10.10), 1: (10.10, 10.40, 10.30), 2: (10.30, 10.30, 10.25)}
+    for k, ms in mids.items():
+        for i, m in enumerate(ms):
+            c.execute("INSERT INTO quote_series VALUES ('SOFI', ?, ?, ?)", (t0 + 60 * k + 10 * i, m - 0.01, m + 0.01))
+    c.execute("INSERT INTO quote_series VALUES ('SOFI', ?, ?, ?)", (t0 - 400, 1.0, 1.02))     # outside 300 s
+    c.commit()
+    now = t0 + 60 * 2 + 30
+    a = LE.atr_per_s(c, "SOFI", now)
+    n = LE.atr_per_s(c, "XXX", now)
+    c.close()
+    want = ((10.20 - 10.00) + (10.40 - 10.10) + (10.30 - 10.25)) / 3 / 60.0   # bucket 1 widened by prev 10.10
+    check("O15j atr_per_s = FROZEN_V5 atr_s: the underlying's quote mids over the last 300 s in minute buckets (the "
+          "forming one included), each range widened to the previous bucket's last mid, mean / 60; no quotes -> None "
+          "(speed 0); constants CUSHION_MIN 0.0 / CUSHION_MAX 0.8 / SPEED_FULL 0.5 / SPREAD_TIGHT_PCT 0.05 / no skip / "
+          "WIDE_CAP_FRAC 0.5",
+          a is not None and abs(a - want) < 1e-12 and n is None and LE.speed(book(v=0.1, atr_s=None))[0] == 0.0
+          and (LE.CUSHION_MIN, LE.CUSHION_MAX, LE.SPEED_FULL, LE.SPREAD_TIGHT_PCT, LE.SPREAD_SKIP_PCT)
+          == (0.0, 0.8, 0.5, 0.05, None) and LE.WIDE_CAP_FRAC == 0.5, f"{a} want {want} {n}")
+
+
 def main():
     print("check_oneshot_lead")
-    for fn in (o1, o2, o3, o4, o5, o6, o7, o8, o9, o10, o11, o12, o13, o14):
+    for fn in (o1, o2, o3, o4, o5, o6, o7, o8, o9, o10, o11, o12, o13, o14, o15):
         run(fn)
     print("=" * 60)
     if FAILED:

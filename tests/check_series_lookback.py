@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-# tests/check_series_lookback.py — v5.3
+# tests/check_series_lookback.py — v5.4
+# v5.4  2026-12-11  OTV5 r188 (LEAD.4) — L3 reviews one new reader: execution/lead_entry.atr_per_s (the underlying's
+#   quote mids over the last ATR_WINDOW_S 300 s, the FROZEN_V5 1 m ATR). Twelve read sites now.
 # v5.3  2026-12-10  OTV5 r184 (LEAD.1) — L3 reviews two new readers: execution/lead_entry.read_book (the contract's newest
 #   quote in the last 60 s, the underlying's last VELOCITY_WINDOW_S + 10 s) and execution/paper_fill.flushed_through
 #   (MAX(ts_epoch) of quote_series over the last hour, index-only). Eleven read sites now.
@@ -54,8 +56,9 @@ READERS = {
     ("execution/paper_fill.py", "quotes_between"): "t0 = a paper order's post .. t1 = now / its cancel (seconds; r181)",
     ("execution/lead_entry.py", "read_book"): "now-60 s (the contract's newest quote) and now-15 s (underlying; r184)",
     ("execution/paper_fill.py", "flushed_through"): "now-3600 s, MAX(ts_epoch) only (index; r184)",
+    ("execution/lead_entry.py", "atr_per_s"): "now-ATR_WINDOW_S (300 s; the underlying's 1 m ATR, FROZEN_V5; r188)",
 }
-READER_SITES = 11     # derived/surface.derive holds two reads; r181: + paper_fill.quotes_between; r184: + 3
+READER_SITES = 12     # derived/surface.derive holds two reads; r181: + paper_fill.quotes_between; r184: + 3; r188: + 1
 # function name -> (positional index of the window argument, keyword name)
 CALLS = {
     "aggression": (2, "window_s"),

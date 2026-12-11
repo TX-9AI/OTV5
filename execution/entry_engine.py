@@ -1,5 +1,14 @@
 """
-execution/entry_engine.py  v5.21
+execution/entry_engine.py  v5.22
+v5.22 2026-12-11  OTV5 r188 (LEAD.4) — THE HYBRID ONE-SHOT: _oneshot_entry prices through lead_entry.lead_limit - a
+      quote <= 5% of mid wide at r185's led_price exactly; a wider one at the price map's predicted arrival MARK + up to
+      CUSHION_MAX (0.8) x the half-spread scaled by the tape's speed (|v| / 1 m ATR per s over SPEED_FULL 0.5), floored
+      at the mid, one tick under the ask at most (the ask only on a <= 2-tick spread) and, above 2 ticks, at most the
+      fresh mid + WIDE_CAP_FRAC 0.5 x half-spread (down to the tick). No skip at any width (a SKIP
+      branch - one "[oneshot] SKIP wide quote ..." line, the fire SPENT as ONE_SHOT_SKIP_WIDE - runs only if
+      lead_entry.SPREAD_SKIP_PCT is set). The [oneshot] post line carries mid, spread, predicted_mark, speed, cushion,
+      limit. One order per fire; resting, THESIS / WINDOW / TIMEOUT / RAN / PARTIAL, freshness, paper fill-at-touch and
+      the fast tend unchanged; RAN keeps its predicted-mark basis (now the map).
 v5.21 2026-12-10  OTV5 r187 (LEAD.3) — A RESTING ONE-SHOT FILL IS BOOKED WITHIN ONE ~2 s OBSERVER SLICE, NOT THE NEXT
       15 s TICK. 12-10: all 7 fires were booked 12-15 s after their fill (QQQ posted 14:41:06.48, filled 0.19 s later,
       booked 14:41:18), unmanaged by the exit plan, hard stop and floor-watch until then. tend_resting(fills_only=True)
@@ -1583,7 +1592,12 @@ def _oneshot_entry(eng, signal, contracts: int):
         logger.info("[oneshot] %s BUY not posted - no fresh quote (%s); the next tick may fire again", occ, fwhy)
         return None, "", 0
     now = time.time()
-    limit, lwhy = _LE.led_price(book, now, INSTRUMENT)
+    limit, lwhy, scls = _LE.lead_limit(book, now, INSTRUMENT)   # r188 (LEAD.4): tape speed x quote width, never the spread
+    if scls == "SKIP":
+        logger.warning("[oneshot] SKIP wide quote %s %s - no post, the fire is spent (no retry)", occ, lwhy)
+        _SPENT[rk] = {"seen": now_m, "why": "ONE_SHOT_SKIP_WIDE"}
+        eng._timing_end(signal)
+        return None, "", 0
     if limit is None:
         logger.info("[oneshot] %s BUY not posted - %s", occ, lwhy)
         return None, "", 0

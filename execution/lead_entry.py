@@ -1,5 +1,23 @@
 """
-execution/lead_entry.py  v5.1
+execution/lead_entry.py  v5.2
+v5.2  2026-12-11  OTV5 r188 (LEAD.4) — THE HYBRID ONE-SHOT: r185 ON TIGHT QUOTES, THE PRICE MAP + TAPE SPEED x QUOTE WIDTH
+      ON WIDER ONES; NEVER THE ASK ON A WIDE QUOTE. The operator, 2026-12-10: "Bidding the ask on a wide quote is wholly
+      unacceptable. That's not even a fitted solution--it's ass." / "Lead it based on the speed of the tape & the width
+      of the quote. Don't pay the full fucking spread and then tell me you 'led the Mark.'" / "We have the ability to
+      map out a properly led quote... the execution needs to leverage that." (CVX 12-10: 1.20 / 1.49 posted 1.54); 12-11
+      he picked the HYBRID. NEW lead_limit(), the one entry price: spread_pct = (ask - bid) / mid <= SPREAD_TIGHT_PCT
+      0.05 -> r185's led_price EXACTLY (arrival ask at R185_VELOCITY_GAIN 0 + q90 [+ open bump], floor mid, ceiling ask
+      + 15%); wider -> ONE map-led limit = the PRICE MAP's predicted arrival MARK (the fresh mid moved through the live
+      delta + 1/2 gamma dU^2 to the underlying expected at arrival = the newest underlying at send + VELOCITY_GAIN 1.0 x
+      v x L; L-64 LM1 + the velocity lead; OTV5 had no in-bot map, utils/predict_log is record-only) + half_spread x
+      (CUSHION_MIN 0.0 + (CUSHION_MAX 0.8 - CUSHION_MIN) x speed), speed = min(1, |v| / ATR_1m-per-s / SPEED_FULL 0.5)
+      (FROZEN_V5 of LEAD_SPREAD_AWARE_20261211; atr_per_s is its atr_s exactly); floor the mid; HARD CAP one tick under
+      the fresh ask (the ask itself only on a <= CAP_AT_ASK_TICKS 2-tick spread), then the WIDE CAP: <= the FRESH mid +
+      WIDE_CAP_FRAC 0.5 x half_spread, down to the tick, on spreads over 2 ticks (operator 12-11; it wins over the mid
+      floor; on 1-2 ticks it would round to the bid, so the 2-tick exception stays). NO SKIP at any width (SPREAD_SKIP_PCT
+      None; a number re-enables the no-post skip). RAN never used q90 / the bump; its basis is predicted_mark (the map).
+      read_book also reads the underlying's 1 m ATR (atr_s). Differences from the V5 sim: + 1/2 gamma dU^2 in the map
+      (V5: delta only); a <= 2-tick cap is the ask (V5: max(ask, ask + shift)).
 v5.1  2026-12-10  OTV5 r185 (LEAD.2) — WIDER BUFFER, AND WIDER STILL AT THE OPEN. ONESHOT_FILLRATE_OOS_20261210 (232 fires
       11-02..12-09, strict 2 s fills): index 93.8%, equity 87.5%, the first 15 min 83.6% (equity 81.6%) against the
       operator's >= 90% ("a few cents over" beats a miss). Q90_EQUITY 0.013 -> 0.027; NEW OPEN_BUMP: 09:30:00-09:44:59 ET
@@ -21,21 +39,28 @@ ENTRY ORDERS ONLY, for every plan whose plan file says PRICING = "mark" (Runaway
    FRESH_POLL_S for at most FRESH_WAIT_S; still old -> NOTHING POSTS (logged). Backstop: the contract's own newest
    receipt must be under QUOTE_HARD_CAP_S (3 s; its upstream lattice is ~1.5 s, unchanged quotes are resent), so a
    contract whose own stream has stopped is never priced on a "current" store.
-2. LEAD IT PRECISELY - led_price(). The predicted ARRIVAL ASK: the fresh ask + delta x dU + 1/2 gamma x dU^2,
-   dU = (the freshest underlying mid + VELOCITY_GAIN x v x L) - the underlying at the option quote's receipt; v = the
-   median of the underlying's >= 1 s slopes over the last 5 s; L = ORDER_LATENCY_S (2 s, no post->ack recorded on a
-   paper week); VELOCITY_GAIN = 0 (OFF: the drift term predicted worse than the fresh ask on the 12-07..12-09 streams);
-   delta / gamma = the chain's live greeks (chain_marks). The whole quote moves, no spread is guessed. LIMIT = that +
-   Q90 x premium (the 90th percentile of actual - predicted arrival ask, calibrated on 12-07..12-09, per index /
-   equity, rounded UP: "a few cents over is better than two bucks chasing it"; r185: equity 0.027 and + OPEN_BUMP in
-   the first 15 min, from the 232-fire out-of-sample check), up to the tick; floor the fresh mid;
-   CEILING the fresh ask + CEIL_PCT (15%) of the premium (a guard only).
+2. LEAD IT - lead_limit() (r188 LEAD.4, THE HYBRID). spread_pct = (ask - bid) / mid of the fresh quote; <=
+   SPREAD_TIGHT_PCT (0.05) -> r185's led_price (the arrival ask + q90 [+ the open bump], floor mid, ceiling the ask +
+   15%); over SPREAD_SKIP_PCT (None = never) -> no post. Else ONE map-led limit:
+     predicted_mark = THE PRICE MAP: the fresh mid + delta x dU + 1/2 gamma x dU^2 (the chain's live greeks), dU =
+                      (the freshest underlying mid known at send + VELOCITY_GAIN (1.0) x v x L) - the underlying at the
+                      option quote's receipt (L-64 LM1 + the velocity lead);
+     speed          = min(1, (|v| / ATR_1m-per-second) / SPEED_FULL 0.5): v = the median >= 1 s underlying slope over
+                      the last 5 s (velocity()), ATR_1m = atr_per_s (FROZEN_V5: the underlying's quote mids over 300 s
+                      in minute buckets, mean range / 60); no ATR -> speed 0 (post at the mark);
+     cushion        = half_spread x (CUSHION_MIN + (CUSHION_MAX - CUSHION_MIN) x speed): a slow tape posts near the
+                      predicted mark, a fast one leads up to CUSHION_MAX (80%) of the half-spread - never the spread;
+     limit          = predicted_mark + cushion, up to the tick; floor the fresh mid (up to the tick); HARD CAP one tick
+                      under the fresh ask (never >= the ask), except a spread of <= CAP_AT_ASK_TICKS (2) ticks, where the
+                      cap is the ask (a 1-2 tick index quote can still fill); then the WIDE CAP <= the FRESH mid +
+                      WIDE_CAP_FRAC (0.5) x half_spread, down to the tick, on > 2-tick spreads. The caps win over the floor.
 3. LET IT REST (the operator, 2026-12-10: "Lead it and let it rest. Don't chase it. Don't cancel it unless it's not
    coming back"). entry_engine posts exactly ONE order and never re-prices or re-posts it; it is cancelled only when it
    is not coming back: ONE_SHOT_GONE_THESIS (the plan stopped asking), _WINDOW (the entry window ended), _TIMEOUT (60 s),
    _RAN (the predicted mark more than 5% of premium above the limit: no late fills). The fire is then spent.
 
-Constants in code, no config / env / configure.sh key. MAX_QUOTE_AGE_S is meant to be re-set from
+Constants in code, no config / env / configure.sh key (each a one-line edit: SPREAD_TIGHT_PCT, SPREAD_SKIP_PCT,
+CUSHION_MIN, CUSHION_MAX, SPEED_FULL, VELOCITY_GAIN, ATR_WINDOW_S, CAP_AT_ASK_TICKS). MAX_QUOTE_AGE_S is meant to be re-set from
 ~/reviews/studies/QUOTE_STALENESS_20261210 (measured quote ages). Local READ-ONLY reads of feed_store.db; no broker call.
 """
 
@@ -53,21 +78,36 @@ QUOTE_HARD_CAP_S = 3.0       # backstop: the contract's own newest receipt (upst
 FRESH_WAIT_S = 1.0           # how long to wait for a fresh quote (4 marks writes at 0.25 s), then post nothing
 FRESH_POLL_S = 0.05          # re-read step while waiting (local sqlite read)
 ORDER_LATENCY_S = 2.0        # post -> book L: no recorded post->ack on a paper week, so the 2 s paper value
-VELOCITY_GAIN = 0.0          # OFF: v x L predicted the arrival ask WORSE than the fresh ask (0.86% vs 0.63% of premium,
-                             # 5,275 pooled points 12-07..12-09); the calibrated Q90 buffer does the leading. v is still
-                             # computed (and logged); 1.0 turns the drift term back on.
+VELOCITY_GAIN = 1.0          # r188: THE MAP's underlying at arrival = the newest underlying at send + this x v x L (the
+                             # operator: "map out a properly led quote"); 0.0 = L-64's LM1 exactly (the underlying at
+                             # send, no drift: best 2 s mark error 1.29 c on 12-10; LM10 with drift best chain $).
+R185_VELOCITY_GAIN = 0.0     # the r185 fallback's arrival-ask lead as landed (v x L predicted the ask WORSE than the
+                             # fresh ask, 0.86% vs 0.63% of premium, 5,275 points 12-07..12-09)
 VELOCITY_WINDOW_S = 5.0      # underlying velocity: median of short-window slopes over the last 5 s ...
 VELOCITY_MIN_SPAN_S = 1.0    # ... each slope over >= 1 s (averages the bid / ask bounce)
+# r185 (LEAD.2) - THE TIGHT-QUOTE PRICE of the hybrid (spread_pct <= SPREAD_TIGHT_PCT 0.05):
 INDEX_SYMBOLS = ("SPX", "SPXW", "QQQ", "SPY", "NDX", "XSP", "IWM")
 # THE BUFFER: limit = predicted arrival ask + Q90 x premium. Q90 = the 90th percentile of (actual arrival ask -
 # predicted arrival ask) / mid, calibrated on the 12-07..12-09 recorded streams (replay/calibrate.py; pooled decision
 # points, see the r184 land notes). The smallest buffer that fills ~90% by construction.
-Q90_INDEX = 0.020               # VELOCITY_GAIN 0: max(dense index q90 0.0173 n 2007, all-pooled 0.0123), rounded UP (6 real index orders: 0.047)
+Q90_INDEX = 0.020               # R185_VELOCITY_GAIN 0: max(dense index q90 0.0173 n 2007, all-pooled 0.0123), rounded UP (6 real index orders: 0.047)
 Q90_EQUITY = 0.027              # r185: out-of-sample equity strict 2 s fills 87.5% at 0.013 (ONESHOT_FILLRATE_OOS)
 OPEN_BUMP_INDEX = 0.010         # r185: + this share of premium for an index during OPEN_BUMP_ET
 OPEN_BUMP_EQUITY = 0.020        # r185: + this share of premium for an equity during OPEN_BUMP_ET
 OPEN_BUMP_ET = ((9, 30, 0), (9, 45, 0))   # half-open [09:30:00, 09:45:00) ET: the first 15 min filled 83.6% OOS
 CEIL_PCT = 0.15              # hard ceiling: never above the fresh ask + 15% of the premium
+# r188 (LEAD.4) - THE LEAD: one line each to re-set (LEAD_SPREAD_AWARE_20261211 may revise them tonight).
+SPREAD_TIGHT_PCT = 0.05      # THE HYBRID (operator's pick 12-11): spread_pct <= this -> r185's led_price exactly (arrival
+                             # ask + q90 [+ open bump], floor mid, ceiling ask + 15%); wider -> map-led; 0.0 = map-led everywhere
+SPREAD_SKIP_PCT = None       # NO SKIP at any width (operator 12-11); a number re-enables: spread_pct over it -> no post
+CUSHION_MIN = 0.0            # cushion share of the HALF-spread at speed 0 (a dead tape posts at the predicted mark)
+CUSHION_MAX = 0.8            # cushion share of the half-spread at speed 1 (never the full spread); FROZEN_V5 cmax
+SPEED_FULL = 0.5             # normalized speed (|v| / ATR_1m per second) at which the full cushion applies; FROZEN_V5 sf
+ATR_WINDOW_S = 300.0         # the 1 m ATR's look-back (FROZEN_V5 atr_s: underlying quote mids, minute buckets)
+CAP_AT_ASK_TICKS = 2         # a spread of <= this many ticks may post AT the ask; wider: one tick under it at most
+WIDE_CAP_FRAC = 0.5          # operator 12-11: a > 5% wide quote's limit <= the FRESH mid + this x half-spread (down to the
+                             # tick), applied after the ask cap; it wins over the mid floor; not on <= CAP_AT_ASK_TICKS
+                             # spreads (there it would round down to the bid: SOFI 12-04 0.06 / 0.07 posted the bid, missed)
 
 
 def _feed_db(db_path: Optional[str]) -> str:
@@ -140,9 +180,42 @@ def velocity(rows, t_end: float) -> float:
     return sl[n // 2] if n % 2 else 0.5 * (sl[n // 2 - 1] + sl[n // 2])
 
 
+def atr_per_s(c, underlying: str, now: float) -> Optional[float]:
+    """r188 (LEAD.4): the underlying's 1 m ATR per second, EXACTLY the frozen LEAD_SPREAD_AWARE_20261211 V5 definition
+    (code/v5.py atr_s): the underlying's quote mids over the last ATR_WINDOW_S (300 s) bucketed by minute (epoch // 60,
+    the forming minute included); each bucket with >= 2 mids has range max - min, widened to the previous bucket's
+    last mid; ATR = the mean range / 60. None with no such bucket, a zero mean, or unreadable."""
+    if not underlying:
+        return None
+    try:
+        rows = c.execute("SELECT ts_epoch, bid_price, ask_price FROM quote_series WHERE streamer_symbol = ? AND "
+                         "ts_epoch >= ? AND ts_epoch <= ? ORDER BY ts_epoch",
+                         (underlying, float(now) - ATR_WINDOW_S, float(now))).fetchall()
+    except sqlite3.Error:
+        return None
+    bars = {}
+    for t, b, a in rows:
+        m = _mid(b, a)
+        if m is not None:
+            bars.setdefault(int(float(t) // 60), []).append(m)
+    tr, prev = [], None
+    for k in sorted(bars):
+        v = bars[k]
+        if len(v) >= 2:
+            hi, lo = max(v), min(v)
+            if prev is not None:
+                hi, lo = max(hi, prev), min(lo, prev)
+            tr.append(hi - lo)
+        prev = v[-1]
+    if not tr:
+        return None
+    atr = sum(tr) / len(tr)
+    return atr / 60.0 if atr > 0 else None
+
+
 def read_book(streamer_symbol: str, underlying: str, now: float, db_path: Optional[str] = None):
-    """The freshest option quote (bid, ask, q_rx, delta, gamma) and underlying (u, u_rx, u_at_q, v) the store holds,
-    with known_through. None when the option has no usable row. READ-ONLY, never raises."""
+    """The freshest option quote (bid, ask, q_rx, delta, gamma) and underlying (u, u_rx, u_at_q, v, atr_s = its 1 m ATR
+    per second, r188) the store holds, with known_through. None when the option has no usable row. READ-ONLY, never raises."""
     try:
         c = _ro(db_path)
     except Exception:                                          # noqa: BLE001
@@ -192,7 +265,7 @@ def read_book(streamer_symbol: str, underlying: str, now: float, db_path: Option
         v = velocity(rows, u_now[0]) if u_now is not None else 0.0
         return SimpleNamespace(sym=streamer_symbol, bid=bid, ask=ask, q_rx=q_rx, delta=delta, gamma=gamma,
                                known=kt, u=u_now[1] if u_now else None, u_rx=u_now[0] if u_now else None,
-                               u_at_q=u_q[1] if u_q else None, v=v)
+                               u_at_q=u_q[1] if u_q else None, v=v, atr_s=atr_per_s(c, underlying, now))
     finally:
         c.close()
 
@@ -215,9 +288,11 @@ def fresh(book, now: float):
     return True, f"quote {a:.2f} s old (received {own:.2f} s ago)"
 
 
-def _shift(book):
-    """The option quote's shift to arrival: delta x dU + 1/2 gamma x dU^2, dU = (freshest underlying + v x L) -
-    the underlying at the option quote's receipt. (dU, shift); 0 without an underlying or a sane delta."""
+def _shift(book, gain: Optional[float] = None):
+    """THE PRICE MAP's move (L-64 LM1 + the velocity lead): delta x dU + 1/2 gamma x dU^2, dU = (the freshest
+    underlying mid known at send + gain x v x L) - the underlying at the option quote's receipt; gain None =
+    VELOCITY_GAIN (the map), R185_VELOCITY_GAIN for the r185 fallback. (dU, shift); 0 without an underlying or a sane
+    delta."""
     if book.u is None or book.u_at_q is None:
         return 0.0, 0.0
     d = float(book.delta or 0.0)
@@ -226,23 +301,28 @@ def _shift(book):
     g = float(book.gamma or 0.0)
     if not (0.0 <= g < 1.0):
         g = 0.0
-    du = (float(book.u) + VELOCITY_GAIN * float(book.v or 0.0) * ORDER_LATENCY_S) - float(book.u_at_q)
+    k = VELOCITY_GAIN if gain is None else float(gain)
+    du = (float(book.u) + k * float(book.v or 0.0) * ORDER_LATENCY_S) - float(book.u_at_q)
     return du, d * du + 0.5 * g * du * du
 
 
-def predicted_ask(book):
-    """The predicted ARRIVAL ASK: the fresh ask moved by _shift (the whole quote moves; no spread is guessed)."""
-    return float(book.ask) + _shift(book)[1]
-
-
 def predicted_mark(book, now: float = 0.0):
-    """The predicted arrival mid (RAN's clock), or None on an unusable book."""
+    """The predicted arrival MARK from THE PRICE MAP: the fresh mid (anchor at the option quote's receipt) moved by
+    _shift to the underlying expected at arrival (the newest underlying at send + VELOCITY_GAIN x v x L) through the
+    contract's live delta + 1/2 gamma dU^2. The lead's base and RAN's clock. None on an unusable book."""
     try:
         if float(book.ask) <= 0 or float(book.bid) < 0 or float(book.ask) < float(book.bid):
             return None
         return 0.5 * (float(book.bid) + float(book.ask)) + _shift(book)[1]
     except Exception:                                          # noqa: BLE001
         return None
+
+
+# ─── r185 (LEAD.2): the hybrid's tight-quote price (spread_pct <= SPREAD_TIGHT_PCT) ───
+def predicted_ask(book):
+    """r185 (the hybrid's tight price): the predicted ARRIVAL ASK: the fresh ask moved by _shift at R185_VELOCITY_GAIN (the whole quote
+    moves; no spread is guessed)."""
+    return float(book.ask) + _shift(book, R185_VELOCITY_GAIN)[1]
 
 
 def in_open_bump(now) -> bool:
@@ -268,7 +348,8 @@ def q90_for(symbol: str, now=None) -> float:
 
 
 def led_price(book, now: float, symbol: str = ""):
-    """(price, detail) - limit = the predicted arrival ask + q90 x premium (header 2), up to the tick; floor the fresh
+    """r185 - the hybrid's TIGHT price (spread_pct <= SPREAD_TIGHT_PCT only). (price, detail) - limit = the predicted arrival ask + q90 x
+    premium, up to the tick; floor the fresh
     mid; ceiling the fresh ask + CEIL_PCT of the premium (a guard only). price None on an unusable book."""
     from execution.entry_ladder import _increment
     from execution.tick_size import snap_fill
@@ -276,7 +357,7 @@ def led_price(book, now: float, symbol: str = ""):
     if a <= 0 or b < 0 or a < b:
         return None, "unusable quote"
     mid = (a + b) / 2.0
-    du, sh = _shift(book)
+    du, sh = _shift(book, R185_VELOCITY_GAIN)
     pa = a + sh
     buf = q90_for(symbol, now) * mid
     ceiling = a + CEIL_PCT * mid
@@ -287,3 +368,77 @@ def led_price(book, now: float, symbol: str = ""):
            f"{ORDER_LATENCY_S:.0f} s) = arrival ask {pa:.3f} + q90 {buf:.3f} -> {price:.2f} (floor mid {mid:.3f}, "
            f"ceiling {ceiling:.2f})")
     return price, det
+
+
+def spread_pct(book):
+    """(ask - bid) / mid of the fresh quote, or None on an unusable one."""
+    try:
+        b, a = float(book.bid), float(book.ask)
+    except Exception:                                          # noqa: BLE001
+        return None
+    m = _mid(b, a)
+    if m is None or m <= 0:
+        return None
+    return (a - b) / m
+
+
+def speed(book):
+    """(speed in [0, 1], normalized |v| / ATR_1m-per-second or None): the tape's speed. No ATR / no velocity -> 0."""
+    try:
+        v = abs(float(getattr(book, "v", 0.0) or 0.0))
+        atr_s = float(getattr(book, "atr_s", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        return 0.0, None
+    if atr_s <= 0 or SPEED_FULL <= 0:
+        return 0.0, None
+    raw = v / atr_s
+    return max(0.0, min(1.0, raw / SPEED_FULL)), raw
+
+
+def lead_limit(book, now: float, symbol: str = ""):
+    """(price, detail, cls) - THE one-shot entry price (header 2). cls 'POST' with a price; 'SKIP' (only when
+    SPREAD_SKIP_PCT is set and exceeded: no post, the caller spends the fire) with price None; None on an unusable
+    quote."""
+    from execution.entry_ladder import _increment
+    from execution.tick_size import snap_fill
+    try:
+        b, a = float(book.bid), float(book.ask)
+    except Exception:                                          # noqa: BLE001
+        return None, "unusable quote", None
+    if a <= 0 or b < 0 or a < b or a + b <= 0:
+        return None, "unusable quote", None
+    mid = (a + b) / 2.0
+    spread = a - b
+    sp = spread / mid
+    if SPREAD_SKIP_PCT is not None and sp > SPREAD_SKIP_PCT + 1e-12:
+        return None, f"bid {b:.2f} ask {a:.2f} spread {100.0 * sp:.1f}% > {100.0 * SPREAD_SKIP_PCT:.0f}%", "SKIP"
+    if SPREAD_TIGHT_PCT > 0 and sp <= SPREAD_TIGHT_PCT + 1e-12:             # the hybrid: r185 on a tight quote
+        p, d = led_price(book, now, symbol)
+        return p, f"r185 TIGHT {100.0 * sp:.1f}% <= {100.0 * SPREAD_TIGHT_PCT:.0f}%: {d}", ("POST" if p is not None else None)
+    du, sh = _shift(book)
+    pm = mid + sh
+    spd, raw = speed(book)
+    cushion = 0.5 * spread * (CUSHION_MIN + (CUSHION_MAX - CUSHION_MIN) * spd)
+    target = pm + cushion
+    inc = _increment(symbol, max(target, mid), b, a)
+    inc = float(inc) if inc and float(inc) > 0 else 0.01
+    ticks = int(round(spread / inc + 1e-9))
+    if ticks <= CAP_AT_ASK_TICKS:
+        cap = a
+    else:
+        cap = snap_fill(a - 0.5 * inc, "sell", inc=inc)       # the highest grid price strictly under the ask
+    if cap <= 1e-9:
+        return None, f"no price under the ask {a:.2f} on the {inc:.2f} tick", None
+    price = max(snap_fill(target, "buy", inc=inc, bid=b, ask=a), snap_fill(mid, "buy", inc=inc, bid=b, ask=a))
+    price = round(min(price, cap), 4)
+    wcap = None
+    if ticks > CAP_AT_ASK_TICKS:                               # the 1-2 tick exception stays (the cap would be the bid)
+        wcap = snap_fill(mid + WIDE_CAP_FRAC * 0.5 * spread, "sell", inc=inc)   # r188: the wide cap, DOWN to the tick
+        price = round(min(price, wcap), 4)
+    det = (f"lead: mid {mid:.3f} spread {spread:.2f} ({100.0 * sp:.1f}%, {ticks} tick) + d {float(book.delta or 0):+.2f}"
+           f" x dU {du:+.3f} (map: u at send + {VELOCITY_GAIN:g} x v x {ORDER_LATENCY_S:g} s) = predicted_mark {pm:.3f}; speed {spd:.2f} (|v| {abs(float(book.v or 0)):.3f}/s, "
+           + (f"{raw:.2f} ATR/s" if raw is not None else "no ATR") +
+           f") -> cushion {cushion:.3f} ({CUSHION_MIN + (CUSHION_MAX - CUSHION_MIN) * spd:.2f} x half-spread) -> "
+           f"limit {price:.2f} (floor mid, cap {'ask' if ticks <= CAP_AT_ASK_TICKS else 'ask - 1 tick'} {cap:.2f}, "
+           + (f"wide cap mid + {WIDE_CAP_FRAC:g} x half {wcap:.2f})" if wcap is not None else "no wide cap on <= 2 ticks)"))
+    return price, det, "POST"
