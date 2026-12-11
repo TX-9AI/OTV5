@@ -1,5 +1,12 @@
 """
-execution/position_manager.py  v5.45
+execution/position_manager.py  v5.46
+v5.46  2026-12-11  OTV5 r189 (EXIT.8) — A FIRED EXIT STAYS WORKING UNTIL IT FILLS. When the trigger does not say exit
+      and no LIVE close has started (started_close), _manage_one asks exit_engine.latched_exit(record) (paper and live,
+      single-leg, no broker call, the row's live_exit_state after a restart): an exit already fired on this position
+      keeps closing under its latched reason and that reason's declared pricing, every pass, until it fills or the
+      position is gone. 12-10 CVX: runaway_thesis_dead un-fired on 15 later 1m closes (54 min with no order working;
+      the bid touched the mark at 10:02:23) and booked -$518 at the floor vs -$210. A trigger that says exit decides as
+      before (the hard floor and EOD close escalate and re-latch). A closed record's latch is released.
 v5.45  2026-11-30  OTV5 r168 (FILL.5; REC-20261130-7; record only) — _execute_exit writes the confirmed close's broker
       order id (FillResult.order_id) to trades.exit_order_id through TradeLogger.set_exit_order_id, right after the exit
       quote (set_exit_contract). Live only in effect: a paper close's FillResult carries no order id, so nothing is
@@ -480,6 +487,7 @@ _HELD_LOGGED: set = set()      # r36 (EOD.2): trade ids whose intended EOD hold 
 # records from the DB (still 'open' there) cannot forget it; a restart's boot reconcile finds the position gone.
 _BOOK_PENDING: dict = {}
 _STARTED_LOGGED: set = set()   # r138 (EXIT.13): trade ids whose started close was named once as finishing
+_LATCH_LOGGED: set = set()     # r189 (EXIT.8): trade ids whose latched exit was named once as still working
 _WARNED_LEG_COUNT: set = set()   # SWALLOW T1: warn once on an unreadable count
 
 
@@ -1215,8 +1223,38 @@ class PositionManager:
                                         current_pnl_pct=decision.current_pnl_pct,
                                         current_pnl_usd=decision.current_pnl_usd)
 
+        # 🔴 r189 (EXIT.8) — A FIRED EXIT STAYS WORKING UNTIL IT FILLS. An exit decided on an earlier pass (latched by
+        # exit_engine.place_exit_order, paper and live, kept in the row) is never un-made because its trigger stopped
+        # being true: the close keeps posting at the mark under the latched reason until it fills or the record is
+        # gone. 12-10 CVX thesis_dead: 15 un-fired 1m closes, 54 min with no order working, -$518 vs -$210.
+        if not decision.should_exit:
+            _latched = None
+            try:
+                _lf = getattr(exit_eng, "latched_exit", None)
+                _latched = _lf(record) if callable(_lf) else None
+            except Exception:                                   # noqa: BLE001
+                _latched = None
+            if isinstance(_latched, tuple) and len(_latched) == 2 and _latched[0]:
+                _reason, _pricing = _latched
+                if _pricing:
+                    record["_exit_pricing"] = (_reason, _pricing)
+                if trade_id not in _LATCH_LOGGED:
+                    _LATCH_LOGGED.add(trade_id)
+                    logger.warning(f"Position [{trade_id[:8]}]: the trigger no longer says exit, but the exit fired "
+                                   f"({_reason}) — the close keeps working until it fills")
+                decision = ExitDecision(should_exit=True, exit_reason=_reason,
+                                        current_pnl_pct=decision.current_pnl_pct,
+                                        current_pnl_usd=decision.current_pnl_usd)
+
         if decision.should_exit:
             closed = self._execute_exit(record, decision, current_premium)
+            if closed:
+                try:
+                    _rel = getattr(exit_eng, "_latch_release", None)
+                    if callable(_rel):
+                        _rel(record)                            # r189 (EXIT.8): nothing left to pursue
+                except Exception:                               # noqa: BLE001
+                    pass
             return not closed   # drop if closed; keep (retry) if the order failed
 
         logger.debug(

@@ -1,5 +1,17 @@
 """
-execution/exit_engine.py  v5.35
+execution/exit_engine.py  v5.36
+v5.36  2026-12-11  OTV5 r189 (EXIT.8) — A FIRED EXIT STAYS WORKING UNTIL IT FILLS. 12-10 CVX: runaway_thesis_dead fired
+      10:01:03 on a 1m close 1.7c past the line; every later 1m close back inside the line made the trigger say HOLD,
+      and position_manager._manage_one ran the close only while the trigger said exit (started_close covers a LIVE
+      partial / kept order id only, never paper, never a cancelled-unfilled mark order), so 15 gaps (54 min) had NO
+      order working while the bid touched 1.24 (10:02:23) and 1.30 (11:43); filled 0.80 at 12:42 via the floor, -$518
+      vs -$210 had the mark orders kept working. Now place_exit_order's head LATCHES the exit (latch_exit: reason, plus
+      the pricing a management intent declared for it) on a single-leg record, paper and live, kept on the record
+      (_exit_latch) and in the row's live_exit_state ("latch", restored by _exit_state_load / latched_exit after a
+      restart); latched_exit(record) answers (reason, pricing) and _manage_one keeps closing under it while the
+      trigger says HOLD. A fresh exit decision still decides (the hard floor, the EOD close escalate as before and
+      re-latch under their reason). Released at the confirmed close (_book_from_fills, the paper branch,
+      _latch_release). No price, paper fill rule, entry or pinned live path changes; no broker call added.
 v5.35  2026-12-10  OTV5 r186 (PAPER.2) — _paper_close_strict books the outcome's fill_price (paper_fill v5.2: a sell
       at max(limit, bid), a buy-to-close at min(limit, ask), of the triggering quote) instead of the posted limit. A close
       posted at the mark that is not marketable fills at the mark exactly as before.
@@ -3795,6 +3807,7 @@ class ExitEngine:
         contracts = record["contracts"]
 
         logger.info(f"[{mode}] CLOSING {trade_id[:8]}: {reason} contracts={contracts}")
+        self.latch_exit(record, reason)                       # r189 (EXIT.8): the decision is made; never un-made
 
         # ── N.5 (v4.11) — latency telemetry, log-only ────────────────────────
         # Stamped BEFORE dispatch so the submit instant is the submit instant,
@@ -3856,16 +3869,21 @@ class ExitEngine:
                 if det is not None:
                     lim, side, _w = det
                     logger.info(f"[PAPER] EOD settled close {trade_id[:8]} @ {lim:.2f} at the cross ({_w})")
+                    self._latch_release(record)               # r189 (EXIT.8)
                     return self._stamp_exit_latency(record, FillResult(
                         confirmed=True, fill_price=float(lim), detail="paper eod settled best case"))
             # r181 (PAPER.1) — every single-leg close but the 15:55 cross fills only when the market reaches its price.
             if ("hard_close" not in (reason or "").lower() and self._paper_strict_shape(record)
                     and not _PF.INSTANT):                       # INSTANT: a check pinning the pre-r181 paper close
-                return self._stamp_exit_latency(record, self._paper_close_strict(record, reason, float(mark_price)))
+                _res = self._paper_close_strict(record, reason, float(mark_price))
+                if _res.confirmed:
+                    self._latch_release(record)               # r189 (EXIT.8): filled - nothing left to pursue
+                return self._stamp_exit_latency(record, _res)
             # r177 (ROUND.1) — a SINGLE-LEG paper close books what live posts at the mark: the mark on the grid,
             # TOWARD THE FILL SIDE (a sale DOWN, a buy-back UP, never past the opposite quote). Spreads / tents as before.
             mark_price = self._paper_close_price(record, float(mark_price))
             logger.info(f"[PAPER] Simulated fill {trade_id[:8]} @ {mark_price:.2f}")
+            self._latch_release(record)                       # r189 (EXIT.8)
             return self._stamp_exit_latency(
                 record,
                 FillResult(confirmed=True, fill_price=float(mark_price),
@@ -4005,6 +4023,10 @@ class ExitEngine:
                     record["_stop_reason"] = str(_st.get("stop_reason") or "")
             except Exception:                                  # noqa: BLE001
                 pass                                           # the unreadable-state page below says it
+        if raw and "_exit_latch" not in record:               # r189 (EXIT.8): a fired exit survives a restart
+            _lt = self._latch_from_row(record)
+            if _lt:
+                record["_exit_latch"] = _lt
         if "_live_exit_fills" in record or "_live_exit_order_id" in record:
             return
         if not raw:
@@ -4060,6 +4082,11 @@ class ExitEngine:
             st = st if st is not None else {}
             st["stop_unfilled"] = _n
             st["stop_reason"] = str(record.get("_stop_reason") or "")
+        _lt = record.get("_exit_latch")
+        if isinstance(_lt, dict) and _lt.get("reason"):    # r189 (EXIT.8): the fired exit is kept with the close
+            st = st if st is not None else {}
+            st["latch"] = {"reason": str(_lt["reason"]),
+                           "pricing": _lt.get("pricing") if _lt.get("pricing") in ("floor", "walk") else None}
         if st is not None:
             st = json.dumps(st)
         if record.get("live_exit_state") == st:
@@ -4095,6 +4122,79 @@ class ExitEngine:
         except Exception as exc:                               # noqa: BLE001
             logger.warning(f"started-close read failed for {str(record.get('trade_id', ''))[:8]} ({exc})")
             return None
+
+    # ─── r189 (EXIT.8) — A FIRED EXIT STAYS WORKING UNTIL IT FILLS ──────────
+    # The operator's rule (patient exits stay at the mark; losing exits post the anticipated mark): once an exit is
+    # decided it is pursued at the mark, never abandoned and re-decided bar by bar. place_exit_order latches the reason
+    # (and the pricing a management intent declared for it) on a SINGLE-LEG record, paper and live; position_manager
+    # keeps closing under latched_exit() while the trigger says HOLD. A fresh exit decision re-latches under its own
+    # reason (the hard floor / EOD close escalate as before). Released at the confirmed close. Prices nothing.
+    def latch_exit(self, record: TradeRecord, reason: str) -> None:
+        """Latch `reason` on the record (memory and row). Single-leg records only; never raises."""
+        try:
+            if not reason or not self._paper_strict_shape(record):
+                return
+            if not self.paper_trading:
+                self._exit_state_load(record)                  # adopt the row's kept close first; never overwrite it
+            _decl = record.get("_exit_pricing")
+            pricing = (_decl[1] if isinstance(_decl, tuple) and len(_decl) == 2 and _decl[0] == reason
+                       and _decl[1] in ("floor", "walk") else None)
+            new = {"reason": str(reason), "pricing": pricing}
+            old = record.get("_exit_latch")
+            if old == new:
+                return
+            record["_exit_latch"] = new
+            if not old:
+                logger.info(f"EXIT LATCHED {str(record.get('trade_id', ''))[:8]}: {reason} - the close keeps "
+                            f"working each pass until it fills")
+            self._exit_state_save(record)
+        except Exception as exc:                               # noqa: BLE001
+            logger.warning(f"exit latch not set for {str(record.get('trade_id', ''))[:8]} ({exc})")
+
+    @staticmethod
+    def _latch_from_row(record: TradeRecord) -> Optional[dict]:
+        try:
+            raw = record.get("live_exit_state")
+            if not raw:
+                return None
+            lt = (json.loads(raw) or {}).get("latch")
+            if isinstance(lt, dict) and lt.get("reason"):
+                return {"reason": str(lt["reason"]),
+                        "pricing": lt.get("pricing") if lt.get("pricing") in ("floor", "walk") else None}
+        except Exception:                                      # noqa: BLE001
+            pass
+        return None
+
+    def latched_exit(self, record: TradeRecord) -> Optional[Tuple[str, Optional[str]]]:
+        """(reason, declared pricing or None) of the exit latched on this open single-leg record - in memory or, after a
+        restart, in the row's live_exit_state - else None. Reads no broker; never raises."""
+        try:
+            if str(record.get("status") or "open") != "open" or not self._paper_strict_shape(record):
+                return None
+            lt = record.get("_exit_latch")
+            if not (isinstance(lt, dict) and lt.get("reason")):
+                lt = self._latch_from_row(record)
+                if not lt:
+                    return None
+                record["_exit_latch"] = lt
+            return str(lt["reason"]), lt.get("pricing")
+        except Exception as exc:                               # noqa: BLE001
+            logger.warning(f"exit latch read failed for {str(record.get('trade_id', ''))[:8]} ({exc})")
+            return None
+
+    def _latch_release(self, record: TradeRecord) -> None:
+        """The close is confirmed: drop the latch from memory and the row. Never raises."""
+        try:
+            had = record.pop("_exit_latch", None) is not None or self._latch_from_row(record) is not None
+            if not had:
+                return
+            if self.paper_trading:                             # paper keeps no other close state in the row
+                record["live_exit_state"] = None
+                self._trade_logger.update_fields(record["trade_id"], live_exit_state=None)
+            else:
+                self._exit_state_save(record)
+        except Exception as exc:                               # noqa: BLE001
+            logger.warning(f"exit latch release failed for {str(record.get('trade_id', ''))[:8]} ({exc})")
 
     def _confirm_and_book_live_exit(self, record: TradeRecord, reason: str,
                                     mark_price: Optional[float]) -> FillResult:
@@ -4825,7 +4925,8 @@ class ExitEngine:
                   "_exit_last_limit", "_live_exit_posted_ids",
                   "_live_exit_reason", "_live_exit_pricing",             # r138 (EXIT.13)
                   "_live_exit_held_check",                                # r138 (EXIT.14)
-                  "_stop_unfilled", "_stop_reason"):                      # r139 (EXIT.15)
+                  "_stop_unfilled", "_stop_reason",                       # r139 (EXIT.15)
+                  "_exit_latch"):                                         # r189 (EXIT.8)
             record.pop(k, None)
         self._exit_walk_done(record)      # r105 — no stale ratchet outlives a fill
         logger.info(f"LIVE exit {record['trade_id'][:8]}: CONFIRMED fill "
