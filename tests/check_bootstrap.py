@@ -1,4 +1,12 @@
-"""tests/check_bootstrap.py — v5.9
+"""tests/check_bootstrap.py — v5.10
+v5.10 2026-12-12  OTV5 r194 (BOOT.15) — G24 NEW: the one-shot secrets are VERIFIED gone (REC-20261203-4). DRIVEN, in temp
+      HOMEs with stub shred/rm on PATH: setup_ec2's destroy_secrets falls back to rm when shred fails and a surviving file
+      is named loud ("SECRET FILE NOT REMOVED: <path>", non-zero); the real cleanup tail then ends a controller install
+      "INSTALL FAILED step=secrets_left rc=1" and an unattended one "INSTALL INCOMPLETE"; the real EXIT trap on a failed
+      install removes + verifies (bootstrap.sh kept for a controller, which still gets its "INSTALL FAILED" line), never
+      under --plan; the summary prints "chat id: provided" / "(not set)", never the value. G23's tail run RE-POINTED (not
+      dropped): it now carries setup_ec2's destroy_secrets block, which the cleanup tail calls. Red on r190 (6bb80b8): no
+      destroy_secrets, no verification, the chat id printed.
 v5.9  2026-11-15  OTV5 r125 (HYG.28) — the ramp TOP's key is OT_BREAKOUT_BUDGET_USD (was OT_ORB_BUDGET_USD); the PLAN key is breakout_budget_usd, G5 wants Environment=OT_BREAKOUT_BUDGET_USD, G17 the template's new line.
 v5.8  2026-11-14  OTV5 r115 (HYG §5.1) — new G21b: data/option_candles_state.json (and its .tmp), tools/capture_all.py's per-day progress file, are gitignored. It made `git status` dirty on 14/14 boxes (the Saturday brief 2026-11-14 §3.4). RED on 790ec1b.
 v5.7  2026-11-08  OTV5 r94 (CAP.1) — G3's planned suite includes deploy/install_capture_timer.sh (setup_ec2.sh v5.5).
@@ -986,6 +994,12 @@ _su23 = _read("setup_ec2.sh")
 _tail23 = _su23[_su23.index("# ── Cleanup ─"):]
 
 
+def _ds24():
+    """setup_ec2's destroy_secrets function (r194), "" when absent (born red on r190)."""
+    i = _su23.find("destroy_secrets() {")
+    return _su23[i:_su23.index("\n}\n", i) + 3] if i >= 0 else ""
+
+
 def _tail_run(mode):
     d = _mk("tail23_")
     inst, dep = os.path.join(d, "options-trader"), os.path.join(d, "deploy")
@@ -998,7 +1012,7 @@ def _tail_run(mode):
     open(os.path.join(d, "bootstrap.sh"), "w").write("secret\n")
     pre = ('print_info(){ :; }; print_ok(){ echo "OK $1"; }; RED=; BOLD=; RESET=; INSTALL_FAILED=""; '
            'INSTALL_MODE=%s; DEPLOY_DIR=%s; INSTALL_DIR=%s; VENV=%s/venv\n' % (mode, dep, inst, inst))
-    r = subprocess.run(["bash", "-c", pre + _tail23.replace("exec bash --login", "echo REACHED_LOGIN_SHELL")],
+    r = subprocess.run(["bash", "-c", pre + _ds24() + _tail23.replace("exec bash --login", "echo REACHED_LOGIN_SHELL")],
                        stdin=subprocess.DEVNULL, capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", "HOME": d},
                        timeout=30)
     return r, sha, os.path.exists(os.path.join(d, "bootstrap.sh"))
@@ -1015,6 +1029,133 @@ guard("G23 DRIVEN ending: an unattended install still shreds bootstrap.sh and en
       lambda: "rc=%s bootstrap_left=%s" % (_ru23.returncode, _bootu23))
 guard("G23 a controller install's summary prints no account number",
       lambda: re.search(r'TT Account:  \$\(\[ "\$INSTALL_MODE" = controller \]', _su23) is not None)
+
+# ── G24 (r194, BOOT.15) — the one-shot secrets are verified gone, also on a failed install ──
+def _stubs24(shred, rm):
+    """A PATH dir whose shred / rm are stubs: 'ok' = the real tool, 'noop' = exit 0 leaving the file, 'fail' = exit 1."""
+    d = _mk("stubs24_")
+    for name, how in (("shred", shred), ("rm", rm)):
+        body = {"ok": 'exec /usr/bin/%s "$@"' % name if os.path.exists("/usr/bin/" + name) else 'exec /bin/%s "$@"' % name,
+                "noop": "exit 0", "fail": "exit 1"}[how]
+        with open(os.path.join(d, name), "w") as fh:
+            fh.write("#!/bin/sh\n%s\n" % body)
+        os.chmod(os.path.join(d, name), 0o755)
+    return d
+
+
+def _home24(*names):
+    h = _mk("home24_")
+    for n in names:
+        open(os.path.join(h, n), "w").write("secret\n")
+    return h
+
+
+def _ds_run24(mode, shred, rm, files=("bootstrap.sh", "cred.txt")):
+    h = _home24(*files)
+    r = subprocess.run(["bash", "-c", "INSTALL_MODE=%s\n%s\ndestroy_secrets; echo RC=$?" % (mode, _ds24())],
+                       capture_output=True, text=True, timeout=30,
+                       env={"PATH": _stubs24(shred, rm) + ":/usr/bin:/bin", "HOME": h})
+    return r.stdout, {n: os.path.exists(os.path.join(h, n)) for n in files}, h
+
+
+_o24a, _f24a, _ = _ds_run24("unattended", "fail", "ok")
+guard("G24 DRIVEN destroy_secrets: shred fails -> rm fallback; both files verified gone, rc 0, nothing loud",
+      lambda: _ds24() and "RC=0" in _o24a and not any(_f24a.values()) and "NOT REMOVED" not in _o24a,
+      lambda: "out=%r left=%s" % (_o24a.strip(), _f24a))
+_o24b, _f24b, _h24b = _ds_run24("unattended", "noop", "noop")
+guard("G24 DRIVEN destroy_secrets: a file that survives shred AND rm is named loud and returns non-zero",
+      lambda: "RC=1" in _o24b and all(_f24b.values())
+      and ("SECRET FILE NOT REMOVED: %s/bootstrap.sh" % _h24b) in _o24b
+      and ("SECRET FILE NOT REMOVED: %s/cred.txt" % _h24b) in _o24b,
+      lambda: "out=%r left=%s" % (_o24b.strip(), _f24b))
+_o24c, _f24c, _ = _ds_run24("controller", "ok", "ok")
+guard("G24 DRIVEN destroy_secrets: a controller install shreds cred.txt and leaves bootstrap.sh to the controller",
+      lambda: "RC=0" in _o24c and _f24c == {"bootstrap.sh": True, "cred.txt": False},
+      lambda: "out=%r left=%s" % (_o24c.strip(), _f24c))
+
+
+def _tail24s(mode):
+    """The real cleanup tail with shred AND rm both unable to remove cred.txt."""
+    d = _mk("tail24s_")
+    inst, dep = os.path.join(d, "options-trader"), os.path.join(d, "deploy")
+    os.makedirs(inst)
+    os.makedirs(dep)
+    open(os.path.join(d, "cred.txt"), "w").write("secret\n")
+    pre = ('print_info(){ :; }; print_ok(){ echo "OK $1"; }; RED=; BOLD=; RESET=; INSTALL_FAILED=""; '
+           'INSTALL_MODE=%s; DEPLOY_DIR=%s; INSTALL_DIR=%s; VENV=%s/venv\n' % (mode, dep, inst, inst))
+    r = subprocess.run(["bash", "-c", pre + _ds24() + _tail23.replace("exec bash --login", "echo REACHED_LOGIN_SHELL")],
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
+                       env={"PATH": _stubs24("noop", "noop") + ":/usr/bin:/bin", "HOME": d})
+    return r, os.path.exists(os.path.join(d, "cred.txt"))
+
+
+_r24c, _left24c = _tail24s("controller")
+_last24c = (_r24c.stdout.strip().splitlines() or [""])[-1]
+guard("G24 DRIVEN cleanup tail: a surviving secret fails a controller install loud "
+      "('INSTALL FAILED step=secrets_left rc=1', exit 1, no 'Cleanup complete.')",
+      lambda: _left24c and _r24c.returncode == 1 and _last24c == "INSTALL FAILED step=secrets_left rc=1"
+      and "SECRET FILE NOT REMOVED:" in _r24c.stdout and "Cleanup complete." not in _r24c.stdout,
+      lambda: "rc=%s last=%r" % (_r24c.returncode, _last24c))
+_r24u, _left24u = _tail24s("unattended")
+guard("G24 DRIVEN cleanup tail: a surviving secret marks an unattended install INCOMPLETE (secrets_left)",
+      lambda: _left24u and "INSTALL INCOMPLETE: secrets_left" in _r24u.stdout
+      and "SECRET FILE NOT REMOVED:" in _r24u.stdout,
+      lambda: "out=%r" % _r24u.stdout.strip()[-300:])
+
+_head24 = ""
+if "destroy_secrets() {" in _su23:
+    _i24 = _su23.index('CUR_STEP="start"')
+    _j24 = _su23.index("\nfi\n", _su23.index("trap '", _i24)) + 4
+    _head24 = _su23[_i24:_j24]
+
+
+def _fail24(mode, plan, shred="ok", rm="ok"):
+    """The real mode/trap block of setup_ec2, then a failure under set -e (exit 3)."""
+    h = _home24("bootstrap.sh", "cred.txt")
+    body = "set -e\nINSTALL_MODE=%s\nPLAN=%d\n%s\nCUR_STEP=python\nfalse\necho NOT_REACHED\n" % (mode, plan, _head24)
+    r = subprocess.run(["bash", "-c", body], capture_output=True, text=True, timeout=30,
+                       env={"PATH": _stubs24(shred, rm) + ":/usr/bin:/bin", "HOME": h})
+    return r, {n: os.path.exists(os.path.join(h, n)) for n in ("bootstrap.sh", "cred.txt")}
+
+
+_r24fu, _f24fu = _fail24("unattended", 0)
+guard("G24 DRIVEN failed install (unattended): the EXIT trap shreds bootstrap.sh + cred.txt, the exit stays non-zero",
+      lambda: _head24 and _r24fu.returncode == 1 and not any(_f24fu.values()) and "NOT_REACHED" not in _r24fu.stdout,
+      lambda: "rc=%s left=%s out=%r" % (_r24fu.returncode, _f24fu, _r24fu.stdout.strip()))
+_r24fc, _f24fc = _fail24("controller", 0)
+guard("G24 DRIVEN failed install (controller): cred.txt shredded, bootstrap.sh left to the controller, "
+      "'INSTALL FAILED step=python rc=1' still the last line",
+      lambda: _head24 and _f24fc == {"bootstrap.sh": True, "cred.txt": False}
+      and (_r24fc.stdout.strip().splitlines() or [""])[-1] == "INSTALL FAILED step=python rc=1",
+      lambda: "rc=%s left=%s out=%r" % (_r24fc.returncode, _f24fc, _r24fc.stdout.strip()))
+_r24fs, _f24fs = _fail24("unattended", 0, "noop", "noop")
+guard("G24 DRIVEN failed install: a secret that survives is named loud on the failure path too",
+      lambda: _head24 and _r24fs.returncode == 1 and all(_f24fs.values())
+      and "SECRET FILE NOT REMOVED:" in _r24fs.stdout and "/bootstrap.sh" in _r24fs.stdout,
+      lambda: "rc=%s out=%r" % (_r24fs.returncode, _r24fs.stdout.strip()))
+_r24fp, _f24fp = _fail24("unattended", 1)
+guard("G24 DRIVEN --plan changes nothing: no trap, the secrets stay on a --plan exit",
+      lambda: _head24 and all(_f24fp.values()) and "INSTALL FAILED" not in _r24fp.stdout,
+      lambda: "rc=%s left=%s" % (_r24fp.returncode, _f24fp))
+
+_chat24 = [ln for ln in _su23.splitlines() if "Telegram:" in ln and "echo" in ln]
+
+
+def _chat_run24(val):
+    if len(_chat24) != 1:
+        return ""
+    r = subprocess.run(["bash", "-c", _chat24[0]], capture_output=True, text=True, timeout=10,
+                       env={"PATH": "/usr/bin:/bin", "TELEGRAM_CHAT_ID": val})
+    return r.stdout.strip()
+_c24p, _c24n = _chat_run24("fx-chat-778899"), _chat_run24("")
+guard("G24 DRIVEN summary: 'chat id: provided' / 'chat id: (not set)', never the chat id value",
+      lambda: _c24p == "Telegram:    chat id: provided" and _c24n == "Telegram:    chat id: (not set)"
+      and "778899" not in _c24p,
+      lambda: "set=%r unset=%r" % (_c24p, _c24n))
+guard("G24 no echo / print line of setup_ec2.sh expands TELEGRAM_CHAT_ID's value",
+      lambda: not [ln for ln in _code_lines(_su23) if re.search(r"\b(echo|print_\w+|printf)\b", ln)
+                   and re.search(r"\$\{?TELEGRAM_CHAT_ID\}?", ln) and "-n \"$TELEGRAM_CHAT_ID\"" not in ln],
+      lambda: "lines=%r" % [ln for ln in _code_lines(_su23) if "TELEGRAM_CHAT_ID" in ln])
 
 # ── G0 ────────────────────────────────────────────────────────────────────────
 for d in _TMP:

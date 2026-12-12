@@ -1,6 +1,13 @@
 #!/bin/bash
 # ==========================================================================
-# setup_ec2.sh  v5.6
+# setup_ec2.sh  v5.7
+# v5.7  2026-12-12  OTV5 r194 (BOOT.15) — THE ONE-SHOT SECRETS ARE VERIFIED GONE, ALSO ON A FAILED INSTALL (REC-20261203-4,
+#       CTL-0045 review of DN-24). destroy_secrets shreds bootstrap.sh / cred.txt (rm when shred is missing or fails, as
+#       before) and then checks each path is gone; a survivor prints "SECRET FILE NOT REMOVED: <path>" and the install is
+#       incomplete (secrets_left; a controller install ends "INSTALL FAILED step=secrets_left rc=1"). It also runs from the
+#       EXIT trap on any non-zero exit, in both modes (was: a failed install left the bootstrap on disk). A controller
+#       install still leaves bootstrap.sh to the controller. The summary prints "chat id: provided" (or "(not set)"),
+#       never the Telegram chat id value (it was copied into ~/reinstall.log).
 # v5.6  2026-11-15  OTV5 r125 (HYG.28) — THE UNIT WRITES OT_BREAKOUT_BUDGET_USD (the ramp TOP; was OT_ORB_BUDGET_USD, named after
 #       the ORB trade retired at r76). A bootstrap that still sets OT_ORB_BUDGET_USD is read as the fallback, so the value
 #       written is the same; PLAN prints breakout_budget_usd=. config.py v5.23 reads the new key first, the old one after.
@@ -193,9 +200,29 @@ case "$INSTALL_MODE" in
     *) echo "OT_INSTALL_MODE must be unattended or controller (got '${INSTALL_MODE}') - refused"; exit 2 ;;
 esac
 CUR_STEP="start"
-if [ "$INSTALL_MODE" = controller ] && [ "$PLAN" = 0 ]; then
-    # one result line on ANY exit: the controller judges the install by it, never by scraping the log
-    trap '_rc=$?; [ "$_rc" -ne 0 ] && echo "INSTALL FAILED step=${CUR_STEP} rc=${_rc}"' EXIT
+# ── r194 (BOOT.15) — destroy the one-shot secrets AND verify each is gone (success and failure paths) ──
+# shred first so the plaintext is not trivially recoverable; rm when shred is missing or fails. A CONTROLLER install
+# leaves bootstrap.sh to the controller (r17: bash may still be reading it). Returns non-zero, naming the path, when
+# any secret file survives.
+destroy_secrets() {
+    local _sf _sfiles="$HOME/bootstrap.sh $HOME/cred.txt"
+    [ "$INSTALL_MODE" = controller ] && _sfiles="$HOME/cred.txt"
+    SECRETS_LEFT=""
+    for _sf in $_sfiles; do
+        if [ -e "$_sf" ] || [ -L "$_sf" ]; then
+            { command -v shred >/dev/null 2>&1 && shred -u "$_sf" 2>/dev/null; } || rm -f "$_sf" 2>/dev/null || true
+        fi
+        if [ -e "$_sf" ] || [ -L "$_sf" ]; then
+            SECRETS_LEFT="$SECRETS_LEFT $_sf"
+            echo "🔴 SECRET FILE NOT REMOVED: $_sf - remove it by hand: shred -u $_sf"
+        fi
+    done
+    [ -z "$SECRETS_LEFT" ]
+}
+if [ "$PLAN" = 0 ]; then
+    # on ANY failed exit the secrets go too (r194); a controller install then prints its one result line: the
+    # controller judges the install by it, never by scraping the log
+    trap '_rc=$?; if [ "$_rc" -ne 0 ]; then destroy_secrets || true; [ "$INSTALL_MODE" = controller ] && echo "INSTALL FAILED step=${CUR_STEP} rc=${_rc}"; fi' EXIT
 fi
 
 # 🔴 r132 — REATTACH A TERMINAL ONLY WHEN ONE EXISTS. The probe opens /dev/tty in a
@@ -659,7 +686,7 @@ echo -e "  Instrument:  ${INSTRUMENT} 0DTE (TastyTrade)"
 echo -e "  Mode:        $([ "$PAPER_TRADING" = "True" ] && echo "📄 PAPER" || echo "🔴 LIVE")"
 echo -e "  Risk:        \$${RISK_USD}/trade"
 echo -e "  TT Account:  $([ "$INSTALL_MODE" = controller ] && echo "<not printed: controller install>" || echo "${TT_ACCOUNT_NUMBER}")"
-echo -e "  Telegram:    chat ${TELEGRAM_CHAT_ID}"
+echo -e "  Telegram:    chat id: $([ -n "$TELEGRAM_CHAT_ID" ] && echo "provided" || echo "(not set)")"
 echo -e "  Commit:      $(git -C "$INSTALL_DIR" log -1 --format='%h' 2>/dev/null) (${GIT_REF})"
 echo -e "  Swap:        $(swapon --show --noheadings | awk '{print $3}' | head -1)"
 echo -e "  Timers:      $(systemctl list-timers 'optbot-*' --all --no-legend 2>/dev/null | wc -l) optbot timers"
@@ -682,18 +709,14 @@ print_info "Cleaning up installation files..."
 rm -rf "$DEPLOY_DIR"
 rm -f "$HOME/install.sh"
 # Destroy the one-shot secrets bootstrap now that credentials are baked into the
-# systemd unit. shred first so the plaintext is not trivially recoverable.
+# systemd unit (destroy_secrets, r194: shred, rm fallback, then verified gone; a survivor fails the install loud).
 # r17: a CONTROLLER install leaves bootstrap.sh to the controller, which shreds it once this process has exited (bash
 # may still be reading it now).
-_secret_files="$HOME/bootstrap.sh $HOME/cred.txt"
-[ "$INSTALL_MODE" = controller ] && _secret_files="$HOME/cred.txt"
-for _secret_file in $_secret_files; do
-    if [ -f "$_secret_file" ]; then
-        command -v shred >/dev/null 2>&1 && shred -u "$_secret_file" 2>/dev/null || rm -f "$_secret_file"
-    fi
-done
-
-print_ok "Cleanup complete."
+if destroy_secrets; then
+    print_ok "Cleanup complete."
+else
+    INSTALL_FAILED="$INSTALL_FAILED secrets_left"
+fi
 if [ -n "$INSTALL_FAILED" ]; then
     echo -e "${BOLD}${RED}  🔴 INSTALL INCOMPLETE:${INSTALL_FAILED}${RESET}"
 else
