@@ -1,5 +1,14 @@
 """
-execution/exit_engine.py  v5.38
+execution/exit_engine.py  v5.39
+v5.39  2026-12-12  OTV5 r193 (EXIT.20; REC-20261204-13; label only) — A HARD STOP NAMES ITS FLOOR'S DISTANCE FROM THE
+      SIGNAL'S MARK, NOT FROM THE FILL. The strategy prices stop_premium off the signal's mark, and the label divided
+      it by the fill: UNH read hard_stop_15% and AMZN hard_stop_24% while both floors were 80% of the signal's mark
+      (0.58 on 0.725, 1.064 on 1.33). evaluate's hard stop now labels 1 - stop_premium / entry_mark_at_fire
+      (_hard_stop_floor_pct), falling back to the fill (today's number) when the record carries no mark. The prefix
+      "hard_stop_", the pnl= part (fill-based), the decision and the price are unchanged. runaway_floor_35 is unchanged:
+      since r190 that floor IS -35% of the fill, and the label names the box's constant. On r192's rows entry_mark_at_fire is the
+      FILLED order's quote mid (REC-20261204-2); for the one-shot entry that is the book the fire was priced on, the
+      same instant as the signal's mark.
 v5.38  2026-12-12  OTV5 r192 (REC.3; record only; REC-20261130-8 + REC-20261202-5 + REC-20261204-2) — THE CLOSE'S BROKER FILL IDS ARE KEPT (FILL.5's owed half: the
       entry's ids have been stored since r168, the exit's never). _net_fill_price, every place a live close reads its
       fills off a PlacedOrder already in hand, notes each fill id of the order's legs on the record
@@ -1740,6 +1749,23 @@ def ogap_exit_step(st: dict, fill: float, mark: float, hm) -> str:
         return "ogap_close_%02d%02d" % tuple(OGAP_CLOSE_ET)
     return ""
 
+def _hard_stop_floor_pct(record, stop_prem, entry_prem) -> float:
+    """r193 (EXIT.20; REC-20261204-13, label only) — the NN of a "hard_stop_NN%" exit reason: the floor's distance from
+    the SIGNAL'S MARK (record["entry_mark_at_fire"], the mark the strategy priced stop_premium from), not from the fill.
+    UNH 0.58 on a 0.725 mark read hard_stop_15% against its fill; it is the 20% the plan set. No mark on the record (a
+    walk never timed, an older row) or no stop_premium (the floor is then the fill's) -> the fill, as before; neither ->
+    MAX_LOSS_PCT. The decision and price never read
+    this; the pnl= part stays on the fill. Never raises."""
+    try:
+        mark = float(record.get("entry_mark_at_fire") or 0.0)
+    except (TypeError, ValueError, AttributeError):
+        mark = 0.0
+    if not record.get("stop_premium"):                   # the floor itself fell back to the fill: so does its label
+        mark = 0.0
+    base = mark if mark > 0 else (float(entry_prem) if entry_prem and entry_prem > 0 else 0.0)
+    return 1 - (float(stop_prem) / base) if base > 0 else MAX_LOSS_PCT
+
+
 def _rw_floored(record, stop_prem) -> bool:
     """r190 (STRUCTURE.1) — True when this record's stop is the Runaway's -35% structure floor."""
     try:
@@ -2436,7 +2462,7 @@ class ExitEngine:
             # label carries the record's ACTUAL floor pct (older records keep
             # their entry-time 25%; new ones carry MAX_LOSS_PCT) — truthful
             # either way for the exit_reason distributions.
-            floor_pct = 1 - (stop_prem / entry_prem) if entry_prem > 0 else MAX_LOSS_PCT
+            floor_pct = _hard_stop_floor_pct(record, stop_prem, entry_prem)   # r193 (EXIT.20): from the signal's mark
             decision.exit_reason = f"hard_stop_{floor_pct:.0%} pnl={pnl_pct:.1%}"
             if _rw_floored(record, stop_prem):                     # r190 (STRUCTURE.1): the -35% floor
                 decision.exit_reason = f"runaway_floor_{RW_FLOOR_LABEL} pnl={pnl_pct:.1%}"
