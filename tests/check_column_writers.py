@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-tests/check_column_writers.py  v5.9
+tests/check_column_writers.py  v5.10
+v5.10 2026-12-12  OTV5 r192 (REC.3) — exit_fill_ids joins WRITERS: TradeLogger.set_exit_fill_ids (called from PositionManager._execute_exit with FillResult.fill_ids).
 v5.9  2026-11-30  OTV5 r168 (FILL.5) — the thirteen entry-timing / broker-id columns join WRITERS: entry_fire_ts .. entry_order_events by EntryEngine._timing_columns (the values _book_fill puts in the entry record), exit_order_id by TradeLogger.set_exit_order_id (called from PositionManager._execute_exit).
 v5.8  2026-11-26  OTV5 r166 (PARK.6) — park_stop_level joins WRITERS: EntryEngine._book_fill writes it (PARK's X1 underlying stop level from the signal, index only; no key otherwise).
 v5.7  2026-11-22  OTV5 r151 (CAP.11) — after_cap joins WRITERS: EntryEngine._book_fill writes it (1 on a paper entry opened while the record-only cap stands tripped; no key otherwise).
@@ -103,6 +104,7 @@ WRITERS = {
     "entry_submit_latency_ms": _ETIM, "entry_ladder_steps": _ETIM, "entry_mark_at_fire": _ETIM,
     "entry_bid_at_fire": _ETIM, "entry_ask_at_fire": _ETIM, "entry_slippage": _ETIM, "entry_fill_ids": _ETIM,
     "entry_order_events": _ETIM, "exit_order_id": (TL, "TradeLogger.set_exit_order_id"),
+    "exit_fill_ids": (TL, "TradeLogger.set_exit_fill_ids"),                                              # r192 (REC.3)
     "exit_submit_ts": _XLAT, "exit_fill_ts": _XLAT, "exit_latency_ms": _XLAT, "exit_ladder_steps": _XLAT,
     "exit_escalated": _XLAT, "exit_mark_at_trigger": _XLAT,
     "live_exit_state": (XE, "ExitEngine._exit_state_save"),

@@ -1,5 +1,13 @@
 """
-execution/exit_engine.py  v5.37
+execution/exit_engine.py  v5.38
+v5.38  2026-12-12  OTV5 r192 (REC.3; record only; REC-20261130-8 + REC-20261202-5 + REC-20261204-2) — THE CLOSE'S BROKER FILL IDS ARE KEPT (FILL.5's owed half: the
+      entry's ids have been stored since r168, the exit's never). _net_fill_price, every place a live close reads its
+      fills off a PlacedOrder already in hand, notes each fill id of the order's legs on the record
+      (_live_exit_fill_ids, de-duplicated, in read order; no broker call, never raises); _exit_state_save keeps them
+      in live_exit_state beside the stashed partial fills (a restart mid-close keeps them) and _exit_state_load
+      restores them; _book_from_fills returns them on NEW FillResult.fill_ids (None when none were read; paper: None)
+      and clears them with the rest of the exit state. position_manager writes them to trades.exit_fill_ids. Every
+      price, order, poll, cancel, deadline and booking is unchanged.
 v5.37  2026-12-11  OTV5 r190 (STRUCTURE.1; REC-20261211-6, REC-20261211-7) — THE RUNAWAY INVALIDATES ON 5m STRUCTURE.
       The operator, 12-11: "It must invalidate on structure. Getting shaken out on normal price action is ridiculous"
       (SOFI 12-11 runaway_thesis_dead on a 1m close 12.63 vs 12.60, -$297, then new lows 12.53; GOOGL 12-11
@@ -1419,6 +1427,7 @@ class FillResult:
     partial:     bool            = False      # live: partially filled, remainder working
     detail:      str             = ""         # human-readable status for logs/alerts
     held:        bool            = False      # r36: an INTENDED hold (paper EOD close held to the 15:55 cross)
+    fill_ids:    Optional[list]  = None       # r192 (REC.3): the close's broker fill ids (live, record only); paper None
 
 
 @dataclass
@@ -4291,6 +4300,8 @@ class ExitEngine:
                 record[f"_live_exit_{k}"] = st[k]
         if st.get("posted_ids"):                               # r128 (ERC.1)
             record["_live_exit_posted_ids"] = [str(x) for x in st["posted_ids"]]
+        if st.get("fill_ids"):                                 # r192 (REC.3): record only
+            record["_live_exit_fill_ids"] = [str(x) for x in st["fill_ids"]]
         if st.get("held_check"):                               # r138 (EXIT.14)
             record["_live_exit_held_check"] = 1
         if st.get("reason"):                                   # r138 (EXIT.13): the started close's own reason
@@ -4313,6 +4324,8 @@ class ExitEngine:
                   "last_order_id": (str(record["_live_exit_last_order_id"])
                                     if record.get("_live_exit_last_order_id")
                                     is not None else None)}
+            if record.get("_live_exit_fill_ids"):         # r192 (REC.3): record only - the fills' broker ids
+                st["fill_ids"] = [str(x) for x in record["_live_exit_fill_ids"]]
             if record.get("_live_exit_posted_ids"):       # r128 (ERC.1): a lost close never adopts one of these
                 st["posted_ids"] = [str(x) for x in record["_live_exit_posted_ids"]]
             if record.get("_live_exit_held_check"):       # r138 (EXIT.14): fresh closes sized from the positions
@@ -5165,7 +5178,9 @@ class ExitEngine:
         fill price (the broker's, never the mark) and clear the exit state."""
         qty = sum(q for q, _ in fills)
         wavg = sum(q * p for q, p in fills) / qty
+        _fids = [str(x) for x in (record.get("_live_exit_fill_ids") or [])] or None   # r192 (REC.3): record only
         for k in ("_live_exit_fills", "_live_exit_order_id", "_live_exit_last_order_id",
+                  "_live_exit_fill_ids",                                  # r192 (REC.3)
                   "_exit_last_limit", "_live_exit_posted_ids",
                   "_live_exit_reason", "_live_exit_pricing",             # r138 (EXIT.13)
                   "_live_exit_held_check",                                # r138 (EXIT.14)
@@ -5177,7 +5192,7 @@ class ExitEngine:
                     f"{qty:g}/{total} @ net {wavg:.4f} (order {order_id})")
         return FillResult(confirmed=True, fill_price=round(float(wavg), 4),
                           order_id=str(order_id) if order_id is not None else None,
-                          detail=f"broker-confirmed fill, {len(fills)} order(s)")
+                          detail=f"broker-confirmed fill, {len(fills)} order(s)", fill_ids=_fids)
 
     def _alert_live_exit_once(self, trade_id: str, kind: str, msg: str):
         logger.error(msg)
@@ -5974,6 +5989,20 @@ class ExitEngine:
 
     # ── Fill readback ─────────────────────────────────────────────────────────
 
+    @staticmethod
+    def _note_exit_fill_ids(record, placed) -> None:
+        """r192 (REC.3; record only) — every fill id on the legs of a close order already read, appended once to
+        record["_live_exit_fill_ids"] (read order). No broker call; never raises."""
+        try:
+            have = record.get("_live_exit_fill_ids") or []
+            new = [str(f.fill_id) for leg in (getattr(placed, "legs", None) or [])
+                   for f in (getattr(leg, "fills", None) or []) if getattr(f, "fill_id", None)]
+            add = [x for x in new if x not in have]
+            if add:
+                record["_live_exit_fill_ids"] = list(have) + add
+        except Exception:                                      # noqa: BLE001
+            pass
+
     def _net_fill_price(self, record: TradeRecord,
                         placed) -> Optional[Tuple[float, float]]:
         """Read (closed_quantity, net_fill_price) from a PlacedOrder's per-leg
@@ -5983,7 +6012,9 @@ class ExitEngine:
           single leg: the leg's weighted avg fill
         closed_quantity is the min across legs of (filled / leg ratio) — legs of
         a complex order fill together, min() is the safe floor. Returns None if
-        nothing readable filled."""
+        nothing readable filled.
+        r192 (REC.3): first notes the order's broker fill ids on the record (record only, never raises)."""
+        self._note_exit_fill_ids(record, placed)
         def leg_stats(sym: str) -> Tuple[float, Optional[float]]:
             for leg in (getattr(placed, "legs", None) or []):
                 if getattr(leg, "symbol", None) == sym:

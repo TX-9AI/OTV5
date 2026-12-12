@@ -1,5 +1,9 @@
 """
-execution/order_guard.py  v5.5
+execution/order_guard.py  v5.6
+v5.6  2026-12-12  OTV5 r192 (REC.3; record only; REC-20261130-8 + REC-20261202-5 + REC-20261204-2) — _book_order puts the order's broker fill ids (order_confirm
+      fill_ids_of, read off the order it already holds - no broker call) on the booking as "fill_ids" before it
+      calls the booking, so a late-booked entry's row carries entry_fill_ids (NULL on every guard booking until now;
+      FILL.5 / r171 left it out). Wrapped; booking, blocks, pages and every return unchanged.
 v5.5  2026-12-12  OTV5 r191 (PRE.7; record only) — _book_order hands utils/preempt_record.fill_row each fill of the
       suspect order it is about to book (contract v1.1b s5.2: the guard writes the fills it books later, read off the
       order it already holds - no broker call), with the posting rung's walk id / rung from the booking dict, or NULL
@@ -510,6 +514,12 @@ def _book_order(key: str, s: dict, oid: str, order) -> bool:
                          s["what"], oid)
             return False
         qty, price = got
+        try:                                                    # r192 (REC.3): record only - the booking's fill ids
+            from execution.order_confirm import fill_ids_of
+            if isinstance(b, dict):
+                b["fill_ids"] = fill_ids_of(order, b.get("basis") or [])
+        except Exception:                                       # noqa: BLE001
+            pass
         try:                                                    # r191 (PRE.7): record only - the fills being booked
             from utils import preempt_record as _PR
             from execution.order_confirm import _rec_seen

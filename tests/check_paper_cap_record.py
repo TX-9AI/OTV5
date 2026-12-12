@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_paper_cap_record.py  v5.5
+tests/check_paper_cap_record.py  v5.6
+v5.6  2026-12-12  OTV5 r192 (REC.3; record only) — RE-POINTED: the new record-only column exit_fill_ids (a live close's
+      broker fill ids) joins _FILL5's left-out set exactly as exit_order_id is, and K6 asserts it NULL on every row (a
+      paper day carries no broker id). NEVER_DIGEST_EX_RETIRED is unchanged. No other check changes.
 v5.5  2026-11-30  OTV5 r168 (FILL.5) — RE-POINTED (WA section 38.4), the thirteen record-only entry-timing / broker-id columns
       only (entry_fire_ts .. entry_order_events, exit_order_id: wall-clock stamps and latencies, so never digest-stable):
       K6's rows leave them out exactly as they leave out after_cap and park_stop_level, and K6 asserts exit_order_id and
@@ -99,7 +102,8 @@ NEVER_DIGEST = "82c1c6755be35e01"       # K6 to r152: measured on r150 (dd910c2)
 # r168 FILL.5: the record-only entry-timing / broker-id columns (wall-clock values), left out of K6's digest
 _FILL5 = ("entry_fire_ts", "entry_submit_ts", "entry_fill_ts", "entry_latency_ms", "entry_submit_latency_ms",
           "entry_ladder_steps", "entry_mark_at_fire", "entry_bid_at_fire", "entry_ask_at_fire", "entry_slippage",
-          "entry_fill_ids", "entry_order_events", "exit_order_id")
+          "entry_fill_ids", "entry_order_events", "exit_order_id",
+          "exit_fill_ids")                                     # r192 (REC.3): record only, like exit_order_id
 NEVER_DIGEST_EX_RETIRED = "c113c53e30bfb234"   # K6 v5.1 (r153): the Hunt and OGAP left out of asks and gates, measured on r152
 RETIRED_NAMES = ("LiquidityHunt", "OGAP")
 FAILED = []
@@ -438,7 +442,7 @@ def main():
         got = dg(payload)
         nulls = [r.get("after_cap") for r in nr if "after_cap" in r]
         nulls += [r.get("park_stop_level") for r in nr if "park_stop_level" in r]   # r166 (PARK.6): NULL every row
-        nulls += [r.get(k) for r in nr for k in ("entry_fill_ids", "entry_order_events", "exit_order_id")
+        nulls += [r.get(k) for r in nr for k in ("entry_fill_ids", "entry_order_events", "exit_order_id", "exit_fill_ids")
                   if k in r]                                     # r168 FILL.5: no broker id on a paper day
         print(f"  K6 digest {got} (rows {len(flat)}, cap day {payload['cap_day']})")
         check("K6 a paper day that never reaches the cap is byte-identical to r150 (digest), after_cap NULL on every row",

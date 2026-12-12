@@ -1,5 +1,8 @@
 """
-execution/position_manager.py  v5.47
+execution/position_manager.py  v5.48
+v5.48  2026-12-12  OTV5 r192 (REC.3; record only; REC-20261130-8 + REC-20261202-5 + REC-20261204-2) — _execute_exit writes the confirmed close's broker fill ids
+      (FillResult.fill_ids, exit_engine v5.38) to trades.exit_fill_ids through TradeLogger.set_exit_fill_ids, beside
+      exit_order_id; paper (None) writes nothing (NULL). Warned once on a failed write; never blocks the close.
 v5.47  2026-12-11  OTV5 r190 (STRUCTURE.1; REC-20261211-6) — _manage_one calls exit_engine.runaway_structure_pass(record,
       df_1m, mark) before the management plan decides, so a RunawayContinuation record carries its -35% structure floor
       as stop_premium (and the old -20% stop / -35%-only control are recorded) before any spec stop is read. Never
@@ -1680,6 +1683,17 @@ class PositionManager:
             if "exit_order_id_raised" not in _WARNED_ONCE:
                 _WARNED_ONCE.add("exit_order_id_raised")
                 logger.warning("exit_order_id capture raised (%s: %s) - warned once", type(_oe).__name__, _oe)
+        # r192 (REC.3) — the confirmed close's broker FILL ids (exit_fill_ids), record only; paper None -> NULL.
+        try:
+            _xf = getattr(fill, "fill_ids", None)
+            if _xf and not self._trade_logger.set_exit_fill_ids(trade_id, _xf) \
+                    and "exit_fill_ids" not in _WARNED_ONCE:
+                _WARNED_ONCE.add("exit_fill_ids")
+                logger.warning("exit_fill_ids NOT recorded for %s (the write failed) - warned once", trade_id[:8])
+        except Exception as _fe:                                  # noqa: BLE001
+            if "exit_fill_ids_raised" not in _WARNED_ONCE:
+                _WARNED_ONCE.add("exit_fill_ids_raised")
+                logger.warning("exit_fill_ids capture raised (%s: %s) - warned once", type(_fe).__name__, _fe)
 
         # r128 (MC.1): the row is BOOKED from here — a raise below must not leave the record managed (the next pass
         # would post a fresh close for a position that is gone). Each step logs its failure and the close stands.

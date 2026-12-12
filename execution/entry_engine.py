@@ -1,5 +1,16 @@
 """
-execution/entry_engine.py  v5.23
+execution/entry_engine.py  v5.24
+v5.24 2026-12-12  OTV5 r192 (REC.3; record only; REC-20261130-8 + REC-20261202-5 + REC-20261204-2) — THE TRADE ROW CARRIES THE QUOTE OF THE ORDER
+      THAT FILLED, AND A GUARD LATE BOOKING KEEPS ITS FILL IDS. entry_mark_at_fire / entry_bid_at_fire /
+      entry_ask_at_fire (and entry_slippage = fill - that mark) were the walk's FIRST fire's (SOFI 12-04: 0.055
+      recorded, the filled fire at 14:50:05 had mark 0.10 and filled 0.10 = at the mark; CVX's row read rung 2's
+      quote against rung 1's fill): _timing_outcome now keeps the filling order's event (its bid / ask as posted) and
+      _timing_columns books that order's quote and its mark (the mid of that bid / ask; one tick of rounding is not
+      applied) - paper and live, the one-shot, a ladder walk, a cancel-race fill; a guard late booking finds its
+      order's event by the order id. No filling event known (an untimed walk, an id not on the ledger): the fire's
+      values as before. The order guard's late booking hands the order's broker fill ids (order_guard v5.6) through
+      the booking to _book_fill -> entry_fill_ids (was NULL on every guard booking; r171 left it out). entry_fire_ts
+      and every timing column, price, order, poll and decision are unchanged.
 v5.23 2026-12-12  OTV5 r191 (PRE.7; record only) — EVERY LIVE ENTRY ORDER POSTED IS A RUNG OF THE PREPARED-PLAN RECORD
       (contract v1.1b s5.1; re-cut from the unlanded r182 build onto r190). Since r184 a mark plan's live entry is the
       ONE resting one-shot order: _oneshot_entry takes the quote record of the book that priced it (quote_rec on the
@@ -497,6 +508,8 @@ class EntryEngine:
                 t["events"][-1][5] = str(getattr(fill, "detail", "") or "")[:80]
             if getattr(fill, "filled", False) and getattr(fill, "net_price", None) is not None:
                 t["fill_ts"], t["fill_mono"] = ts_for_db(), time.monotonic()
+                if t["events"]:                                 # r192 (REC.3): the order that filled is the last posted
+                    t["fill_ev"] = list(t["events"][-1])
                 ids = getattr(fill, "fill_ids", None)
                 t["fill_ids"] = [str(i) for i in ids] if ids else None
                 _FILLED[key] = _TIMING.pop(key)
@@ -523,15 +536,21 @@ class EntryEngine:
         except Exception as exc:                                # noqa: BLE001
             _timing_warn("end", exc)
 
-    def _timing_columns(self, signal, fill_premium) -> dict:
+    def _timing_columns(self, signal, fill_premium, order_id=None, fill_ids=None) -> dict:
         """The trades columns for this booking, from the ledger; {} when the walk was never timed (NULL columns).
         Paper: submit = fill = now, one step, no broker ids. Live: the fill instant read at the fill, or now (the
-        order guard's late booking)."""
+        order guard's late booking). r192 (REC.3): the mark / bid / ask are the FILLING order's (its ledger event:
+        kept at the fill, else the event carrying order_id), else the fire's; fill_ids (a guard late booking's)
+        fill entry_fill_ids when the ledger has none."""
         try:
             key = self._timing_key(signal)
             t = _FILLED.pop(key, None) or _TIMING.pop(key, None)
             if t is None:
+                if fill_ids and not self.paper_trading:         # r192: an untimed guard booking keeps its fill ids
+                    return {"entry_fill_ids": json.dumps([str(i) for i in fill_ids])}
                 return {}
+            if fill_ids and not t.get("fill_ids"):
+                t["fill_ids"] = [str(i) for i in fill_ids]
             now_ts, now_m = ts_for_db(), time.monotonic()
             fill_ts, fill_m = t.get("fill_ts") or now_ts, t.get("fill_mono") or now_m
             if self.paper_trading and t.get("submit_mono") is None:
@@ -540,7 +559,10 @@ class EntryEngine:
                 sub_ts, sub_m, steps = t.get("submit_ts"), t.get("submit_mono"), int(t.get("steps") or 0)
             else:
                 sub_ts, sub_m, steps = t.get("submit_ts"), t.get("submit_mono"), int(t.get("steps") or 0)
-            mark = t.get("mark")
+            mark, q_bid, q_ask = t.get("mark"), t.get("bid"), t.get("ask")
+            ev = self._timing_fill_event(t, order_id)           # r192 (REC.3): the order that filled
+            if ev is not None:
+                mark, q_bid, q_ask = ev
             out = {
                 "entry_fire_ts":           t["fire_ts"],
                 "entry_submit_ts":         sub_ts,
@@ -549,8 +571,8 @@ class EntryEngine:
                 "entry_submit_latency_ms": (int(max(0.0, fill_m - sub_m) * 1000) if sub_m is not None else None),
                 "entry_ladder_steps":      steps,
                 "entry_mark_at_fire":      mark,
-                "entry_bid_at_fire":       t.get("bid"),
-                "entry_ask_at_fire":       t.get("ask"),
+                "entry_bid_at_fire":       q_bid,
+                "entry_ask_at_fire":       q_ask,
                 "entry_slippage":          (round(float(fill_premium) - float(mark), 4)
                                             if mark is not None and fill_premium is not None else None),
                 "entry_fill_ids":          None,
@@ -565,6 +587,27 @@ class EntryEngine:
         except Exception as exc:                                # noqa: BLE001
             _timing_warn("columns", exc)
             return {}
+
+    @staticmethod
+    def _timing_fill_event(t, order_id=None):
+        """r192 (REC.3; record only) — (mark, bid, ask) of the order that filled: the event kept at the fill
+        (fill_ev), else the newest event whose order id is order_id (a guard late booking); mark = the mid of the bid /
+        ask that order was posted on, 4 dp. None when unknown or the quote is not two-sided. Never raises."""
+        try:
+            ev = t.get("fill_ev")
+            if ev is None and order_id:
+                for e in reversed(t.get("events") or []):
+                    if e[1] is not None and str(e[1]) == str(order_id):
+                        ev = e
+                        break
+            if ev is None:
+                return None
+            bid, ask = float(ev[3]), float(ev[4])
+            if not (ask > 0 and bid >= 0 and ask >= bid):
+                return None
+            return round((bid + ask) / 2.0, 4), bid, ask
+        except Exception:                                      # noqa: BLE001
+            return None
 
     def enter(self,
               signal:  OptionsSignal,
@@ -621,7 +664,7 @@ class EntryEngine:
         return self._book_fill(signal, fill_premium, order_id, filled_qty, sizing.contracts)
 
     def _book_fill(self, signal: OptionsSignal, fill_premium: float, order_id: str,
-                   filled_qty: int, planned: int, how: str = "") -> TradeRecord:
+                   filled_qty: int, planned: int, how: str = "", fill_ids=None) -> TradeRecord:
         """THE ONE PLACE A CONFIRMED ENTRY FILL BECOMES A ROW. r135 (GUARD.1): enter() books here as it always did,
         and so does order_guard's resolution of a suspect (an unconfirmed cancel, a lost reply, unreadable fills),
         through the booking handed to it by _place_single_leg, so a late fill carries its own strategy's plan
@@ -765,7 +808,7 @@ class EntryEngine:
         # r168 FILL.5 — the entry's timing and broker ids (record only): entry_fire_ts, entry_submit_ts, entry_fill_ts,
         # entry_latency_ms, entry_submit_latency_ms, entry_ladder_steps, entry_mark_at_fire, entry_bid_at_fire,
         # entry_ask_at_fire, entry_slippage, entry_fill_ids, entry_order_events. A walk never timed writes no key (NULL).
-        for _tk, _tv in self._timing_columns(signal, fill_premium).items():
+        for _tk, _tv in self._timing_columns(signal, fill_premium, order_id=order_id, fill_ids=fill_ids).items():
             if _tv is not None:
                 record[_tk] = _tv
 
@@ -1270,14 +1313,16 @@ class EntryEngine:
         basis and a closure over the signal that fired it. The closure ends the walk and its pin, then books
         through _book_fill exactly as a confirmed entry is booked."""
         sig = copy.copy(signal)
+        out = {"basis": [(symbol, 1, +1)], "strategy": str(getattr(signal, "strategy_name", "") or "")}
 
         def _fn(price: float, qty: int, oid: str):
             self._walk_done(key)
             _PINS.pop(pid, None)
             return self._book_fill(sig, float(price), str(oid or ""), int(qty), int(contracts),
-                                   how="entry fill confirmed by the order guard after the walk")
-        return {"fn": _fn, "basis": [(symbol, 1, +1)],
-                "strategy": str(getattr(signal, "strategy_name", "") or "")}
+                                   how="entry fill confirmed by the order guard after the walk",
+                                   fill_ids=out.get("fill_ids"))       # r192 (REC.3): set by order_guard, record only
+        out["fn"] = _fn
+        return out
 
     def _walk_stop(self, signal, limit, why, bid, ask, fill, t0, budget,
                    mark: bool = False, n: int = 0) -> Tuple[str, bool]:

@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """
-tests/check_entry_timing.py — v5.2
+tests/check_entry_timing.py — v5.3
+v5.3  2026-12-12  OTV5 r192 (REC.3; record only) — RE-POINTED, none dropped. T1: trades has one more record-only column
+      (exit_fill_ids, r192): the store is 123 = r167's 109 + these 13 + R192_ADDED (1), the r167-shape store is built
+      without all 14 and gains them. T3 / T7: entry_mark_at_fire / entry_bid_at_fire / entry_ask_at_fire are now the
+      FILLING order's quote (REC-20261202-5 + REC-20261204-2): T3's O2 posted on 3.43 / 3.45 -> 3.44 / 3.43 / 3.45,
+      slippage 0.00 (was the tick's 3.45 / 3.40 / 3.50 and -0.01); T7's O7 (3.43 / 3.45) -> slippage -0.01 (was -0.02
+      against the fire's 3.45). T9 also asserts the real _execute_exit writes FillResult.fill_ids to exit_fill_ids (a
+      paper result none). Every other assertion unchanged; tests/check_record_fills.py gates the new behaviour.
 v5.2  2026-12-04  OTV5 r181 (PAPER.1) — this check's paper fixtures pin the pre-r181 INSTANT paper fill
       (execution/paper_fill.INSTANT = True, set right after the sys.path insert): since r181 a paper order fills only
       when the market reaches its price (tests/check_paper_strict.py). Every assertion is unchanged.
@@ -77,6 +84,7 @@ TYPES = {"entry_fire_ts": "TEXT", "entry_submit_ts": "TEXT", "entry_fill_ts": "T
          "entry_bid_at_fire": "REAL", "entry_ask_at_fire": "REAL", "entry_slippage": "REAL", "entry_fill_ids": "TEXT",
          "entry_order_events": "TEXT", "exit_order_id": "TEXT"}
 R167_COLUMNS = 109           # r165's 108 + r166's park_stop_level
+R192_ADDED = ("exit_fill_ids",)   # r192 (REC.3): one more record-only trades column, after these 13
 ENTRY_COLS = NEW[:-1]
 
 try:
@@ -279,16 +287,16 @@ def t1():
     info = {r[1]: (r[2], r[4]) for r in c.execute("PRAGMA table_info(trades)")}
     c.close()
     bad = [k for k in NEW if info.get(k) != (TYPES[k], None)]
-    ok_fresh = not bad and len(info) == R167_COLUMNS + len(NEW)
+    ok_fresh = not bad and len(info) == R167_COLUMNS + len(NEW) + len(R192_ADDED)
     # a store in r167's shape: the fresh store minus the thirteen
     old = os.path.join(_TD, "t1_old.db")
-    keep = [k for k in info if k not in NEW]
+    keep = [k for k in info if k not in NEW and k not in R192_ADDED]
     c = sqlite3.connect(fresh)
     ddl = c.execute("SELECT sql FROM sqlite_master WHERE name='trades'").fetchone()[0]
     c.close()
     c = sqlite3.connect(old)
     c.execute(ddl)
-    for k in NEW:
+    for k in NEW + R192_ADDED:
         try:
             c.execute(f"ALTER TABLE trades DROP COLUMN {k}")
         except sqlite3.OperationalError:
@@ -303,7 +311,8 @@ def t1():
     cols = [r[1] for r in c.execute("PRAGMA table_info(trades)")]
     r = dict(c.execute("SELECT * FROM trades WHERE trade_id='old1'").fetchone())
     c.close()
-    ok_old = (n_before == R167_COLUMNS and set(NEW) <= set(cols) and len(cols) == R167_COLUMNS + len(NEW)
+    ok_old = (n_before == R167_COLUMNS and set(NEW) <= set(cols)
+              and len(cols) == R167_COLUMNS + len(NEW) + len(R192_ADDED)
               and all(r[k] is None for k in NEW) and r["order_id"] == "O-OLD" and r["entry_premium"] == 2.0
               and set(keep) <= set(cols))
     check("T1 a fresh store has the 13 columns (types, NO default; 122 = 109 + 13); an r167-shape store gains them, "
@@ -398,9 +407,9 @@ def t3():
         lat, sub = r["entry_latency_ms"], r["entry_submit_latency_ms"]
         if not (isinstance(lat, int) and isinstance(sub, int) and 0 < sub <= lat):
             probs.append(f"latency {lat} submit {sub}")
-        if (r["entry_mark_at_fire"], r["entry_bid_at_fire"], r["entry_ask_at_fire"]) != (3.45, 3.40, 3.50):
+        if (r["entry_mark_at_fire"], r["entry_bid_at_fire"], r["entry_ask_at_fire"]) != (3.44, 3.43, 3.45):   # r192: the filling order (O2)
             probs.append(f"at fire {r['entry_mark_at_fire']} {r['entry_bid_at_fire']} {r['entry_ask_at_fire']}")
-        if r["entry_slippage"] is None or abs(r["entry_slippage"] - (-0.01)) > 1e-9 or r["entry_premium"] != 3.44:
+        if r["entry_slippage"] is None or abs(r["entry_slippage"] - 0.0) > 1e-9 or r["entry_premium"] != 3.44:   # r192
             probs.append(f"slippage {r['entry_slippage']} premium {r['entry_premium']}")
         if not (r["entry_fire_ts"] <= r["entry_submit_ts"] <= r["entry_fill_ts"]) or r["paper_trade"] != 0:
             probs.append(f"order {r['entry_fire_ts']} {r['entry_submit_ts']} {r['entry_fill_ts']}")
@@ -409,7 +418,7 @@ def t3():
     if EE._TIMING or EE._FILLED:
         probs.append(f"ledger not emptied {list(EE._TIMING)} {list(EE._FILLED)}")
     check("T3 LIVE one call, two rungs: steps 2, events O1 / O2 with limits + outcomes, fill id F-O2-1, latencies, "
-          "slippage -0.01 vs the tick's mark", not probs, "; ".join(probs))
+          "slippage 0.00 vs the FILLING order's mark (r192)", not probs, "; ".join(probs))
 
 
 # ── T4 live walk across two calls; idle restarts the fire ───────────────────────────────────────────────────────────
@@ -506,7 +515,8 @@ def t7():
     ev = json.loads(r.get("entry_order_events") or "[]")
     ok = (r.get("entry_ladder_steps") == 1 and [e[1] for e in ev] == ["O7"] and r.get("entry_fill_ids") is None
           and r.get("entry_latency_ms") == 30000 and r.get("entry_submit_latency_ms") == 29000
-          and abs((r.get("entry_slippage") or 9) - (-0.02)) < 1e-9 and "order guard" in str(r.get("notes")))
+          and r.get("entry_slippage") is not None and abs(r.get("entry_slippage") - (-0.01)) < 1e-9   # r192: O7's mark
+          and "order guard" in str(r.get("notes")))
     check("T7 the order guard's late booking carries the walk's submit, 1 rung, the O7 event; no fill ids; fill = "
           "the booking instant (latency 30 000 ms, submit 29 000 ms)", ok,
           f"{ {k: r.get(k) for k in NEW} } notes {r.get('notes')}")
@@ -557,7 +567,8 @@ def t9():
 
         def place_exit_order(self, record, reason, mark_price=None):
             return XE.FillResult(confirmed=True, fill_price=4.10, order_id=self.oid,
-                                 detail="stub live fill" if self.oid else "paper simulated fill")
+                                 detail="stub live fill" if self.oid else "paper simulated fill",
+                                 fill_ids=(["XF-1", "XF-2"] if self.oid else None))   # r192 (REC.3)
     real = PM.get_exit_engine
     pm = PM.PositionManager(paper_trading=False)
     pm._trade_logger = tl
@@ -574,6 +585,8 @@ def t9():
     rb, rc = row("t9b"), row("t9c")
     if rb.get("status") != "closed" or rb.get("exit_order_id") != "X-77":
         probs.append(f"t9b {rb.get('status')} {rb.get('exit_order_id')}")
+    if json.loads(rb.get("exit_fill_ids") or "null") != ["XF-1", "XF-2"] or rc.get("exit_fill_ids") is not None:
+        probs.append(f"r192 exit_fill_ids t9b {rb.get('exit_fill_ids')} t9c {rc.get('exit_fill_ids')}")
     if rc.get("status") != "closed" or rc.get("exit_order_id") is not None:
         probs.append(f"t9c {rc.get('status')} {rc.get('exit_order_id')}")
     check("T9 exit_order_id: set_exit_order_id writes / refuses None and ''; the real _execute_exit writes the confirmed "

@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_ledger_parity.py  v5.0
+tests/check_ledger_parity.py  v5.1
+v5.1  2026-12-12  OTV5 r192 (REC.3) — r182 JOINS KNOWN_ROWLESS_CITATIONS (L3), the r316 / r226 case: r182 PRE.7 was cut on
+      2026-12-05, never landed, and re-cut as r191, whose GENESIS row names it ("re-cut ... from the unlanded r182
+      build"); the citation is the record of why the number is missing, not a lost row. L3 went red the moment r191's
+      row was appended (the lander checks before it appends - the v1.5 note). Every other assertion unchanged.
 v5.0  2026-10-25  OTV5 r7 (SPLIT.1) — HEADER RESET AT THE LINEAGE SPLIT. Every entry below this line is the predecessor's history (cited by its own prefix); from here each change to this file counts v5.1, v5.2, ...
 v1.6  2026-10-24  OTV5 r0 — A FRESH LEDGER HAS NO KNOWN HOLES. The two allow-lists (KNOWN_UNLANDED, KNOWN_ROWLESS_CITATIONS)
       named revision numbers of another ledger and would have excused real orphans at those numbers here; both are empty.
@@ -197,7 +201,9 @@ def main():
     # stale. r317's row says so by name, so the citation is the record of why
     # the number is missing rather than evidence of a lost row. §26: the
     # number is spent and does not come back.
-    KNOWN_ROWLESS_CITATIONS = set()  # v1.6: a fresh ledger
+    # ⚠️ OTV5 r182 JOINS THIS SET WHEN r191 LANDS, the r316 case again: r182 (PRE.7) was cut 2026-12-05 and never
+    # landed (the 12-07..12-11 freeze; r184-r190 landed past it), and was re-cut as r191, whose row says so by name.
+    KNOWN_ROWLESS_CITATIONS = {182}  # v1.6: a fresh ledger; v5.1 (r192): r182, cited by r191's row
     # 🔴 r317 — A CROSS-REPO CITATION IS NOT A CITATION OF THIS LEDGER.
     # otv4 rows routinely say "DOCS ONLY - DEV.5 FILED FOR dtp r305", naming a
     # day_trader_pro revision. `\br305\b` matched it, so L3 demanded an otv4

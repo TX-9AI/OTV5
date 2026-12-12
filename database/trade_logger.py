@@ -1,5 +1,11 @@
 """
-database/trade_logger.py  v5.13
+database/trade_logger.py  v5.14
+v5.14 2026-12-12  OTV5 r192 (REC.3; record only; REC-20261130-8 + REC-20261202-5 + REC-20261204-2) — ONE TRAILING COLUMN, exit_fill_ids TEXT (JSON list of the
+      confirmed live close's broker fill ids, every order of the close; NO DEFAULT: NULL = paper, an unread fill, a
+      row before r192), written by NEW set_exit_fill_ids from PositionManager._execute_exit. 122 -> 123 columns. The
+      order guard's late booking now fills entry_fill_ids (execution/order_guard v5.6), and entry_mark_at_fire /
+      entry_bid_at_fire / entry_ask_at_fire / entry_slippage now describe the ORDER THAT FILLED (its quote's mid and
+      bid / ask; execution/entry_engine v5.24), not the walk's first fire - no column change for those.
 v5.13 2026-12-04  OTV5 r181 (PAPER.1; REC-20261204-4) — ONE NEW TABLE, paper_orders (append-only, id AUTOINCREMENT): one
       row per PAPER order, entries and exits, written by execution/paper_fill.record through the new log_paper_order -
       ts, symbol, kind (entry / exit), strategy, option_symbol, trade_id (exits), reason, pricing (mark / ladder), side,
@@ -367,6 +373,7 @@ repo-wide v3.0 bump: Yahoo-Finance purge & data stream
 
 
 
+import json
 import logging
 import sqlite3
 from contextlib import contextmanager
@@ -736,6 +743,9 @@ class TradeLogger:
             ("entry_fill_ids",          "TEXT"),
             ("entry_order_events",      "TEXT"),
             ("exit_order_id",           "TEXT"),
+            # OTV5 r192 (REC.3; REC-20261130-8) — the confirmed live close's broker fill ids (JSON list), record only.
+            # NO DEFAULT: NULL = paper, unread, or a row before r192.
+            ("exit_fill_ids",           "TEXT"),
         ]
         _MIGRATION_ADDS = _MIGRATION_ADDS + list(self.EXTRA_ADDS)    # r57: empty on the trades store
         for col, definition in _MIGRATION_ADDS:
@@ -1265,6 +1275,24 @@ class TradeLogger:
                 return cur.rowcount > 0
         except Exception as exc:                             # noqa: BLE001
             logger.warning("exit_order_id write failed for %s: %s: %s", trade_id[:8], type(exc).__name__, exc)
+            return False
+
+    def set_exit_fill_ids(self, trade_id: str, fill_ids) -> bool:
+        """OTV5 r192 (REC.3) — the CONFIRMED live close's broker fill ids (FillResult.fill_ids) as a JSON list, record
+        only. Called by PositionManager._execute_exit after the close is booked; paper (None / empty) writes nothing.
+        True only when a row was updated; never raises."""
+        try:
+            ids = [str(x) for x in (fill_ids or []) if str(x).strip()]
+        except Exception:                                    # noqa: BLE001
+            return False
+        if not trade_id or not ids:
+            return False
+        try:
+            with self._db() as conn:
+                cur = conn.execute("UPDATE trades SET exit_fill_ids=? WHERE trade_id=?", (json.dumps(ids), trade_id))
+                return cur.rowcount > 0
+        except Exception as exc:                             # noqa: BLE001
+            logger.warning("exit_fill_ids write failed for %s: %s: %s", trade_id[:8], type(exc).__name__, exc)
             return False
 
     def update_fields(self, trade_id: str, **fields):

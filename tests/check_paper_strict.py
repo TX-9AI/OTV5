@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_paper_strict.py  v5.3
+tests/check_paper_strict.py  v5.4
+v5.4  2026-12-12  OTV5 r192 (REC.3; record only) — P4a RE-PINS EntryEngine._suspect_booking (its closure hands the
+      guard's fill ids to _book_fill) and execution/order_guard.py (_book_order puts the order's fill ids on the
+      booking). Every price, order, poll, cancel and return is unchanged (tests/check_record_fills.py F6).
 v5.3  2026-12-12  OTV5 r191 (PRE.7; record only) — P4a RE-PINS four live-path digests for r191's record-only hooks (the
       prepared-plan record's entry_rung / entry_fill): EntryEngine._place_single_leg (the walk id / quote record before
       each post, the fate after it; a ladder plan's live walk since r184), EntryEngine._walk_done (the record's walk ends with the ladder's),
@@ -333,7 +336,7 @@ LIVE_DIGESTS = {   # r179 f15ed5e: sha256(source)[:16]. A deliberate later LIVE 
     "EntryEngine._mark_quote": "9e71938277e4b48d",
     "EntryEngine._page_if_working": "40ccfbbf91fc28a9",
     "EntryEngine._place_single_leg": "ad0d3c66273c905e",    # r184 (LEAD.1) re-pin: a mark plan's entry -> _oneshot_entry; r191 (PRE.7): record only
-    "EntryEngine._suspect_booking": "a1e0391f48604276",
+    "EntryEngine._suspect_booking": "1889633ecec26eeb",   # r192 (REC.3): record only (the guard's fill ids)
     "EntryEngine._walk_done": "f7533575f3fc2230",   # r191 (PRE.7): record only
     "EntryEngine._walk_price": "bd4f6e3bece0b396",
     "EntryEngine._walk_refused": "2a45250e4165c703",
@@ -356,7 +359,7 @@ LIVE_DIGESTS = {   # r179 f15ed5e: sha256(source)[:16]. A deliberate later LIVE 
     "execution/ladder_registry.py": "2ded5d4517b99793",
     "execution/mark_order.py": "6e81cc4cf8139fb7",           # r184 (LEAD.1) re-pin: stream_epoch = known_through
     "execution/order_confirm.py": "ac2f9389d6f80f24",   # r191 (PRE.7): record only
-    "execution/order_guard.py": "01012fdaa681c9a1",   # r191 (PRE.7): record only
+    "execution/order_guard.py": "b21a134e760dc671",   # r191 (PRE.7) + r192 (REC.3): record only
     "execution/tick_size.py": "5a92b2650cc24b77",
 }
 _DIG_FUNCS = {
