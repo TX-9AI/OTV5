@@ -1,5 +1,9 @@
 """
-execution/order_guard.py  v5.4
+execution/order_guard.py  v5.5
+v5.5  2026-12-12  OTV5 r191 (PRE.7; record only) — _book_order hands utils/preempt_record.fill_row each fill of the
+      suspect order it is about to book (contract v1.1b s5.2: the guard writes the fills it books later, read off the
+      order it already holds - no broker call), with the posting rung's walk id / rung from the booking dict, or NULL
+      for a lost post's order (it cannot be tied to one posted rung). Wrapped; booking, blocks and pages unchanged.
 v5.4  2026-11-20  OTV5 r135 (GUARD.1; the live-readiness audit 2026-11-20 C3 + I3, live only) — NO SECOND OPENING ORDER
       WHILE AN EARLIER ONE'S FATE IS UNKNOWN, AND THE UNKNOWN IS RESOLVED ON THE NEXT TICK, NOT AT THE 10-MINUTE ADOPT
       SLOT. The suspects were held per INTENT (one contract), so once r133's freeze went idle (45 s) Runaway or the Hunt
@@ -506,6 +510,16 @@ def _book_order(key: str, s: dict, oid: str, order) -> bool:
                          s["what"], oid)
             return False
         qty, price = got
+        try:                                                    # r191 (PRE.7): record only - the fills being booked
+            from utils import preempt_record as _PR
+            from execution.order_confirm import _rec_seen
+            _lost = bool(s.get("lost"))
+            _fr = {"fills": [], "_ids": set()}
+            _rec_seen(_fr, order, b.get("basis") or [], time.time())
+            for _f in _fr["fills"]:
+                _PR.fill_row(None if _lost else b.get("rec_walk_id"), None if _lost else b.get("rec_rung"), oid, _f)
+        except Exception:                                       # noqa: BLE001
+            pass
         rec = b["fn"](price, qty, oid)
         if not rec:
             return False

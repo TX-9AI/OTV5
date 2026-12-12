@@ -1,5 +1,10 @@
 """
-strategy/runaway_continuation.py  v5.5
+strategy/runaway_continuation.py  v5.6
+v5.6  2026-12-12  OTV5 r191 (PRE.7; record only) — gamma_leverage_pick takes a record-only out-param `rec` (beside
+      `note`): when given a dict it receives first_otm_strike, runner_up_strike and runner_up_score (the second of the
+      pool the winner was ranked in, by the same key; None with no second candidate or no OTM strike) for the
+      prepared-plan record's cand_pick_json (contract v1.1b s2.1). The return value and every selection are
+      byte-unchanged; no caller but the record passes it.
 v5.5  2026-10-25  OTV5 r7 (SPLIT.1) — HEADER RESET AT THE LINEAGE SPLIT. Every entry below this line is the predecessor's history (cited by its own prefix); from here each change to this file counts v5.1, v5.2, ... (v5.0 was already spent by this file's own history, so the reset lands at v5.5.)
 v5.4  2026-10-18  OTV4TEST r289 (RUN.9, MIRROR OF otv4 r492 0bd66e9) — THE FALLBACK STRIKE IS THE FIRST OTM OR NOTHING.
       gamma_leverage_pick's "else the first OTM strike" took the nearest SURVIVOR of the filters (mainline UNH
@@ -405,7 +410,8 @@ def break_last_exit(direction: str, boundary, session_date=None):
 
 
 def gamma_leverage_pick(contracts, direction: str, spot: float, run: float,
-                        floor_pct: float = 0.20, note: Optional[list] = None):
+                        floor_pct: float = 0.20, note: Optional[list] = None,
+                        rec: Optional[dict] = None):
     """THE STRIKE GAMMA PAYS MOST OVER THE MOVE'S OWN INTENSITY.
 
     Operator, 2026-08-27: *"Make gamma do the heavy lifting. Try to get just
@@ -467,6 +473,12 @@ def gamma_leverage_pick(contracts, direction: str, spot: float, run: float,
         dist = abs(k - spot)
         gain = d * run + 0.5 * g * run * run
         cands.append((gain / prem, -dist, dist, c))
+    if rec is not None:                     # r191 (PRE.7): record only - the return below is unchanged
+        try:
+            rec["first_otm_strike"] = float(first_otm.strike) if first_otm is not None else None
+            rec["runner_up_strike"] = rec["runner_up_score"] = None
+        except Exception:                   # noqa: BLE001
+            pass
     if not cands:
         return None, 0.0, 0, spread_rejected
     inside = [x for x in cands if x[2] <= run]
@@ -486,6 +498,12 @@ def gamma_leverage_pick(contracts, direction: str, spot: float, run: float,
                     f"({near[2]:.2f} out) - not reachable, not traded")
             return None, 0.0, len(cands), spread_rejected
     best = max(pool, key=lambda x: (x[0], x[1]))
+    if rec is not None and len(pool) > 1:   # r191 (PRE.7): record only - the runner-up of the same ranking
+        try:
+            ru = sorted(pool, key=lambda x: (x[0], x[1]), reverse=True)[1]
+            rec["runner_up_strike"], rec["runner_up_score"] = float(ru[3].strike), float(ru[0])
+        except Exception:                   # noqa: BLE001
+            pass
     return best[3], best[0], len(cands), spread_rejected
 
 

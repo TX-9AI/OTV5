@@ -1,5 +1,15 @@
 """
-warehouse/s3_push.py  v5.12
+warehouse/s3_push.py  v5.13
+v5.13 2026-12-12  OTV5 r191 (PRE.7; record only) — A "rowid_series" STAGE right after "derived" (before "shadow", the
+      standing push-order rule) ships derived_store.db's prepared-plan record tables (ROWID_TABLES: prepared_plan_tick,
+      bar_outcome, entry_rung, entry_fill; utils/preempt_record) by a ROWID HIGH-WATER CURSOR (push_rowid: WHERE rowid >
+      ? ORDER BY rowid LIMIT ?), each object filed under raw/<table>/dt=<ET day of its rows' own ts_epoch>/sym=<own>/
+      (WH.20), the batch split at every ET day. Rows are never updated, so the cursor is exact and a tie on ts_epoch
+      can never skip a row (push_series' `ts_epoch > ?` would; push_derived re-hashes and files by push day). Ledger
+      dseries_ledger.json: `pseries|<table>` = the rowid cursor, `pseries_ts|<table>` = the newest ts_epoch shipped
+      (the --verify drain's debt and the purge clamp read it); a cursor above the table's MAX(rowid) restarts at 0
+      (an idempotent re-push: the key carries the rows' hash). The allow-list drops foreign rows before any PUT.
+      Readers fold versions on (symbol, the table's natural key) keeping the newest pushed_at_utc (CTL-0031).
 v5.12 2026-12-04  OTV5 r181 (PAPER.1) — a "paper_orders" stage right after "circuit_breaker": push_table ships trades.db
       paper_orders (one row per paper order and its strict-fill outcome, execution/paper_fill) as datatype paper_order,
       ts column "ts", the same per-row content-hash ledger as circuit_breaker_events. A store without the table (a
@@ -1210,6 +1220,10 @@ DERIVED_SERIES_TABLES = ("fork_series", "indicator_series", "surface_series",
                          "character_axis_sample",
                          "tick_series", "marks_read_series")     # r179 (LOG.4): utils/predict_log, record only
 
+# r191 (PRE.7) — the prepared-plan record (utils/preempt_record): append-only, never updated, shipped by rowid.
+ROWID_TABLES = ("prepared_plan_tick", "bar_outcome", "entry_rung", "entry_fill")
+ROWID_BATCH_ROWS = 5000
+
 DERIVED_TABLES = ("fire_snapshot", "strategy_note", "plan_ledger",
                   "plan_tick", "plan_check",
                   "gate_disposition", "character_ledger", "level_ledger",
@@ -1585,6 +1599,83 @@ def push_series(s3, bucket, db_path, ledger, me, counters=None,
     return pushed, failed
 
 
+def push_rowid(s3, bucket, db_path, ledger, me, counters=None, tables=None, ns="pseries", max_batches=20):
+    """r191 (PRE.7) — append-only tables by a rowid high-water cursor. -> (pushed, failed).
+
+    Per table, batches of ROWID_BATCH_ROWS rows `WHERE rowid > cursor ORDER BY rowid`; each batch is split at every
+    ET day of its rows' own ts_epoch (an unreadable one files under the push day, never dropped) and each group is one
+    object raw/<table>/dt=<day>/sym=<me>/<top rowid>-<sha16>.json. The cursor advances only when every group of the
+    batch landed (put_and_verify). Foreign rows are dropped before any PUT and the cursor still passes them."""
+    pushed = failed = 0
+    try:
+        con = sqlite3.connect("file:%s?mode=ro" % db_path, uri=True, timeout=5)
+        con.row_factory = sqlite3.Row
+    except Exception:
+        return 0, 0
+    push_day = datetime.now(ZoneInfo("America/New_York")).date().isoformat()
+    for table in (ROWID_TABLES if tables is None else tables):
+        lk, tk = "%s|%s" % (ns, table), "%s_ts|%s" % (ns, table)
+        for _ in range(max(1, int(max_batches))):
+            try:
+                cur = int(ledger.get(lk, 0) or 0)
+            except (TypeError, ValueError):
+                cur = 0
+            try:
+                mx = con.execute("SELECT MAX(rowid) FROM %s" % table).fetchone()[0]
+            except Exception:
+                break                    # table absent on this store
+            if mx is None:
+                break
+            if cur > int(mx):            # the table was emptied and refilled: start over (idempotent keys)
+                print("s3_push: %s cursor %d above MAX(rowid) %d - restarting at 0" % (table, cur, int(mx)), flush=True)
+                cur = 0
+                ledger[lk] = 0
+            rows = [dict(r) for r in con.execute(
+                "SELECT rowid AS _rid, * FROM %s WHERE rowid > ? ORDER BY rowid LIMIT ?" % table,
+                (cur, ROWID_BATCH_ROWS))]
+            if not rows:
+                break
+            top = int(rows[-1]["_rid"])
+            top_ts = max([float(r.get("ts_epoch") or 0) for r in rows] + [float(ledger.get(tk, 0) or 0)])
+            keep = [r for r in rows if allowed_symbol(_row_symbol(r), me)]
+            if len(keep) != len(rows):
+                _drop(table, len(rows) - len(keep))
+            groups = {}
+            for r in keep:
+                try:
+                    d = datetime.fromtimestamp(float(r["ts_epoch"]), ZoneInfo("America/New_York")).date().isoformat()
+                except (TypeError, ValueError, OSError, OverflowError, KeyError):
+                    d = push_day
+                groups.setdefault(d, []).append(r)
+            ok = True
+            for d in sorted(groups):
+                grp = groups[d]
+                sha = _sha256(_canon(grp))
+                body = _wrap(table, grp, me or "UNKNOWN", d, {"n_rows": len(grp), "rid_from": int(grp[0]["_rid"]),
+                                                              "rid_to": int(grp[-1]["_rid"])})
+                key = "%s/%s/dt=%s/sym=%s/%d-%s.json" % (PREFIX, table, d, me or "UNKNOWN", int(grp[-1]["_rid"]),
+                                                         sha[:16])
+                if put_and_verify(s3, bucket, key, body, counters):
+                    pushed += 1
+                else:
+                    failed += 1
+                    ok = False
+                    break
+            if not ok:
+                break
+            ledger[lk] = top
+            ledger[tk] = top_ts
+            if len(rows) < ROWID_BATCH_ROWS:
+                break
+    con.close()
+    return pushed, failed
+
+
+def rowid_targets(db_path, tables):
+    """{table: MAX(ts_epoch)} now — what a drain owes for the rowid tables (compared with `pseries_ts|<table>`)."""
+    return series_targets(db_path, tables)
+
+
 def series_targets(db_path, tables):
     """{table: MAX(ts_epoch)} now — what a drain owes. Tables absent or empty are left out."""
     out = {}
@@ -1859,7 +1950,8 @@ def main(argv=None) -> int:
         _owed = []
         if do_verify:
             _owed = [("series", series_targets(FEED_DB, SERIES_TABLES)),
-                     ("dseries", series_targets(DERIVED_DB, DERIVED_SERIES_TABLES))]
+                     ("dseries", series_targets(DERIVED_DB, DERIVED_SERIES_TABLES)),
+                     ("pseries_ts", rowid_targets(DERIVED_DB, ROWID_TABLES))]     # r191 (PRE.7)
 
         eod_items = []
         try:
@@ -1906,6 +1998,8 @@ def main(argv=None) -> int:
                 tables=DERIVED_SERIES_TABLES, ns="dseries", deadline=_series_deadline())),
             # r20 PUSH.1 — opened inside the stage, so a ledger that cannot open fails THIS stage only.
             ("derived", lambda: _derived_stage(s3, me, counters)),
+            # r191 (PRE.7): the prepared-plan record, by rowid (after "derived", before "shadow")
+            ("rowid_series", lambda: push_rowid(s3, BUCKET, DERIVED_DB, ds_ledger, me, counters)),
             ("liquidity_ledger", lambda: push_whole_files(
                 s3, BUCKET, discover(LIQ_ROOT, ".json"), "liquidity_ledger",
                 misc, counters, me=me)),
@@ -1968,7 +2062,7 @@ def main(argv=None) -> int:
                 ds_ledger = load_ledger(DSERIES_LEDGER)
             _lags = []
             for _ns, _tg in _owed:
-                _led = c_ledger if _ns == "series" else ds_ledger
+                _led = c_ledger if _ns == "series" else ds_ledger      # r191: pseries_ts lives in ds_ledger too
                 for _t, _l in sorted(series_lag(_tg, _led, _ns).items()):
                     _lags.append(("%s|%s" % (_ns, _t), _l))
             _max_lag = max([_l for _n, _l in _lags] or [0.0])

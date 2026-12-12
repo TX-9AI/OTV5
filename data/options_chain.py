@@ -1,5 +1,13 @@
 """
-data/options_chain.py  v5.4
+data/options_chain.py  v5.5
+v5.5  2026-12-12  OTV5 r191 (PRE.7; record only) — THE READ THAT FED THE DECISION KEEPS ITS FEED-SIDE COLUMNS (contract
+      v1.1b s2.2 P6 (d)). Once chain_marks carries the r191 record columns (candle_feed v5.14, after its restart),
+      _read_marks' SELECT also returns them; the decision path still sees exactly the nine r147 columns per row (each
+      row sliced back to them), so the floor, every quote, greek, mark, store epoch and return are unchanged. The full
+      rows of that same SELECT are left on the fetcher (_marks_rec, _marks_rec_layout) and fetch_chain copies them onto
+      the chain it builds (chain._rec_rows / _rec_layout) for utils/preempt_record. Before the restart (columns
+      absent, re-checked at most once a minute by PRAGMA) the SELECT is the r147 text byte for byte; an extended SELECT
+      that raises falls back to it at once. Nothing decides on the new values.
 v5.4  2026-12-04  OTV5 r179 (LOG.4; record only) — EVERY chain_marks READ IS RECORDED (REC-20261204-1). _read_marks hands its read epoch, the store epoch, the rows the SELECT returned and the symbols asked to utils/predict_log.marks_read (one buffered marks_read_series row, tagged with the tick in progress; wrapped). The SELECT, the floor, every quote, greek and return are unchanged; nothing decides on it.
 v5.3  2026-11-22  OTV5 r147 (QTIME.1; record only) — THE CHAIN SAYS WHEN ITS QUOTES WERE READ. OptionsChain gains marks_read_epoch (the clock _read_marks already reads for its OT_CHAIN_STALE_S floor, now kept) and marks_store_epoch (the newest updated_epoch among the chain_marks rows that same SELECT returned: the store's refresh point, no second read); _read_marks leaves both on the fetcher (_marks_read) and fetch_chain copies them onto the chain it builds (0.0 unknown). The rows read, the floor, every quote, greek and mark, and every return are unchanged; nothing decides on the new fields (utils/tick_reads records them).
 v5.2  2026-11-21  OTV5 r139 (EXIT.17; the live exit polling audit 2026-11-21 S3) — OptionContract.quote_epoch: _read_marks carries each chain_marks row's updated_epoch on its quote and _apply_market_data puts it on the contract (0.0 unknown), so a live close can measure the quote's own age. Every other field, the 120 s OT_CHAIN_STALE_S refusal and the mark rule are unchanged.
@@ -198,6 +206,8 @@ class OptionsChain:
     puts:           List[OptionContract] = field(default_factory=list)
     marks_read_epoch:  float = 0.0   # r147 (QTIME.1): when chain_marks was read for this chain; 0 unknown
     marks_store_epoch: float = 0.0   # r147 (QTIME.1): the newest updated_epoch among the rows that read returned; 0 unknown
+    _rec_rows: Optional[dict] = field(default=None, repr=False, compare=False)   # r191 (PRE.7): that read's full rows
+    _rec_layout: tuple = field(default=(), repr=False, compare=False)            # r191 (PRE.7): their column names
 
     @property
     def atm_iv(self) -> float:
@@ -235,6 +245,13 @@ class OptionsChain:
         except Exception:                                       # noqa: BLE001
             return 0.0
 
+
+
+# r191 (PRE.7; record only) — the r147 columns, and the same SELECT with the feed-side record columns appended.
+_BASE_LAYOUT = ("streamer_symbol", "bid", "ask", "delta", "gamma", "theta", "vega", "iv", "updated_epoch")
+_REC_LAYOUT = _BASE_LAYOUT + ("q_rx", "q_event_time", "q_seq", "bid_time", "ask_time", "bid_size", "ask_size", "g_rx",
+                              "g_time", "bid_present", "ask_present")
+_REC_SELECT = ("SELECT " + ", ".join(_REC_LAYOUT) + " FROM chain_marks WHERE updated_epoch >= ?")
 
 
 def _store_epoch(rows) -> float:
@@ -415,11 +432,13 @@ class OptionsChainFetcher:
                                "interest this cycle", _oie)
 
             _reads = (0.0, 0.0)                                 # r147 (QTIME.1): this chain's own read
+            _rec = (None, ())                                   # r191 (PRE.7): that read's full rows, record only
             if streamer_syms:
                 greeks_map, quote_map = self._fetch_greeks_and_quotes(
                     session, streamer_syms, expiry=today_str
                 )
                 _reads = getattr(self, "_marks_read", (0.0, 0.0))
+                _rec = (getattr(self, "_marks_rec", None), getattr(self, "_marks_rec_layout", ()))   # r191 (PRE.7)
                 self._apply_market_data(calls_raw, greeks_map, quote_map)
                 self._apply_market_data(puts_raw,  greeks_map, quote_map)
 
@@ -434,6 +453,7 @@ class OptionsChainFetcher:
                 puts       = puts_raw,
             )
             chain.marks_read_epoch, chain.marks_store_epoch = _reads    # r147 (QTIME.1): record only
+            chain._rec_rows, chain._rec_layout = _rec                   # r191 (PRE.7): record only
 
             # Populate spot_price from ATM call (nearest delta to 0.50)
             liquid_calls = [c for c in chain.calls if c.delta > 0 and c.mark > 0]
@@ -631,10 +651,24 @@ class OptionsChainFetcher:
         try:
             _read_at = time.time()                              # r147: the floor's own clock, kept
             floor = _read_at - OT_CHAIN_STALE_S
-            cur = self._ro_conn().execute(
-                "SELECT streamer_symbol, bid, ask, delta, gamma, theta, vega, iv,"
-                " updated_epoch FROM chain_marks WHERE updated_epoch >= ?", (floor,))
-            rows = {r[0]: r for r in cur.fetchall()}
+            _ext, cur = self._rec_cols_ok(), None               # r191 (PRE.7): record only
+            if _ext:
+                try:
+                    cur = self._ro_conn().execute(_REC_SELECT, (floor,))
+                except Exception:                               # noqa: BLE001
+                    self._rec_ext, cur = False, None
+            if cur is None:
+                _ext = False
+                cur = self._ro_conn().execute(
+                    "SELECT streamer_symbol, bid, ask, delta, gamma, theta, vega, iv,"
+                    " updated_epoch FROM chain_marks WHERE updated_epoch >= ?", (floor,))
+            _all = cur.fetchall()
+            rows = {r[0]: (r[:9] if _ext else r) for r in _all}
+            try:                                                # r191 (PRE.7): the same SELECT's rows, record only
+                self._marks_rec = {r[0]: r for r in _all}
+                self._marks_rec_layout = _REC_LAYOUT if _ext else _BASE_LAYOUT
+            except Exception:                                   # noqa: BLE001
+                pass
             self._marks_read = (_read_at, _store_epoch(rows))  # r147 (QTIME.1): record only
             try:                                                # r179 (LOG.4): record only - every chain_marks read
                 from utils import predict_log as _pl
@@ -666,6 +700,22 @@ class OptionsChainFetcher:
                     event_symbol=sym, delta=delta or 0.0, gamma=gamma or 0.0,
                     theta=theta or 0.0, vega=vega or 0.0, volatility=iv or 0.0)
         return greeks_map, quote_map
+
+    def _rec_cols_ok(self) -> bool:
+        """r191 (PRE.7; record only) — does chain_marks carry the record columns? True once seen (sticky); while absent
+        re-checked at most once every 60 s (one PRAGMA). Never raises (False)."""
+        try:
+            if getattr(self, "_rec_ext", None) is True:
+                return True
+            now = time.monotonic()
+            if now - float(getattr(self, "_rec_ext_at", -1e9)) < 60.0:
+                return False
+            self._rec_ext_at = now
+            cols = {r[1] for r in self._ro_conn().execute("PRAGMA table_info(chain_marks)").fetchall()}
+            self._rec_ext = all(c in cols for c in _REC_LAYOUT[9:])
+            return self._rec_ext
+        except Exception:                                       # noqa: BLE001
+            return False
 
     def _in_bootstrap(self) -> bool:
         """True during the grace window right after publishing a new sub set —

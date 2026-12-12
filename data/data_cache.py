@@ -1,5 +1,9 @@
 """
-data/data_cache.py  v5.0
+data/data_cache.py  v5.1
+v5.1  2026-12-12  OTV5 r191 (PRE.7; record only) — get_price keeps where the price it returns came from: a fresh
+      fetch_quote copies market_data.LAST_QUOTE; a reuse inside the 5 s window reads src "cache" with the rx of the
+      read it reused (contract v1.1b s2.5); price_src() hands it to main.run_analysis for the prepared-plan record.
+      The price returned, the 5 s rule and every refresh are unchanged.
 v5.0  2026-10-25  OTV5 r7 (SPLIT.1) — HEADER RESET AT THE LINEAGE SPLIT. Every entry below this line is the predecessor's history (cited by its own prefix); from here each change to this file counts v5.1, v5.2, ...
 Short-lived cache in front of the store.
 
@@ -51,6 +55,8 @@ class DataCache:
         self._fetched_at: Dict[str, float]   = {}
         self._last_price: Optional[float]    = None
         self._price_fetched_at: float        = 0
+        self._price_src: dict                = {}     # r191 (PRE.7): record only
+        self._price_src_now: dict            = {}     # r191 (PRE.7): this get_price call's answer
 
     def get(self, timeframe: str) -> Optional[pd.DataFrame]:
         """Return cached candles for timeframe, refreshing if stale. Returns
@@ -79,12 +85,30 @@ class DataCache:
     def get_price(self) -> Optional[float]:
         """Return current underlying price, refreshing if stale."""
         age = time.time() - self._price_fetched_at
+        _fresh = False                                          # r191 (PRE.7): record only
         if age > 5 or self._last_price is None:
             price = fetch_quote(self.symbol)
             if price:
                 self._last_price     = price
                 self._price_fetched_at = time.time()
+                _fresh = True
+        try:                                                    # r191 (PRE.7): record only, never raises
+            if _fresh:
+                from data import market_data as _md
+                self._price_src = dict(getattr(_md, "LAST_QUOTE", {}) or {})
+                self._price_src_now = dict(self._price_src)
+            else:
+                self._price_src_now = {"src": "cache", "rx": self._price_src.get("rx"), "price": self._last_price}
+        except Exception:                                       # noqa: BLE001
+            self._price_src_now = {}
         return self._last_price
+
+    def price_src(self) -> dict:
+        """r191 (PRE.7; record only) — {"src", "rx", "price"} of the last get_price answer."""
+        try:
+            return dict(self._price_src_now or {})
+        except Exception:                                       # noqa: BLE001
+            return {}
 
     def _refresh(self, timeframe: str):
         """Fetch fresh candles for a single timeframe."""

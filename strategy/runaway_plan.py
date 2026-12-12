@@ -1,5 +1,11 @@
 """
-strategy/runaway_plan.py  v5.3
+strategy/runaway_plan.py  v5.4
+v5.4  2026-12-12  OTV5 r191 (PRE.7; record only) — THE PREPARED-PLAN RECORD'S HOOKS (contract v1.1b s2, s4). prepare()
+      hands utils/preempt_record.note_prepare the tick, the preparation and its references (orb, price, chain, df_1m,
+      the break's frozen-band key) right after the tick opens, and nothing else; on a tick that runs the pick it keeps
+      the pick's return and gamma_leverage_pick's record-only out-param on the tick (t._rec_pick). _measure is split:
+      _measure_compute (the same measurement, writes nothing) + _measure (freezes and logs exactly as before), so the
+      record's provisional band before acceptance never writes _frozen (s2.1). Every verdict, check and value unchanged.
 v5.3  2026-12-04  OTV5 r178 (MARK.2) — PRICING = "mark": this plan's entries AND exits (every exit reason, the stops
       included) are RAPID MARK ORDERS (execution/mark_order): the current mark of a quote under 2 s old, snapped toward
       the fill side, a 2 s rest, cancel, re-post at the new mark; no opener rung, no better-than-mark rung, no bid or
@@ -193,6 +199,15 @@ class RunawayPlan:
     def _measure(self, key, orb, df_1m, direction, now=None):
         if key in self._frozen:
             return self._frozen[key]
+        out = self._measure_compute(orb, df_1m, direction, now=now)
+        self._frozen[key] = out
+        logger.info("[runaway-plan] strength FROZEN for %s: %s -> band %.1fx (%s)",
+                    key, out["strength"], out["band"], out["reason"] or "ok")
+        return out
+
+    @staticmethod
+    def _measure_compute(orb, df_1m, direction, now=None):
+        """r191 (PRE.7) — _measure's measurement, writing nothing (the record's provisional band uses it too)."""
         out = {"strength": None, "pace": None, "acceptance": None, "band": BAND_NORMAL,
                "reason": ""}
         try:
@@ -215,9 +230,6 @@ class RunawayPlan:
         except Exception as exc:                                # noqa: BLE001
             out["reason"] = f"measure failed: {exc}"
         out["band"] = band_for(out["strength"])
-        self._frozen[key] = out
-        logger.info("[runaway-plan] strength FROZEN for %s: %s -> band %.1fx (%s)",
-                    key, out["strength"], out["band"], out["reason"] or "ok")
         return out
 
     # ── re-validation on actual, after any exit ─────────────────────────
@@ -276,6 +288,13 @@ class RunawayPlan:
                 df_1m=None, participation=None) -> RunawayPreparation:
         t = self.planner.tick(price_now)
         prep = RunawayPreparation(t)
+        _rec_refs = {"orb": orb, "price_now": price_now, "now_et": now_et, "chain": chain, "df_1m": df_1m,
+                     "plan_obj": self}
+        try:                                                    # r191 (PRE.7): record only - references, nothing else
+            from utils import preempt_record as _PR
+            _PR.note_prepare(self.name, t, prep, _rec_refs)
+        except Exception:                                       # noqa: BLE001
+            pass
 
         # window — outside it, observe only (one dormant row on the transition)
         hm = _hm(now_et)
@@ -287,6 +306,7 @@ class RunawayPlan:
         if hm is not None and hm >= _cutoff_hm() and not _obs:
             t.dormant("entry_window", f"past the {CUTOFF_ET} ET debit cutoff — observing only")
             return prep
+        _rec_refs["obs"] = _obs                                 # r191 (PRE.7): OBS.1 ticks are not recorded
         if _obs:
             t.note(f"LOG-ONLY - past the {CUTOFF_ET} ET entry end: observed, recorded, never executed (OBS.1)")
         if hm is not None and hm < tuple(WINDOW_OPEN_ET):
@@ -346,6 +366,7 @@ class RunawayPlan:
         except Exception:                                       # noqa: BLE001
             _sess = None
         last = break_last_exit(direction, prep.boundary, _sess)
+        _rec_refs["frozen_key"] = (key, last if isinstance(last, float) else None)   # r191 (PRE.7): record only
         why_not = self._revalidate(key, prep.tp50, direction, df_1m, last, now=now_et)
         t.check("break_finished", prep.boundary, not why_not)
         if why_not:
@@ -416,9 +437,12 @@ class RunawayPlan:
         else:
             contracts = chain.calls if prep.side == "call" else chain.puts
             why_none: list = []
+            _rec_out: dict = {}                                 # r191 (PRE.7): record-only out-param
             c, lev, n, spread_rej = gamma_leverage_pick(
                 contracts, direction, price_now, run * prep.band, floor_pct=MAX_LOSS_PCT,
-                note=why_none)
+                note=why_none, rec=_rec_out)
+            t._rec_pick = {"c": c, "lev": lev, "n": n, "sr": spread_rej, "why": list(why_none), "rec": _rec_out,
+                           "run": run, "band": prep.band}       # r191 (PRE.7): record only
             t.check("considered", n, n > 0)
             t.check("spread_rejected", spread_rej, None)
             if c is None and why_none:                     # r289 / RUN.9 (mirror of r492)

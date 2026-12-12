@@ -1,5 +1,18 @@
 """
-data/candle_feed.py  v5.13
+data/candle_feed.py  v5.14
+v5.14 2026-12-12  OTV5 r191 (PRE.7; record only) — THE FEED-SIDE COLUMNS OF THE PREPARED-PLAN RECORD (contract v1.1b
+      s2.2 "Feed change", CTL-0023 P6). chain_marks gains q_rx, q_event_time, q_seq, bid_time, ask_time, bid_size,
+      ask_size, g_rx, g_time, bid_present, ask_present (an in-place ALTER for an old store; old rows read NULL).
+      _on_quote / _on_greeks keep each event's receipt clock (the `now` its bid / ask carry; the greeks row's own
+      time), its event times, sequence and sizes, and bid_present / ask_present (1 when the SDK side is not None and
+      finite, else 0) in two record buffers beside the existing ones; _flush writes them AFTER the two existing upserts,
+      inside the same transaction, as one UPDATE per symbol that sets only the new columns (FeedStore
+      update_chain_marks_rec, never raising into the flush). The existing chain_marks statements, their values
+      (bid / ask still 0 for an absent side), updated_epoch and every reader are byte-unchanged. No new subscription and
+      no broker call; the new columns appear after a candle-feed.service restart (the bake). On r184's 0.25 s quote
+      lattice the quote record columns are written by _flush_marks_rec from BOTH _flush_marks and _flush (right after
+      the quote upsert, same transaction), so a row's q_rx / sizes describe the bid / ask it holds; the greeks' g_rx /
+      g_time stay on the 2 s flush with the greeks.
 v5.13 2026-12-10  OTV5 r184 (LEAD.1) — chain_marks QUOTES ARE WRITTEN EVERY MARKS_INTERVAL_S (0.25 s), NOT ONLY ON THE 2 s
       FLUSH, AND A GREEKS EVENT NO LONGER STAMPS THE QUOTE'S TIME. QUOTE_STALENESS_20261210: the newest row a read saw was
       1.2-1.5 s old at the median and 2.0-2.6 s at p90 - our own 2 s flush, not the upstream ~1.5 s lattice. The run loop
@@ -492,6 +505,19 @@ from analysis import opening_tape                                    # v5.9 (r74
 from data.tasty_client import get_session, get_loop
 
 logger = logging.getLogger(__name__)
+
+# r191 (PRE.7; record only) — chain_marks' feed-side record columns (contract v1.1b s2.2 "Feed change"), in order.
+CHAIN_MARKS_REC_COLS = (("q_rx", "REAL"), ("q_event_time", "REAL"), ("q_seq", "INTEGER"), ("bid_time", "REAL"),
+                        ("ask_time", "REAL"), ("bid_size", "REAL"), ("ask_size", "REAL"), ("g_rx", "REAL"),
+                        ("g_time", "REAL"), ("bid_present", "INTEGER"), ("ask_present", "INTEGER"))
+
+
+def _present(v) -> int:
+    """r191 (PRE.7; CTL-0023 P6): 1 when the SDK quote side is not None and finite, else 0. Record only."""
+    try:
+        return 1 if v is not None and math.isfinite(float(v)) else 0
+    except (TypeError, ValueError, OverflowError):
+        return 0
 
 # ── Poison-candle sanity window (v3.2) ────────────────────────────────────────
 # Any candle timestamp outside this window is junk. The observed failure is the
@@ -1763,6 +1789,15 @@ class FeedStore:
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 start_epoch REAL NOT NULL, n_quotes INTEGER
             );""")
+        # r191 (PRE.7; record only) — the prepared-plan record's feed-side columns, added in place; the nine above are
+        # unchanged and every existing statement names its own columns. Old rows read NULL.
+        try:
+            _have = {r[1] for r in self.conn.execute("PRAGMA table_info(chain_marks)").fetchall()}
+            for _c, _t in CHAIN_MARKS_REC_COLS:
+                if _c not in _have:
+                    self.conn.execute("ALTER TABLE chain_marks ADD COLUMN %s %s" % (_c, _t))
+        except Exception as _exc:                               # noqa: BLE001
+            logger.warning("chain_marks record columns not added (%s) - the record reads NULL", _exc)
 
         # ── 🔴 THE MANIFOLD (2026-08-22) — FULL-FIDELITY SERIES HOMES ────────
         # Operator's governing rule: **STOP DISCARDING INFORMATION.** See
@@ -2138,6 +2173,26 @@ class FeedStore:
                 "bid=excluded.bid, ask=excluded.ask, "
                 "updated_epoch=excluded.updated_epoch", rows)
 
+    def update_chain_marks_rec(self, qrows, grows) -> int:
+        """r191 (PRE.7; record only) — the feed-side record columns, after the two upserts, inside the same
+        transaction. qrows: (q_rx, q_event_time, q_seq, bid_time, ask_time, bid_size, ask_size, bid_present,
+        ask_present, sym); grows: (g_rx, g_time, sym). Sets only the new columns. Never raises."""
+        n = 0
+        try:
+            with self._lock:
+                if qrows:
+                    self.conn.executemany(
+                        "UPDATE chain_marks SET q_rx=?, q_event_time=?, q_seq=?, bid_time=?, ask_time=?, bid_size=?,"
+                        " ask_size=?, bid_present=?, ask_present=? WHERE streamer_symbol=?", qrows)
+                    n += len(qrows)
+                if grows:
+                    self.conn.executemany("UPDATE chain_marks SET g_rx=?, g_time=? WHERE streamer_symbol=?", grows)
+                    n += len(grows)
+        except Exception as exc:                                # noqa: BLE001
+            logger.debug("chain_marks record columns not written: %s", exc)
+            return 0
+        return n
+
     def upsert_chain_greeks(self, rows):
         """rows: (streamer_symbol, delta, gamma, theta, vega, iv, epoch) —
         preserves quote columns."""
@@ -2419,6 +2474,8 @@ class CandleFeed:
         self._chain_subscribed: set = set()
         self._quotes_buf: Dict[str, tuple] = {}    # sym -> (sym,bid,ask,epoch)
         self._greeks_buf: Dict[str, tuple] = {}    # sym -> (sym,d,g,t,v,iv,epoch)
+        self._quotes_rec_buf: Dict[str, tuple] = {}   # r191 (PRE.7): sym -> the record columns of the newest quote
+        self._greeks_rec_buf: Dict[str, tuple] = {}   # r191 (PRE.7): sym -> (g_rx, g_time, sym)
         # MANIFOLD (2026-08-22) — LISTS, not dicts. The two buffers above are
         # keyed by symbol precisely so the newest tick REPLACES the previous
         # one; that is correct for a current-value cache and fatal for history.
@@ -2645,6 +2702,14 @@ class CandleFeed:
                 return float(v) if v is not None else None
             except (TypeError, ValueError):
                 return None
+        try:                                                    # r191 (PRE.7; record only): never refuses the quote
+            self.__dict__.setdefault("_quotes_rec_buf", {})[sym] = (
+                now, _f(getattr(q, "event_time", None)), getattr(q, "sequence", None),
+                _f(getattr(q, "bid_time", None)), _f(getattr(q, "ask_time", None)),
+                _f(getattr(q, "bid_size", None)), _f(getattr(q, "ask_size", None)),
+                _present(getattr(q, "bid_price", None)), _present(getattr(q, "ask_price", None)), sym)
+        except Exception:                                       # noqa: BLE001
+            getattr(self, "_quotes_rec_buf", {}).pop(sym, None)
         self._quote_series_buf.append((
             sym, now, _f(getattr(q, "event_time", None)),
             getattr(q, "sequence", None), getattr(q, "time_nano_part", None),
@@ -2667,6 +2732,11 @@ class CandleFeed:
         except (TypeError, ValueError):
             return
         self._greeks_buf[sym] = row
+        try:                                                    # r191 (PRE.7; record only): the row's own receipt time
+            _gt = getattr(g, "time", None)
+            self.__dict__.setdefault("_greeks_rec_buf", {})[sym] = (row[6], float(_gt) if _gt is not None else None, sym)
+        except Exception:                                       # noqa: BLE001
+            getattr(self, "_greeks_rec_buf", {}).pop(sym, None)
         # MANIFOLD — all 13 fields. `volatility`, `rho` and `price` were being
         # thrown away; volatility is the smile and rho is simply free here.
         def _g(v):
@@ -2988,6 +3058,8 @@ class CandleFeed:
             self._chain_subscribed.clear()
             self._quotes_buf.clear()
             self._greeks_buf.clear()
+            getattr(self, "_quotes_rec_buf", {}).clear()        # r191 (PRE.7)
+            getattr(self, "_greeks_rec_buf", {}).clear()
             self.store.clear_chain_marks()
             self._chain_expiry = expiry
         new = [s for s in symbols if s not in self._chain_subscribed]
@@ -3055,6 +3127,7 @@ class CandleFeed:
             self.store.note_marks_flush(_m0, len(q))
         except Exception:                                       # noqa: BLE001
             pass
+        self._flush_marks_rec(greeks=True)                      # r191 (PRE.7; record only): never raises into the flush
         # ── MANIFOLD (2026-08-22) — the full-fidelity series ride the same
         # flush. Taken and cleared BEFORE the write so a raising writer cannot
         # make the buffer grow without bound across cycles.
@@ -3099,12 +3172,32 @@ class CandleFeed:
             q = list(self._quotes_buf.values())
             self._quotes_buf.clear()
             self.store.upsert_chain_quotes(q)
+            self._flush_marks_rec(greeks=False)                 # r191 (PRE.7; record only): the same quotes' record columns
             self.store.note_marks_flush(m0, len(q))
             self.store.commit()
             return len(q)
         except Exception as exc:                                # noqa: BLE001
             logger.debug("marks write skipped: %s", exc)
             return 0
+
+    def _flush_marks_rec(self, greeks: bool) -> int:
+        """r191 (PRE.7; record only) — the record columns of the quotes (and, on the 2 s flush, the greeks) just
+        upserted, by one UPDATE per symbol after the upsert, inside the caller's transaction. Called from _flush AND
+        from r184's _flush_marks, so a row's q_rx / sizes always describe the bid / ask the row holds (r182 wrote them
+        on the 2 s flush only; r184 made the quote itself land every 0.25 s). Never raises."""
+        try:
+            _qb = getattr(self, "_quotes_rec_buf", None)
+            _gb = getattr(self, "_greeks_rec_buf", None) if greeks else None
+            _qr, _gr = list((_qb or {}).values()), list((_gb or {}).values())
+            if _qb:
+                _qb.clear()
+            if _gb:
+                _gb.clear()
+            if _qr or _gr:
+                return self.store.update_chain_marks_rec(_qr, _gr)
+        except Exception:                                       # noqa: BLE001
+            pass
+        return 0
 
     def _log_backfill_depth(self):
         """One-time per (symbol, interval): report depth vs required count so

@@ -1,5 +1,10 @@
 """
-data/market_data.py  v5.0
+data/market_data.py  v5.1
+v5.1  2026-12-12  OTV5 r191 (PRE.7; record only) — fetch_quote leaves WHERE its price came from in LAST_QUOTE (src
+      candle_1m_close / rest_mark / rest_mid / rest_last, rx, price; contract v1.1b s2.5 u_used_src / u_used_rx): for the
+      store's 1m close, rx is feed_meta.last_write_epoch for (symbol, '1m') read on the same connection right after the
+      candle SELECT (one PK read, wrapped: the write the price came from, not a later one); for REST, the call time.
+      Every returned value, fallback and log line is unchanged; nothing decides on LAST_QUOTE.
 v5.0  2026-10-25  OTV5 r7 (SPLIT.1) — HEADER RESET AT THE LINEAGE SPLIT. Every entry below this line is the predecessor's history (cited by its own prefix); from here each change to this file counts v5.1, v5.2, ...
 v4.1  2026-09-25  OTV4TEST r143 — HEARTBEAT_STALE SAYS WHAT IT SAW. `_feed_alive` returned
       False both for an old heartbeat AND for a read that RAISED, and the BLIND line
@@ -312,6 +317,17 @@ def fetch_candles(symbol: str, timeframe: str, count: int) -> Optional[pd.DataFr
     return df
 
 
+LAST_QUOTE: dict = {}       # r191 (PRE.7; record only): {"src", "rx", "price"} of fetch_quote's last returned value
+
+
+def _note_quote(src, rx, price) -> None:
+    try:
+        LAST_QUOTE.clear()
+        LAST_QUOTE.update(src=src, rx=rx, price=price)
+    except Exception:                                           # noqa: BLE001
+        pass
+
+
 def fetch_quote(symbol: str) -> Optional[float]:
     """
     Fetch current price.
@@ -345,6 +361,12 @@ def fetch_quote(symbol: str) -> Optional[float]:
                     # price" => dead tick loop while the unit reports ACTIVE.
                     # The SQL filters it, and 0 <= age re-asserts it here.
                     if price > 0 and 0 <= age <= QUOTE_MAX_AGE_S:
+                        try:                                    # r191 (PRE.7): record only, after the price is chosen
+                            _m = conn.execute("SELECT last_write_epoch FROM feed_meta WHERE symbol=? AND "
+                                              "interval='1m'", (symbol,)).fetchone()
+                            _note_quote("candle_1m_close", float(_m[0]) if _m and _m[0] is not None else None, price)
+                        except Exception:                       # noqa: BLE001
+                            _note_quote("candle_1m_close", None, price)
                         return price
                     logger.debug(f"store 1m bar for {symbol} unusable "
                                  f"(price={price} age={age:.0f}s) — "
@@ -363,13 +385,17 @@ def fetch_quote(symbol: str) -> Optional[float]:
         session   = get_session()
         inst_type = (InstrumentType.INDEX if symbol in ("SPX", "VIX")
                      else InstrumentType.EQUITY)
+        _rest_at  = _time.time()                                # r191 (PRE.7): record only - the REST call time
         md        = run_async(get_market_data(session, symbol, inst_type))
 
         if md and md.mark is not None:
+            _note_quote("rest_mark", _rest_at, float(md.mark))
             return float(md.mark)
         if md and md.bid is not None and md.ask is not None:
+            _note_quote("rest_mid", _rest_at, float((md.bid + md.ask) / 2))
             return float((md.bid + md.ask) / 2)
         if md and md.last is not None:
+            _note_quote("rest_last", _rest_at, float(md.last))
             return float(md.last)
 
     except Exception as e:

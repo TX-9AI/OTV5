@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_predict_log.py  v5.0
+tests/check_predict_log.py  v5.1
+v5.1  2026-12-12  OTV5 r191 (PRE.7) — P7's chain_marks digest names the nine r147 columns (streamer_symbol .. updated_epoch)
+      instead of SELECT *: r191 appends eleven record-only columns to chain_marks (candle_feed v5.14), and the nine are
+      what P7 has always compared (the same rows, the same repr, REPLAY_DIGEST unchanged). No other change.
 v5.0  2026-12-04  OTV5 r179 (LOG.4; record only) — new. THE FLUSH LATTICE, THE FORMING 1m ROW, EVERY TICK START AND EVERY
       chain_marks READ ARE RECORDED, BOUNDED, NEVER RAISING, SHIPPED, AND CHANGE NO DECISION (REC-20261204-1; the
       operator, 2026-12-04: "Yes. We absolutely have to leverage our predictive compute edge").
@@ -654,7 +657,8 @@ def main():
             for db, sql, tag in ((ddb, "SELECT * FROM plan_tick ORDER BY rowid", "plan_tick"),
                                  (ddb, "SELECT * FROM plan_check ORDER BY rowid", "plan_check"),
                                  (fdb, "SELECT * FROM candles ORDER BY symbol, interval, ts_epoch_ms", "candles"),
-                                 (fdb, "SELECT * FROM chain_marks ORDER BY streamer_symbol", "chain_marks")):
+                                 (fdb, "SELECT streamer_symbol, bid, ask, delta, gamma, theta, vega, iv, updated_epoch"
+                                       " FROM chain_marks ORDER BY streamer_symbol", "chain_marks")):
                 rr = _rows(db, sql)
                 counts[tag] = len(rr)
                 h.update(repr((tag, rr)).encode())

@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""tests/check_map_accuracy.py — v5.4
+"""tests/check_map_accuracy.py — v5.5
+v5.5  2026-12-12  OTV5 r191 (PRE.7) — R1 / R1b's runtime tuples gain s3_push.ROWID_TABLES (the prepared-plan record's four
+      tables, read by the new rowid_series stage, push_rowid): a real read, read off the module like its siblings.
 v5.4  2026-12-04  OTV5 r181 (PAPER.1) — R1b's literal-argument exemptions gain "paper_orders": s3_push's new paper_orders
       stage reads it through push_table(..., "paper_orders", ...), the same real read as circuit_breaker_events.
 v5.3  2026-11-22  OTV5 r148 (BOXF.1) — _unit_scripts reads only the FILES directly under deploy/: deploy/box_flags/ is a
@@ -159,7 +161,8 @@ def main():
     # generator's mistake the way a source-reading check would (§0.4, §40.1).
     sp = _load("warehouse/s3_push.py", "_sp_under_check")
     pushed = (set(sp.SERIES_TABLES) | set(sp.DERIVED_SERIES_TABLES)
-              | set(sp.DERIVED_TABLES))
+              | set(sp.DERIVED_TABLES)
+              | set(getattr(sp, "ROWID_TABLES", ())))          # r191 (PRE.7): push_rowid's tables
     unmapped = sorted(t for t in pushed if t not in creates and t not in writes)
     missing = sorted(t for t in pushed
                      if t not in unmapped

@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """
-warehouse/retention_purge.py  v5.5
+warehouse/retention_purge.py  v5.6
+v5.6  2026-12-12  OTV5 r191 (PRE.7; record only) — DERIVED_ROWID_DAYS: the prepared-plan record's four tables
+      (prepared_plan_tick, bar_outcome, entry_rung, entry_fill; utils/preempt_record) are kept 14 days on the box (the
+      contract v1.1b s8 rule, like plan_tick) and pruned only below the rowid cursor s3_push.push_rowid has confirmed
+      (`pseries|<table>` in dseries_ledger.json): ts_epoch < cutoff AND rowid <= cursor AND rowid < MAX(rowid) (the
+      newest row always stays, so a table is never emptied and its rowids never restart). No cursor on a box that
+      pushes: none pruned. A box that provably never pushes (r233) is age-only, the newest row still kept.
 v5.5  2026-12-04  OTV5 r179 (LOG.4; record only) — THE PREDICT-LOG SERIES HAVE A PURGE WITH THEIR PUSH (REC-20261204-1).
       ARTIFACT_DAYS: flush_series 3, forming_bar_series 3 (feed_store.db; ~12,300 rows each per session); DERIVED_ARTIFACT_DAYS:
       tick_series 20, marks_read_series 20 (derived_store.db; ~1,600-3,500 rows per session). Re-push windows like their
@@ -488,6 +494,30 @@ DERIVED_CDC_DAYS = {
     "plan_check":    14,
     "strategy_note": 30,
 }
+
+# r191 (PRE.7) — the prepared-plan record, pushed by s3_push.push_rowid (a rowid cursor, not push_series / push_derived),
+# so its own list: pruned only below the confirmed rowid cursor (_rowid_cap), never the newest row.
+DERIVED_ROWID_DAYS = {
+    "prepared_plan_tick": 14,
+    "bar_outcome":        14,
+    "entry_rung":         14,
+    "entry_fill":         14,
+}
+
+
+def _rowid_cap(table, path=None):
+    """(cap, note): rows with rowid <= cap may be pruned (with the age cutoff); None = prune none."""
+    import json
+    never, why = _box_never_pushes()
+    if never:
+        return float("inf"), "age only: this box never pushes - %s" % why
+    try:
+        with open(path or DSERIES_LEDGER, "r", encoding="utf-8") as fh:
+            led = json.load(fh)
+        return int(led["pseries|%s" % table]), ""
+    except (OSError, ValueError, KeyError, TypeError):
+        return None, "no push cursor (pseries|%s) - none pruned: S3 cannot be shown to hold these rows" % table
+
 
 # 🔑 r255 — DATE-PARTITIONED FILE TREES under data/. Not tables: the unit of
 # deletion is a `<date>/` directory, and the cutoff is an ET TRADING DAY rather
@@ -1199,6 +1229,36 @@ def purge(apply: bool = False, feed_db: str = "", derived_db: str = "") -> dict:
                 if _note:
                     _log(f"🛡️ derived/{table}: {_note}")
                 where, args = "ts_epoch < ?", (cutoff,)
+            if not apply:
+                try:
+                    removed[f"derived/{table}"] = dc.execute(
+                        f"SELECT COUNT(*) FROM {table} WHERE {where}", args).fetchone()[0]
+                except sqlite3.Error as exc:                    # noqa: BLE001
+                    _log(f"⚠️ derived/{table}: dry COUNT unavailable ({exc})")
+                continue
+            got, _out = _delete_batched(dc, table, where, args, failed, deadline)
+            removed[f"derived/{table}"] = got
+        # r191 (PRE.7): the rowid-pushed record tables, below the confirmed cursor only
+        for table, days in DERIVED_ROWID_DAYS.items():
+            try:
+                present = dc.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                                     (table,)).fetchone()
+            except sqlite3.Error:
+                present = None
+            if not present:
+                continue
+            cap, _note = _rowid_cap(table)
+            if _note:
+                _log(f"🛡️ derived/{table}: {_note}")
+            if cap is None:
+                removed[f"derived/{table}"] = 0
+                continue
+            try:
+                top = dc.execute(f"SELECT MAX(rowid) FROM {table}").fetchone()[0] or 0
+            except sqlite3.Error:
+                top = 0
+            cap = min(float(cap), float(top) - 1)
+            where, args = "ts_epoch < ? AND rowid <= ?", (now - days * DAY, cap)
             if not apply:
                 try:
                     removed[f"derived/{table}"] = dc.execute(

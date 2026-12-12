@@ -1,5 +1,11 @@
 """
-execution/order_confirm.py  v5.2
+execution/order_confirm.py  v5.3
+v5.3  2026-12-12  OTV5 r191 (PRE.7; record only) — EntryFill carries `rec`: what the polls already held, for the
+      prepared-plan record's entry_rung / entry_fill (contract v1.1b s5.1-s5.2): cancel_req_at (local time right before
+      the first delete_order), cancel_conf_at / cancel_conf_src (the broker's cancelled_at, else terminal_at, from the
+      poll that first read a dead state, 'broker'; else that poll's local time, 'local_poll') and every fill of the
+      basis's legs (fill_id, filled_at as epoch, fill_price, quantity, read_at = the local time of the poll that first
+      returned it). No broker call is added; every return value, poll, cancel and deadline is unchanged; never raises.
 v5.2  2026-11-30  OTV5 r168 (FILL.5; REC-20261130-7; record only) — EntryFill carries fill_ids: the broker's fill ids
       (FillInfo.fill_id) on the order's legs of the basis, read off the PlacedOrder this poll already holds (no broker
       call). Set on a full fill and on a booked partial; None otherwise. execution/entry_engine writes them to the row
@@ -96,6 +102,7 @@ class EntryFill:
     detail:           str             = ""
     working_order_id: Optional[str]   = None
     fill_ids:         Optional[List[str]] = None   # r168 FILL.5: the broker's fill ids, record only
+    rec:              Optional[dict] = None        # r191 (PRE.7): cancel times + fills, record only
 
 
 # A basis is how per-leg fills combine into the strategy's net price, matching
@@ -152,6 +159,57 @@ def fill_ids_of(placed, basis: Basis) -> Optional[List[str]]:
         return None
 
 
+def _wall():
+    """r191 (PRE.7; record only) — the local wall clock, or None (a stand-in clock without .time()). Never raises."""
+    try:
+        return float(time.time())
+    except Exception:                                          # noqa: BLE001
+        return None
+
+
+def _rec_seen(rec: dict, placed, basis: Basis, polled_at: float) -> None:
+    """r191 (PRE.7; record only) — note each fill of the basis's legs the first time a poll returns it. Never raises."""
+    try:
+        syms = {s for s, _r, _g in basis}
+        for leg in (getattr(placed, "legs", None) or []):
+            if getattr(leg, "symbol", None) not in syms:
+                continue
+            for f in (getattr(leg, "fills", None) or []):
+                fid = getattr(f, "fill_id", None)
+                if not fid or str(fid) in rec["_ids"]:
+                    continue
+                at = getattr(f, "filled_at", None)
+                rec["_ids"].add(str(fid))
+                rec["fills"].append({"fill_id": str(fid),
+                                     "fill_at": at.timestamp() if hasattr(at, "timestamp") else None,
+                                     "fill_px": float(f.fill_price), "fill_qty": int(float(f.quantity)),
+                                     "read_at": polled_at})
+    except Exception:                                          # noqa: BLE001
+        pass
+
+
+def _rec_dead(rec: dict, placed, polled_at: float) -> None:
+    """r191 (PRE.7; record only) — the first poll that read a dead / terminal state: when the broker says it died."""
+    try:
+        if rec.get("cancel_conf_at") is not None:
+            return
+        for attr in ("cancelled_at", "terminal_at"):
+            v = getattr(placed, attr, None)
+            if v is not None and hasattr(v, "timestamp"):
+                rec["cancel_conf_at"], rec["cancel_conf_src"] = float(v.timestamp()), "broker"
+                return
+        rec["cancel_conf_at"], rec["cancel_conf_src"] = polled_at, "local_poll"
+    except Exception:                                          # noqa: BLE001
+        pass
+
+
+def _rec_out(rec: dict) -> dict:
+    try:
+        return {k: v for k, v in rec.items() if k != "_ids"}
+    except Exception:                                          # noqa: BLE001
+        return {}
+
+
 def confirm_order_fill(session, account, placed, basis: Basis,
                        what: str = "entry",
                        deadline_s: Optional[float] = None) -> EntryFill:
@@ -172,6 +230,7 @@ def confirm_order_fill(session, account, placed, basis: Basis,
         else getattr(_cfg, "LIVE_ENTRY_DEADLINE_SECONDS", 20.0))
     cancel_requested = False
     cancel_attempts  = 0
+    _rec = {"cancel_req_at": None, "cancel_conf_at": None, "cancel_conf_src": None, "fills": [], "_ids": set()}
 
     while True:
         _hb_touch("entry poll")              # r295 (LIVE.2): the watchdog must not read a posting bot as hung
@@ -180,6 +239,8 @@ def confirm_order_fill(session, account, placed, basis: Basis,
         except Exception as e:
             logger.warning(f"{what} {order_id}: poll error ({e}) — retrying")
         status = placed.status
+        _polled = _wall()                                       # r191 (PRE.7): record only
+        _rec_seen(_rec, placed, basis, _polled)
 
         if status == OrderStatus.FILLED:
             got = net_from_fills(placed, basis)
@@ -190,19 +251,22 @@ def confirm_order_fill(session, account, placed, basis: Basis,
                 logger.error(f"{what} {order_id}: FILLED but fills unreadable")
                 return EntryFill(filled=False, order_id=str(order_id),
                                  working_order_id=str(order_id),
-                                 detail="filled but fills unreadable")   # r135: the caller says who books it
+                                 detail="filled but fills unreadable", rec=_rec_out(_rec))   # r135 / r191
             units, net = got
             return EntryFill(filled=True, quantity=units, net_price=net,
                              order_id=str(order_id),
                              detail=f"{what} confirmed fill {units} @ net {net}",
-                             fill_ids=fill_ids_of(placed, basis))       # r168 FILL.5: record only
+                             fill_ids=fill_ids_of(placed, basis),       # r168 FILL.5: record only
+                             rec=_rec_out(_rec))                        # r191 (PRE.7): record only
 
         if status == OrderStatus.REJECTED:
             why = getattr(placed, "reject_reason", None) or "unknown"
+            _rec_dead(_rec, placed, _polled)                            # r191 (PRE.7)
             return EntryFill(filled=False, order_id=str(order_id),
-                             detail=f"rejected: {why}")
+                             detail=f"rejected: {why}", rec=_rec_out(_rec))
 
         if status in DEAD_STATES:
+            _rec_dead(_rec, placed, _polled)                            # r191 (PRE.7)
             got = net_from_fills(placed, basis)
             if got is not None and got[0] > 0:
                 units, net = got
@@ -211,14 +275,17 @@ def confirm_order_fill(session, account, placed, basis: Basis,
                 return EntryFill(filled=True, quantity=units, net_price=net,
                                  order_id=str(order_id),
                                  detail=f"partial fill {units} @ net {net}; remainder {status}",
-                                 fill_ids=fill_ids_of(placed, basis))   # r168 FILL.5: record only
+                                 fill_ids=fill_ids_of(placed, basis),   # r168 FILL.5: record only
+                                 rec=_rec_out(_rec))                    # r191 (PRE.7): record only
             return EntryFill(filled=False, order_id=str(order_id),
-                             detail=f"not filled ({status})")
+                             detail=f"not filled ({status})", rec=_rec_out(_rec))
 
         # Still working.
         if time.monotonic() >= deadline:
             if not cancel_requested or cancel_attempts < 3:
                 try:
+                    if _rec["cancel_req_at"] is None:                    # r191 (PRE.7): before the first delete_order
+                        _rec["cancel_req_at"] = _wall()
                     sdk_result(account.delete_order(session, order_id))   # B0
                     cancel_requested = True
                     cancel_attempts += 1
@@ -246,5 +313,6 @@ def confirm_order_fill(session, account, placed, basis: Basis,
                          f"cancel attempts{_ptxt} — the caller's guard books or adopts any late fill")
             return EntryFill(filled=False, order_id=str(order_id),
                              working_order_id=str(order_id),
-                             detail="deadline; cancel unconfirmed — order may still fill" + _ptxt)
+                             detail="deadline; cancel unconfirmed — order may still fill" + _ptxt,
+                             rec=_rec_out(_rec))                        # r191 (PRE.7): record only
         time.sleep(poll)

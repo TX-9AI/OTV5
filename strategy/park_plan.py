@@ -1,5 +1,9 @@
 """
-strategy/park_plan.py  v5.11
+strategy/park_plan.py  v5.12
+v5.12 2026-12-12  OTV5 r191 (PRE.7; record only) — ParkPlan.prepare hands utils/preempt_record.note_prepare the tick,
+      the preparation and its references (price, chain) right after the tick opens, and keeps the contract it picked on
+      the tick (t._rec_cand: the nearest-strike contract, also when the two-sided check then refuses it) for the
+      prepared-plan record (contract v1.1b s2.1 "PARK: the contract park_plan.prepare picked"). Nothing decided changes.
 v5.11 2026-12-04  OTV5 r178 (MARK.2) — PRICING = "mark": this plan's entries AND exits (every exit reason, the stops
       included) are RAPID MARK ORDERS (execution/mark_order): the current mark of a quote under 2 s old, snapped toward
       the fill side, a 2 s rest, cancel, re-post at the new mark; no opener rung, no better-than-mark rung, no bid or
@@ -763,6 +767,11 @@ class ParkPlan:
         t = self.planner.tick(price_now)
         prep = ParkPreparation(t, spec)
         prep.price_now = _f(price_now)
+        try:                                                    # r191 (PRE.7): record only - references, nothing else
+            from utils import preempt_record as _PR
+            _PR.note_prepare(self.name, t, prep, {"price_now": price_now, "now_et": now_et, "chain": chain})
+        except Exception:                                       # noqa: BLE001
+            pass
 
         # ── the window. DORMANT writes one row and goes quiet ──────────────
         hm, lo, hi = _hm(now_et), _hm(P.EARLIEST_ET), _hm(P.LATEST_ET)
@@ -838,6 +847,7 @@ class ParkPlan:
             if best is None or key < best[0]:
                 best = (key, k)
         k = best[1] if best else None
+        t._rec_cand = k                                         # r191 (PRE.7): record only
         bid, ask = (_f(getattr(k, "bid", None)), _f(getattr(k, "ask", None))) if k is not None else (None, None)
         t.check("strike", _f(getattr(k, "strike", None)) if k is not None else None, None)
         t.check("ask", ask, None)

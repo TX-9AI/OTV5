@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """
-tests/check_paper_strict.py  v5.2
+tests/check_paper_strict.py  v5.3
+v5.3  2026-12-12  OTV5 r191 (PRE.7; record only) — P4a RE-PINS four live-path digests for r191's record-only hooks (the
+      prepared-plan record's entry_rung / entry_fill): EntryEngine._place_single_leg (the walk id / quote record before
+      each post, the fate after it; a ladder plan's live walk since r184), EntryEngine._walk_done (the record's walk ends with the ladder's),
+      execution/order_confirm.py (EntryFill.rec: cancel times and fills from the polls already made) and
+      execution/order_guard.py (the guard's late booking hands its fills to the record). Every price, order, poll,
+      cancel and return is unchanged (tests/check_preempt_record.py R6, R10); nothing else re-pinned.
 v5.2  2026-12-10  OTV5 r186 (PAPER.2) — P9b: the ladder close (a SELL posted 1.15, touched by a 1.20 bid) is booked at
       max(posted, the triggering bid) = 1.20 (paper_fill v5.2: a marketable order fills at the touch), not at 1.15; the
       paper_orders row keeps posted = 1.15 and fill_bid = 1.20.
@@ -326,9 +332,9 @@ LIVE_DIGESTS = {   # r179 f15ed5e: sha256(source)[:16]. A deliberate later LIVE 
     "EntryEngine._fresh_quote": "6dfffabbc2e59651",
     "EntryEngine._mark_quote": "9e71938277e4b48d",
     "EntryEngine._page_if_working": "40ccfbbf91fc28a9",
-    "EntryEngine._place_single_leg": "97350172c09d0706",    # r184 (LEAD.1) re-pin: a mark plan's entry -> _oneshot_entry
+    "EntryEngine._place_single_leg": "ad0d3c66273c905e",    # r184 (LEAD.1) re-pin: a mark plan's entry -> _oneshot_entry; r191 (PRE.7): record only
     "EntryEngine._suspect_booking": "a1e0391f48604276",
-    "EntryEngine._walk_done": "33b740f1d4c39198",
+    "EntryEngine._walk_done": "f7533575f3fc2230",   # r191 (PRE.7): record only
     "EntryEngine._walk_price": "bd4f6e3bece0b396",
     "EntryEngine._walk_refused": "2a45250e4165c703",
     "EntryEngine._walk_stop": "e2e4c907e8d50e73",
@@ -349,8 +355,8 @@ LIVE_DIGESTS = {   # r179 f15ed5e: sha256(source)[:16]. A deliberate later LIVE 
     "execution/entry_ladder.py": "4cdea9ea89e606d4",
     "execution/ladder_registry.py": "2ded5d4517b99793",
     "execution/mark_order.py": "6e81cc4cf8139fb7",           # r184 (LEAD.1) re-pin: stream_epoch = known_through
-    "execution/order_confirm.py": "ab82a59a2801116a",
-    "execution/order_guard.py": "1f6390faab844d2d",
+    "execution/order_confirm.py": "ac2f9389d6f80f24",   # r191 (PRE.7): record only
+    "execution/order_guard.py": "01012fdaa681c9a1",   # r191 (PRE.7): record only
     "execution/tick_size.py": "5a92b2650cc24b77",
 }
 _DIG_FUNCS = {

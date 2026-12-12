@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_tick_read_times.py  v5.3
+tests/check_tick_read_times.py  v5.4
+v5.4  2026-12-12  OTV5 r191 (PRE.7; record only) — T7's options_chain count admits r191's two record-only executes: the
+      PRAGMA table_info probe (at most once a minute while the record columns are absent) and the extended form of
+      the SAME chain_marks SELECT (it replaces the r147 statement in that call, never a second read). R191_REC_EXECUTES.
 v5.3  2026-12-11  OTV5 r190 (STRUCTURE.1) — the Runaway's r190 winner side (the premium profit lock) is pinned OFF for this
       checker (runaway_structure.RATCHET_ENABLED = False, set right after the paper-fill pin); the profit lock is gated in
       tests/check_runaway_structure.py. T8's digest RE-POINTED to r190's (e1b2667de126cdb8; was r146's 2af7101925b14427):
@@ -83,6 +86,7 @@ R146_PLAN_TICK = ["ts_epoch", "symbol", "strategy", "verdict", "reason", "trigge
                   "underlying", "dist_to_trigger", "r_now", "direction", "tick_id"]
 NEW_COLS = ["tick_start_epoch", "marks_read_epoch", "marks_store_epoch", "quote_epoch"]
 R146_SQL_EXECUTES = 3       # T7: `.execute(` calls in data/options_chain.py at r146 (chain_subs DDL, upsert; marks)
+R191_REC_EXECUTES = 2       # T7: r191 (PRE.7) the record-columns PRAGMA probe + the extended form of the same marks SELECT
 
 
 def check(name, ok, detail=""):
@@ -550,7 +554,7 @@ def main():
         oc = open(os.path.join(ROOT, "data", "options_chain.py"), encoding="utf-8").read()
         n_exec = oc.count(".execute(")
         ok7 = (imps <= {"__future__", "typing"} and _pl_ok and "environ" not in code and "open(" not in code
-               and "TICK_READ" not in cfg and "tick_reads" not in cfg and n_exec == R146_SQL_EXECUTES)
+               and "TICK_READ" not in cfg and "tick_reads" not in cfg and n_exec == R146_SQL_EXECUTES + R191_REC_EXECUTES)
         d7 = f"imports={sorted(imps)} cfg_key={'TICK_READ' in cfg} options_chain .execute( count={n_exec}"
     except Exception as exc:                                    # noqa: BLE001
         d7 = f"{type(exc).__name__}: {exc}"

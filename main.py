@@ -1,5 +1,13 @@
 """
-main.py  v5.49
+main.py  v5.50
+v5.50  2026-12-12  OTV5 r191 (PRE.7; record only) — THE PREPARED-PLAN RECORD'S STEP (contract v1.1b s4; REC-20261128-16,
+      the operator 2026-11-28: "Agree"; re-cut from the unlanded r182 build onto r190). BOOT_EPOCH, a module constant set
+      at import (the record's boot_epoch, CTL-0023 s2.3). run_analysis hands utils/preempt_record.note_price where the
+      tick's price came from (DataCache.price_src); _post_entry_fill (r184's one post-fill path: an immediate fill and a
+      resting one-shot fill booked later by tend_resting) hands note_booked the record's trade id (outside _book_fill,
+      the CTL-0014 X1 seam); main_loop calls _preempt_step after attempt_new_entry returns and before the observing
+      sleep (the tick's df_1m; the X1 halt as "can no longer be asked"), and at the 15:40 hard-close branch (closed
+      out). Every call is wrapped and record only: no decision, order, timing, sizing, config or env change.
 v5.49  2026-12-10  OTV5 r187 (LEAD.3) — A RESTING ONE-SHOT ENTRY FILL IS BOOKED WITHIN ~2 s, NOT ON THE NEXT 15 s TICK:
       the end-of-tick sleep_observing gets slice_fn = _tend_resting_entries(state, fills_only=True), so every 2 s slice
       reads the resting entry (paper: the quote tape; live: one get_order, only while it rests, <= ONESHOT_MAX_REST_S)
@@ -1651,6 +1659,13 @@ import signal
 import sys
 import time
 import traceback
+
+BOOT_EPOCH = time.time()        # r191 (PRE.7; record only): this process's start, the prepared-plan record's boot_epoch
+try:
+    from utils import preempt_record as _PR
+    _PR.set_boot_epoch(BOOT_EPOCH)
+except Exception:                                               # noqa: BLE001
+    _PR = None
 from datetime import datetime, time as dtime
 from typing import Optional
 from zoneinfo import ZoneInfo
@@ -2014,6 +2029,11 @@ def run_analysis(state: BotState, chain=None) -> dict:
     cache  = get_cache()
     data   = cache.get_all()
     price  = cache.get_price()
+    try:                                                        # r191 (PRE.7): record only
+        if _PR is not None:
+            _PR.note_price(cache.price_src())
+    except Exception:                                           # noqa: BLE001
+        pass
     if price is None:
         raise FeedBlind("Could not fetch current price")
 
@@ -5080,6 +5100,21 @@ def _x1_day() -> str:
     return now_et().strftime("%Y-%m-%d")
 
 
+def _preempt_step(state, df_1m=None, closed_out: bool = False) -> None:
+    """r191 (PRE.7; record only) — the prepared-plan record's step, after attempt_new_entry returned (contract v1.1b
+    s4): writes this tick's prepared_plan_tick rows, the bars the CTL-0033 C1 rule decides now, and the buffered
+    entry_rung / entry_fill rows. closed_out: the plan can no longer be asked this session (the 15:40 hard-close
+    branch); the CTL-0014 X1 halt is read here. Never raises; reads nothing a decision uses."""
+    try:
+        if _PR is None:
+            return
+        _halt = bool(_X1.get("live")) and bool(_X1.get("halt", {}).get(_x1_day()))
+        _PR.step(df_1m=df_1m, closed_out=bool(closed_out or _halt),
+                 paper_box=getattr(state, "paper_trading", True) is True)
+    except Exception:                                           # noqa: BLE001
+        pass
+
+
 def _x1_booking_failed(strategy: str, exc: Exception) -> None:
     """A confirmed LIVE entry fill whose booking raised: halt new entries for the session in this process, page once.
     Never raises."""
@@ -5828,6 +5863,11 @@ def _post_entry_fill(record, signal, ctx, state, sizing, _sigj, additive, _walle
     _capture_entry_snapshot(ctx, record, signal.direction)
     _capture_fire_snapshot(ctx, record)
     _capture_entry_contract(ctx, record)          # v5.5 (N.9)
+    try:                                                        # r191 (PRE.7): record only - outside _book_fill; an
+        if record and _PR is not None:                          # immediate AND a later resting one-shot fill pass here
+            _PR.note_booked(getattr(signal, "strategy_name", ""), record.get("trade_id"))
+    except Exception:                                           # noqa: BLE001
+        pass
     # r150 (OGAP.5) — W2: a walled record goes to the paper book, never the live manager
     _pm = _paper_wall.book() if _walled else get_position_manager(state.paper_trading)
     # 🔴 r197 — ADDITIVE IS DECIDED BY WHAT IS OPEN, NOT BY THE CALL SITE.
@@ -6263,6 +6303,7 @@ def main_loop(state: BotState):
             time.sleep(_grace)
         tick_start  = time.time()
         _obs_chain  = None              # r270 (FILL.2) — the chain the observing sleep reads
+        _pr_df, _pr_on = None, False    # r191 (PRE.7) — the tick's df_1m for the prepared-plan record
         state.tick_count += 1
         _touch_heartbeat(state.tick_count)   # r168 — the emergency watchdog's liveness read
         try:                                # r147 (QTIME.1): record only - when this tick started and read
@@ -6465,6 +6506,7 @@ def main_loop(state: BotState):
                         logger.warning("15:40-15:45 vertical manage pass "
                                        "failed: %s", _hc_err)
                 _paper_wall_close_pass(state, _hc_ctx)          # r150 (OGAP.5): live box only, after the cash close
+                _preempt_step(state, (_hc_ctx or {}).get("df_1m"), closed_out=True)   # r191 (PRE.7): the 15:40 branch
                 time.sleep(POLL_INTERVAL_SECONDS)
                 continue
 
@@ -6514,6 +6556,7 @@ def main_loop(state: BotState):
                 continue
             _blind_clear(state, pos_mgr)
             _obs_chain = ctx.get("chain")    # r270 (FILL.2)
+            _pr_df, _pr_on = ctx.get("df_1m"), True    # r191 (PRE.7): record only
             # r272 (COMMIT.1) — the commitment state, once per tick, on ctx (the entry gate reads THIS, never the
             # store); one row per side per new closed 1m bar to data/counterfactual/commitment.jsonl. Never raises.
             from analysis import commitment as _cm
@@ -6784,6 +6827,8 @@ def main_loop(state: BotState):
                 logger.critical("Too many errors — shutting down")
                 sys.exit(1)
 
+        if _pr_on:                          # r191 (PRE.7): after attempt_new_entry returned, before the sleep
+            _preempt_step(state, _pr_df)
         elapsed = time.time() - tick_start
         # r270 (FILL.2) — the SAME sleep, in 2 s slices: between them the quote watch reads each open position's own
         # quote against its premium stop. r280 (EXIT.5, OT_FLOOR_WATCH=trade, the default): a fresh cross on a Breakout

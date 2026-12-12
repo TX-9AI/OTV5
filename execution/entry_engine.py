@@ -1,5 +1,16 @@
 """
-execution/entry_engine.py  v5.22
+execution/entry_engine.py  v5.23
+v5.23 2026-12-12  OTV5 r191 (PRE.7; record only) — EVERY LIVE ENTRY ORDER POSTED IS A RUNG OF THE PREPARED-PLAN RECORD
+      (contract v1.1b s5.1; re-cut from the unlanded r182 build onto r190). Since r184 a mark plan's live entry is the
+      ONE resting one-shot order: _oneshot_entry takes the quote record of the book that priced it (quote_rec on the
+      same streamer symbol) and submit_at / ack_at around account.place_order, and the order's fate is handed to
+      utils/preempt_record.rung (walk id and rung from walk_post, rung 1 of a one-order walk) when it is known: FILLED
+      / PARTIAL / NOFILL from _tend's read (_read_live_order's EntryFill now carries order_confirm's rec - the fills of
+      the order it already read, no broker call added) or _cancel's confirm_order_fill, REJECTED on an error reply,
+      UNCONFIRMED on a lost reply / no order id. A ladder plan's live walk (_place_single_leg) records every post as
+      r182 built it. The suspect booking dict carries the post's walk id / rung for the order guard. _walk_done also
+      ends the record's walk. Recording stays OUT of _book_fill (the CTL-0014 X1 seam). Paper posts no broker orders
+      and records no rung. Every price, order, poll, cancel and return is unchanged; each call is wrapped.
 v5.22 2026-12-11  OTV5 r188 (LEAD.4) — THE HYBRID ONE-SHOT: _oneshot_entry prices through lead_entry.lead_limit - a
       quote <= 5% of mid wide at r185's led_price exactly; a wider one at the price map's predicted arrival MARK + up to
       CUSHION_MAX (0.8) x the half-spread scaled by the tape's speed (|v| / 1 m ATR per s over SPEED_FULL 0.5), floored
@@ -365,6 +376,18 @@ from execution import order_router as _router                       # r161 (LANE
 from execution import mark_order as _MO                              # r178 (MARK.2): rapid mark orders, plan-file choice
 from execution import paper_fill as _PF                              # r181 (PAPER.1): paper fills only when reached
 from execution import lead_entry as _LE                              # r184 (LEAD.1): fresh quote, led price, one shot
+try:
+    from utils import preempt_record as _PR                         # r191 (PRE.7): record only
+except Exception:                                                   # noqa: BLE001
+    _PR = None
+
+
+def _rec_wall():
+    """r191 (PRE.7; record only) — time.time(), or None under a stand-in clock. Never raises."""
+    try:
+        return float(time.time())
+    except Exception:                                               # noqa: BLE001
+        return None
 from config import (
     PAPER_TRADING, PAPER_FILL_SLIPPAGE_PCT,
     CONTRACT_MULTIPLIER, INSTRUMENT,
@@ -855,6 +878,11 @@ class EntryEngine:
             _lr.clear(key)
         except Exception as exc:                               # noqa: BLE001
             logger.debug("[ladder] clear failed: %s", exc)
+        try:                                                    # r191 (PRE.7): the record's walk ends with it
+            if _PR is not None:
+                _PR.walk_end(key)
+        except Exception:                                       # noqa: BLE001
+            pass
 
     # ─── r133 D2 / D3 — THE 5-SECOND WALK, ON A CONTRACT FROZEN FOR ITS LIFE ──
     # 🔴 THE DUTY CYCLE WAS A THIRD. Each rung rested ~5 s (_rung_deadline) and
@@ -1098,11 +1126,16 @@ class EntryEngine:
                     price         = Decimal(str(-limit)),   # - = DEBIT paid to open
                     legs          = [leg],
                 )
+                _rec = self._rec_rung_open(_key, _mark, _sym, _bid, _ask, _booking)   # r191 (PRE.7): record only
                 _posting = True                                         # r127 LOP.1
+                _rec["submit_at"] = _rec_wall()
                 response = sdk_result(account.place_order(session, order, dry_run=False))   # B0
                 _posting = False
+                _rec["ack_at"] = _rec_wall()
                 if response.errors:
                     logger.error(f"Order errors: {response.errors}")
+                    self._rec_rung(signal, _rec, limit, _why, getattr(response, "order", None), None, contracts,
+                                   outcome="REJECTED")                  # r191 (PRE.7)
                     return None, "", 0
                 _placed = response.order                                # B2
                 self._timing_rung(signal, getattr(_placed, "id", None), limit, _bid, _ask)   # r168 FILL.5
@@ -1115,6 +1148,7 @@ class EntryEngine:
                                           deadline_s=(_MO.MARK_ORDER_DEADLINE_S if _mark
                                                       else self._rung_deadline()))   # r178: 2 s per mark order
                 self._timing_outcome(signal, fill)                      # r168 FILL.5: record only
+                self._rec_rung(signal, _rec, limit, _why, _placed, fill, contracts)   # r191 (PRE.7): record only
                 if fill.filled and fill.net_price is not None:
                     # A fill — during the rest OR during the cancel race — is the
                     # walk's end: booked once, at the broker's own fills.
@@ -1176,6 +1210,15 @@ class EntryEngine:
 
         except Exception as e:
             logger.error(f"Single-leg order failed: {e}")
+            try:                                                        # r191 (PRE.7): record only, the post's fate
+                _r0 = locals().get("_rec")
+                if _r0 is not None and _r0.get("submit_at") is not None and not _r0.get("done"):
+                    if _placed is None and _posting:
+                        _r0["ack_at"] = None
+                    self._rec_rung(signal, _r0, limit, locals().get("_why", ""), _placed, None, contracts,
+                                   outcome="UNCONFIRMED")
+            except Exception:                                           # noqa: BLE001
+                pass
             if _placed is not None:                                     # B2
                 self._walk_refused(_key, limit)
                 _guard.after_failure(_key, _placed, session, account, "single-leg entry",
@@ -1186,6 +1229,41 @@ class EntryEngine:
                 _guard.after_lost_post(_key, [symbol], session, account, "single-leg entry", e,
                                        booking=_booking)                # r135 GUARD.1
             return None, "", 0
+
+    # ── r191 (PRE.7) — the prepared-plan record's rungs, record only (never inside _book_fill) ─────────────────
+    @staticmethod
+    def _rec_rung_open(key, mark, sym, bid, ask, booking) -> dict:
+        """Before a live post: the quote record of the read that priced it and the walk's ladder rung. Never raises."""
+        out = {"key": key, "q": None, "lrung": None, "submit_at": None, "ack_at": None, "booking": booking}
+        try:
+            if _PR is None:
+                return out
+            out["q"] = _PR.quote_rec(sym, bid, ask)
+            if not mark:
+                from execution import ladder_registry as _lr
+                st = _lr._WALKS.get(key)
+                out["lrung"] = int(st[0].rung) if st is not None else None
+        except Exception:                                       # noqa: BLE001
+            pass
+        return out
+
+    @staticmethod
+    def _rec_rung(signal, rec, limit, why, placed, fill, contracts, outcome=None) -> None:
+        """A live post's fate known: one entry_rung row (and its fills) to utils/preempt_record. Never raises."""
+        try:
+            if _PR is None or rec is None or rec.get("done") or rec.get("submit_at") is None:
+                return
+            rec["done"] = True
+            wid, rn = _PR.walk_post(rec["key"], rec["submit_at"], rec.get("lrung"))
+            b = rec.get("booking")
+            if isinstance(b, dict):
+                b["rec_walk_id"], b["rec_rung"] = wid, rn
+            oc = outcome or _PR.rung_outcome(fill, contracts)
+            _PR.rung(getattr(signal, "strategy_name", ""), wid, rn, getattr(placed, "id", None), why,
+                     rec["submit_at"], limit, rec.get("q"), ack_at=rec.get("ack_at"),
+                     received_at=getattr(placed, "received_at", None), fill=fill, outcome=oc)
+        except Exception:                                       # noqa: BLE001
+            pass
 
     def _suspect_booking(self, signal, contracts: int, symbol: str, key: str, pid: tuple) -> dict:
         """r135 (GUARD.1) — what order_guard needs to book a suspect order's fill as THIS entry: the single-leg
@@ -1535,16 +1613,17 @@ def _read_live_order(session, account, placed):
         return "working", None
     basis = [(o.legs[0].symbol if getattr(o, "legs", None) else "", 1, +1)]
     st = getattr(o, "status", None)
+    _rec = _oneshot_rec_of(o, basis, st)                       # r191 (PRE.7): record only - the order just read
     if st == OrderStatus.FILLED or st in DEAD_STATES or st == OrderStatus.REJECTED:
         got = net_from_fills(o, basis)
         if got is not None and got[0] > 0:
             return ("filled" if st == OrderStatus.FILLED else "dead"), EntryFill(
                 filled=True, quantity=got[0], net_price=got[1], order_id=str(placed.id),
-                detail=f"resting entry {st}", fill_ids=fill_ids_of(o, basis))
+                detail=f"resting entry {st}", fill_ids=fill_ids_of(o, basis), rec=_rec)
         if st == OrderStatus.FILLED:                            # filled, fills unreadable: the guard books broker truth
             return "dead", EntryFill(filled=False, order_id=str(placed.id), working_order_id=str(placed.id),
-                                     detail="filled but fills unreadable")
-        return "dead", EntryFill(filled=False, order_id=str(placed.id), detail=f"resting entry {st}")
+                                     detail="filled but fills unreadable", rec=_rec)
+        return "dead", EntryFill(filled=False, order_id=str(placed.id), detail=f"resting entry {st}", rec=_rec)
     try:                                                       # r184: a working order with SOME quantity filled
         got = net_from_fills(o, basis)
         if got is not None and got[0] > 0:
@@ -1553,6 +1632,33 @@ def _read_live_order(session, account, placed):
     except Exception:                                          # noqa: BLE001
         pass
     return "working", None
+
+
+def _oneshot_rec_of(o, basis, st):
+    """r191 (PRE.7; record only) — order_confirm's rec shape (cancel times + fills) from an order the one-shot already
+    read: each fill of the basis's legs, and the broker's death time on a dead state. No broker call. Never raises."""
+    try:
+        from execution.order_confirm import _rec_seen, _rec_dead, _rec_out, OrderStatus, DEAD_STATES
+        rec = {"cancel_req_at": None, "cancel_conf_at": None, "cancel_conf_src": None, "fills": [], "_ids": set()}
+        now = _rec_wall()
+        _rec_seen(rec, o, basis, now)
+        if st in DEAD_STATES or st == OrderStatus.REJECTED:
+            _rec_dead(rec, o, now)
+        return _rec_out(rec)
+    except Exception:                                          # noqa: BLE001
+        return None
+
+
+def _oneshot_rec_fate(eng, r, fill=None, outcome=None) -> None:
+    """r191 (PRE.7; record only) — a live one-shot order's fate is known: its one entry_rung row (and fills).
+    Never raises; paper and an order never posted record nothing."""
+    try:
+        if r is not None and r.live and getattr(r, "rec", None) is not None:
+            if r.rec.get("q") is None and _PR is not None and not r.rec.get("done"):
+                r.rec["q"] = _PR.quote_rec_book(r.rec.get("book"))   # after the post: the book that priced it
+            eng._rec_rung(r.signal, r.rec, r.limit, r.why, r.placed, fill, r.contracts, outcome=outcome)
+    except Exception:                                          # noqa: BLE001
+        pass
 
 
 def _oneshot_entry(eng, signal, contracts: int):
@@ -1606,7 +1712,7 @@ def _oneshot_entry(eng, signal, contracts: int):
     r = _SN(pid=pid, rk=rk, key=key, live=not eng.paper_trading, placed=None, oid="", limit=float(limit),
             contracts=int(contracts), sym=book.sym, occ=occ, contract=contract, signal=copy.copy(signal),
             t_post=None, last_ask=now_m, ran_since=None, bid=book.bid, ask=book.ask, why=f"{fwhy}; {lwhy}",
-            booking=None, session=None, account=None, post_fill=getattr(eng, "_post_fill_hook", None))
+            booking=None, session=None, account=None, post_fill=getattr(eng, "_post_fill_hook", None), rec=None)
     logger.info("[oneshot] %s BUY 1 order @ %.2f on %.2f / %.2f (%s; %s) - it rests until filled or not coming back",
                 occ, limit, book.bid, book.ask, fwhy, lwhy)
     if eng.paper_trading:
@@ -1635,23 +1741,34 @@ def _oneshot_entry(eng, signal, contracts: int):
                   quantity=contracts)
         order = NewOrder(time_in_force=OrderTimeInForce.DAY, order_type=OrderType.LIMIT,
                          price=Decimal(str(-float(limit))), legs=[leg])
+        r.rec = {"key": key, "q": None, "lrung": None, "submit_at": None, "ack_at": None, "booking": r.booking,
+                 "book": book}                                  # r191 (PRE.7): record only; quote read at the fate
         _posting = True
+        r.rec["submit_at"] = _rec_wall()
         response = sdk_result(account.place_order(session, order, dry_run=False))
         _posting = False
+        r.rec["ack_at"] = _rec_wall()
         if response.errors:
             logger.error(f"Order errors: {response.errors}")
+            r.placed = getattr(response, "order", None)
+            _oneshot_rec_fate(eng, r, outcome="REJECTED")      # r191 (PRE.7)
             return None, "", 0
         r.placed = response.order
         r.oid = str(getattr(r.placed, "id", "") or "")
         r.t_post = time.time()
         if not r.oid:
             logger.error("[oneshot] %s: no order id came back", occ)
+            _oneshot_rec_fate(eng, r, outcome="UNCONFIRMED")   # r191 (PRE.7)
             return None, "", 0
         eng._timing_rung(signal, r.oid, limit, book.bid, book.ask)
         _PINS[pid] = {"contract": contract, "key": key, "seen": now_m}
         _RESTING[rk] = r
     except Exception as e:                                     # noqa: BLE001
         logger.error(f"Single-leg order failed: {e}")
+        if r.rec is not None and r.rec.get("submit_at") is not None:   # r191 (PRE.7): record only, the post's fate
+            if _posting:
+                r.rec["ack_at"] = None
+            _oneshot_rec_fate(eng, r, outcome="UNCONFIRMED")
         if _posting:
             eng._timing_rung(signal, None, limit, book.bid, book.ask)
             eng._timing_outcome(signal, _SN(detail=f"reply lost: {type(e).__name__}"))
@@ -1725,6 +1842,7 @@ def _tend(eng, r, asked: bool, gone: str = "", judge: bool = True):
         st, f = _read_live_order(r.session, r.account, r.placed)
         if st == "filled" or (st == "dead" and f is not None and f.filled):
             eng._timing_outcome(sig, f)
+            _oneshot_rec_fate(eng, r, f)                        # r191 (PRE.7): record only
             _end(eng, r, "filled", spent=False)
             logger.info("[oneshot] %s BUY @ %.2f FILLED %s @ %.2f, %.0f s after its post", r.occ, r.limit,
                         f.quantity, f.net_price, time.time() - r.t_post)
@@ -1734,6 +1852,8 @@ def _tend(eng, r, asked: bool, gone: str = "", judge: bool = True):
                            "filled quantity at once (ONE_SHOT_PARTIAL)", r.occ, r.limit, f.quantity)
             return _cancel(eng, r, "PARTIAL")
         if st == "dead":
+            _oneshot_rec_fate(eng, r, f, outcome=("REJECTED" if f is not None and "REJECTED" in str(f.detail).upper()
+                                                  else None))   # r191 (PRE.7): record only
             if f is not None and f.working_order_id:
                 _guard.after_failure(r.key, r.placed, r.session, r.account, "single-leg entry (fills unreadable)",
                                      booking=r.booking)
@@ -1777,6 +1897,7 @@ def _cancel(eng, r, gone: str):
         fill = confirm_order_fill(r.session, r.account, r.placed, [(r.occ, 1, +1)],
                                   what=f"single-leg entry ({tag} {r.limit:.2f})", deadline_s=0.0)
         eng._timing_outcome(sig, fill)
+        _oneshot_rec_fate(eng, r, fill)                         # r191 (PRE.7): record only
         if fill.filled and fill.net_price is not None:
             _end(eng, r, "filled", spent=False)
             logger.info("[oneshot] %s %s: the cancel raced a fill - %s @ %.2f booked", r.occ, tag, fill.quantity,
