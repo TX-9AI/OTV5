@@ -1,5 +1,11 @@
 """
-strategy/park_plan.py  v5.12
+strategy/park_plan.py  v5.13
+v5.13 2026-12-13  OTV5 r196 (PARK.SHADOW; record only) — ONCE BASE HOLDS, EVERY FILTER REFUSAL AND THE READY FIRE ARE
+      HANDED TO strategy/park_shadow (the operator, 2026-12-13: "Yes to the shadow question"): the commitment gate
+      STARVED (filters [commit_starved]) or refused (its unmet conditions), C8.1 refused ([c8_first_hour_extended]), and
+      the READY preparation (filters []), each through _shadow_note (park_shadow.note_refused / note_fire: an in-memory stash,
+      no I/O; wrapped, never raises). A later gate between BASE and READY joins with one _shadow_note call. Every decision,
+      row, refusal and return is unchanged.
 v5.12 2026-12-12  OTV5 r191 (PRE.7; record only) — ParkPlan.prepare hands utils/preempt_record.note_prepare the tick,
       the preparation and its references (price, chain) right after the tick opens, and keeps the contract it picked on
       the tick (t._rec_cand: the nearest-strike contract, also when the two-sided check then refuses it) for the
@@ -746,6 +752,19 @@ def _window_end() -> str:
         return "the window's end"
 
 
+def _shadow_note(prep, symbol, day, filters, chain) -> None:
+    """r196 (PARK.SHADOW) — RECORD ONLY: hand a BASE fire to strategy/park_shadow - refused by `filters`, or READY when
+    filters is None. An in-memory stash (no I/O on this tick); never raises, never decides."""
+    try:
+        from strategy import park_shadow as _ps
+        if filters is None:
+            _ps.note_fire(prep, symbol=symbol, day=day)
+        else:
+            _ps.note_refused(prep, symbol=symbol, day=day, filters=filters, chain=chain)
+    except Exception:                                           # noqa: BLE001
+        pass
+
+
 class ParkPlan:
     name = "PARK"
 
@@ -820,8 +839,10 @@ class ParkPlan:
         # ── v5.4 (PARK.5): an equity also needs the market's commitment; an index never asks ──
         if not is_index(sym):
             if not commitment_read(t, prep.cond, symbol=sym, day=day, direction=direction):
+                _shadow_note(prep, sym, day, ["commit_starved"], chain)     # r196 (PARK.SHADOW): record only
                 return prep                                     # STARVED: fails closed, said on the row
             if prep.unmet:
+                _shadow_note(prep, sym, day, list(prep.unmet), chain)       # r196 (PARK.SHADOW): record only
                 t.refuse(prep.unmet[0], "not this session — " + ", ".join(prep.unmet))
                 return prep
 
@@ -830,6 +851,7 @@ class ParkPlan:
         # tape pages are unchanged), before the contract. ──
         c8_read(t, prep.cond, symbol=sym, day=day, direction=direction)
         if prep.unmet:
+            _shadow_note(prep, sym, day, list(prep.unmet), chain)           # r196 (PARK.SHADOW): record only
             t.refuse(prep.unmet[0], "not this session — " + ", ".join(prep.unmet))
             return prep
 
@@ -874,4 +896,5 @@ class ParkPlan:
         prep.stop = stop_fire_read(sym, day, spot, prep.side)
         prep.stop["symbol"] = sym
         t.anchor(trigger=spot)
+        _shadow_note(prep, sym, day, None, chain)                   # r196 (PARK.SHADOW): the READY fire, record only
         return prep

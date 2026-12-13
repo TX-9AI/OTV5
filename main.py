@@ -1,5 +1,10 @@
 """
-main.py  v5.50
+main.py  v5.51
+v5.51  2026-12-13  OTV5 r196 (PARK.SHADOW; record only) — NEW _park_shadow_pass: once per sighted tick, right after
+      _paper_wall_pass (the tick's entries, exits and the wall done), and in the 15:40 hard-close branch right after
+      _paper_wall_close_pass, strategy/park_shadow.pass_() opens the PARK fires park_plan stashed and walks every open
+      shadow under today's PARK exits at the mark (data/counterfactual/park_shadow.jsonl + "[park-shadow]" lines).
+      Wrapped: a failure is logged and swallowed. No order, routing, decision or broker call changes.
 v5.50  2026-12-12  OTV5 r191 (PRE.7; record only) — THE PREPARED-PLAN RECORD'S STEP (contract v1.1b s4; REC-20261128-16,
       the operator 2026-11-28: "Agree"; re-cut from the unlanded r182 build onto r190). BOOT_EPOCH, a module constant set
       at import (the record's boot_epoch, CTL-0023 s2.3). run_analysis hands utils/preempt_record.note_price where the
@@ -5060,6 +5065,16 @@ def _paper_wall_pass(ctx, state) -> None:
         logger.warning("[paper-wall] manage pass failed (%s: %s) - retried next tick", type(exc).__name__, exc)
 
 
+def _park_shadow_pass() -> None:
+    """r196 (PARK.SHADOW) — RECORD ONLY, once per tick AFTER the tick's orders (main_loop: after _paper_wall_pass; the
+    15:40 branch: after _paper_wall_close_pass): strategy/park_shadow.pass_(). Never raises."""
+    try:
+        from strategy import park_shadow as _ps
+        _ps.pass_()
+    except Exception as exc:                                    # noqa: BLE001
+        logger.debug("[park-shadow] pass skipped: %s", exc)
+
+
 def _paper_wall_close_pass(state, hc_ctx=None) -> None:
     """r150 (OGAP.5) — W3 in the hard-close window, on a LIVE box, after handle_hard_close and its manage pass: the paper
     book's own flatten_all (the paper EOD rule: a hard close is held to the 15:55 cross and booked at the mark; a
@@ -6506,6 +6521,7 @@ def main_loop(state: BotState):
                         logger.warning("15:40-15:45 vertical manage pass "
                                        "failed: %s", _hc_err)
                 _paper_wall_close_pass(state, _hc_ctx)          # r150 (OGAP.5): live box only, after the cash close
+                _park_shadow_pass()                             # r196 (PARK.SHADOW): record only, after the close work
                 _preempt_step(state, (_hc_ctx or {}).get("df_1m"), closed_out=True)   # r191 (PRE.7): the 15:40 branch
                 time.sleep(POLL_INTERVAL_SECONDS)
                 continue
@@ -6801,6 +6817,7 @@ def main_loop(state: BotState):
                 _plan_skip_management("no open position — nothing to manage")
                 attempt_new_entry(ctx, ms, state)
             _paper_wall_pass(ctx, state)                        # r150 (OGAP.5): live box only, after the cash work
+            _park_shadow_pass()                                 # r196 (PARK.SHADOW): record only, after the tick's orders
 
             # ── Periodic heartbeat log ────────────────────────────────────
             if state.tick_count % 20 == 0:
