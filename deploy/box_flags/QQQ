@@ -1,3 +1,3 @@
-# QQQ is a cash box from Mon 2026-11-30. From OTV5 r165 (PARK-LIVE.1) PARK trades the cash account with Runaway: no park line, so park reads the default (on).
-# The operator, 2026-11-29: "Yes" (QQQ PARK LIVE for Monday's first cash session) and "I'm aware about losing money during a few park sessions. It's edge comes from winners being able to absorb the losers over a number of sessions".
-# Lifts the r161 (LANE.1) paper_only park line, set on the operator's 2026-11-25 ruling "I want park paperwalled until we enable it on the cash side". docs/ROUTING.md.
+# PARK on paper only on every box (the operator, 2026-12-13: "All boxes run the PARK setup, paper only until the edge is reconfirmed. It will likely stay index-only, but since we're on paper there's no reason to stop collecting data"; and "PARK stays on paper until we see it start winning trades again").
+# On a paper box paper_only trades exactly as on; on a live box PARK paper-trades behind the wall (zero broker calls, outside the cash cap). Replaces r165 (PARK-LIVE.1), which put QQQ's PARK on the cash account. OTV5 r195 (BOXF.7); docs/ROUTING.md.
+park = paper_only  # QQQ: PARK paper on every account mode until the operator re-enables it on the cash side

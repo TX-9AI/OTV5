@@ -1,3 +1,3 @@
-# C5 (the operator, 2026-11-24: "Google in, with plan C4"; ~/reviews/cash_candidate_c5_20261124/PREREG.md):
-# Runaway only on this equity box, so PARK is off here. OTV5 r156 (BOXF.3).
-park = off  # C5: Runaway only on TSLA
+# PARK is back on this equity box, on paper only (the operator, 2026-12-13: "PARK stays on paper until we see it start winning trades again. I want the setup turned back on for our non-index symbols").
+# On a paper box paper_only trades exactly as on; on a live box PARK paper-trades behind the wall (zero broker calls, outside the cash cap). Replaces the r156 (BOXF.3) C5 park = off line. OTV5 r195 (BOXF.7); docs/ROUTING.md.
+park = paper_only  # TSLA: PARK paper on every account mode until the operator enables it on the cash side

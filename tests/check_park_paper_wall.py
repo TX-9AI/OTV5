@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-tests/check_park_paper_wall.py  v5.3
+tests/check_park_paper_wall.py  v5.4
+v5.4  2026-12-13  OTV5 r195 (BOXF.7) — W11 RE-POINTED: PARK IS PAPER ONLY ON ALL NINE ROSTER BOXES (the operator,
+      2026-12-13: "All boxes run the PARK setup, paper only until the edge is reconfirmed"). The real
+      deploy/box_flags/QQQ now reads park = paper_only (r165's cash PARK on QQQ is lifted), so W11 reads QQQ and SPX
+      at paper_only, nothing refused, and the router routes PARK PAPER on a live QQQ box. The seven non-index files are
+      tests/check_park_equity_paper.py's. W1-W10 and W12 are unchanged.
 v5.3  2026-12-04  OTV5 r181 (PAPER.1) — this check's paper fixtures pin the pre-r181 INSTANT paper fill
       (execution/paper_fill.INSTANT = True, set right after the sys.path insert): since r181 a paper order fills only
       when the market reaches its price (tests/check_paper_strict.py). Every assertion is unchanged.
@@ -71,7 +76,8 @@ v5.0  2026-11-26  OTV5 r161 (LANE.1) — new. ON A LIVE BOX `park = paper_only` 
       levels of attributes) is the fake account or session; paper_wall.py and order_router.py import no broker client;
       main_loop runs _paper_wall_pass after its last attempt_new_entry and _paper_wall_close_pass after
       handle_hard_close, main() runs paper_wall.recover after _recover_open_position
-  W11 THE REAL FILE: deploy/box_flags/QQQ reads park = on (v5.1: no park line, the default; PARK routes LIVE on a
+  W11 THE REAL FILES (v5.4): deploy/box_flags/QQQ and SPX read park = paper_only (PARK routes PAPER on a live box);
+      before v5.4: deploy/box_flags/QQQ read park = on (v5.1: no park line, the default; PARK routes LIVE on a
       live box) with nothing refused; SPX has no file (defaults)
 Born red on r160 (2a8c5da): paper_only is refused (reads off) there, so W1, W2, W4, W7 and W9 fail and W11 reads off.
 Revert mutants (each wall removed in turn) red: see the land spec (LANE.1).
@@ -1060,13 +1066,13 @@ def main():
     check("W10 nothing reachable from the wall's book or entry engine is a broker object; paper_wall / order_router "
           "import no broker client; main_loop and main() wire the wall's passes and recover()", ok10, d10)
 
-    # ── W11 the real QQQ file ───────────────────────────────────────────────
+    # ── W11 the real QQQ and SPX files (v5.4: both paper_only) ───────────────
     real_q = BF.load("QQQ")
     real_s = BF.load("SPX")
-    check("W11 the real QQQ box file reads park = on (r165 PARK-LIVE.1: PARK routes LIVE on the live box) and the real "
-          "SPX file reads park = paper_only (v5.2: SPX has its file), nothing refused",
-          real_q.values.get("park") == "on" and not real_q.problems and real_q.status == "ok"
-          and RT is not None and RT.route("PARK", False, real_q.values.get("park")) == RT.LIVE
+    check("W11 the real QQQ and SPX box files read park = paper_only (v5.4, r195 BOXF.7: PARK paper only on every box; "
+          "PARK routes PAPER on a live QQQ box), nothing refused",
+          real_q.values.get("park") == "paper_only" and not real_q.problems and real_q.status == "ok"
+          and RT is not None and RT.route("PARK", False, real_q.values.get("park")) == RT.PAPER
           and real_s.values.get("park") == "paper_only" and not real_s.problems and real_s.status == "ok",
           f"QQQ={real_q.values} {real_q.problems} SPX={real_s.status} {real_s.values}")
 
