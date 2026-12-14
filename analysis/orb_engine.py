@@ -1,5 +1,16 @@
 """
-analysis/orb_engine.py  v5.5
+analysis/orb_engine.py  v5.6
+v5.6  2026-12-13  OTV5 r198 (RUN.14; REC-20261208-2, the operator 2026-12-08 "Agree": "keep single close (as traded)")
+      — THE 50 IS ACCEPTED ON ONE 1m CLOSE BEYOND IT, EXPLICITLY. _track_fifty_acceptance sets fifty_accepted on the
+      first closed bar beyond target_50pct; there is no pending step. Live it already was single-close: on an ARMED
+      engine update() ran the tracker twice on the same closed bar (_update_break_latches, then _advance_state), so
+      "pending" and "ACCEPTED" logged in the same second (12-07 UNH 09:40:03, NFLX 09:46:03 / 09:55:03). The "hold"
+      the docs described never happened; the live price beyond at the firing tick is runaway_plan's fifty_held_now.
+      ⚠️ NOT A DE-DUP: removing one call alone would have switched the hold ON (arm B, rejected:
+      RUNAWAY_RULINGS_20261208). Both calls stay; the second is now a no-op. Also identical now: a break bar that
+      itself closes beyond the 50 (was accepted one tick later live, one BAR later in rebuild_from_tape) and the
+      restart replay (it needed two closes wherever the tracker ran once per slice). fifty_pending stays a field
+      (the prepared-plan record reads it) and is never set. Nothing else in the engine changes.
 v5.5  2026-11-14  OTV5 r119 (HYG §5.5, HYG.24) — the order_already_placed property goes (uncalled). mark_order_placed / take_missed_confirmation stay: check_retired_gone G6 pins them as the engine's API. THE ENGINE IS OTHERWISE UNCHANGED. No caller anywhere (OTV5 code, tests, tools, docs, dtp: token scan + grep on r118). Nothing else changes; the module's behaviour is identical.
 v5.4  2026-11-14  OTV5 r118 (HYG.23) — COMMENTS ONLY: two notes named resting_orders and main._orb_offer_working as live; both are
       deleted (the standing-offer store, no writer since r76). THE ENGINE IS UNCHANGED (AST identical to r117).
@@ -631,14 +642,15 @@ class ORBData:
     # ORBData (`_rearm`) starts without it.
     break_refusal:      str   = ""
     # 🔴 r221 — THE 50% HANDOFF, ON ACCEPTANCE NOT ON A TOUCH. Operator's
-    # doctrine, 2026-09-03: "wicks are tests & closes are acceptance." The
-    # runaway arms on a 1m CLOSE beyond target_50pct that still holds one tick
-    # later; if the ORB stood down on a mere TOUCH of 50%, a wick through it
-    # would kill the ORB thesis while the runaway never armed — leaving the
-    # zone owned by nobody, which is the gap this revision closes.
-    # `fifty_pending` is a close awaiting its hold; `fifty_accepted` is the
-    # confirmed handoff. Same two-part test the runaway uses, so the boundary
-    # between them is exact.
+    # doctrine, 2026-09-03: "wicks are tests & closes are acceptance." If the
+    # ORB stood down on a mere TOUCH of 50%, a wick through it would kill the
+    # ORB thesis while the runaway never armed — leaving the zone owned by
+    # nobody, which is the gap this revision closes.
+    # 🔴 r198 (RUN.14, REC-20261208-2) — `fifty_accepted` is set on ONE 1m
+    # CLOSE beyond target_50pct (single close, as traded); the live price
+    # beyond at the firing tick is runaway_plan's `fifty_held_now`.
+    # `fifty_pending` (r221's "close awaiting its hold") is never set since
+    # r198; it stays a field because the prepared-plan record reads it.
     fifty_pending:      bool  = False
     fifty_accepted:     bool  = False
     # 🔴 r228 — WHERE PRICE CLOSED, RECORDED PER TICK. `notify_position_closed`
@@ -1467,7 +1479,7 @@ class ORBEngine:
             # leave the ORB hunting a break it has been told to stand off.
             d.state = ORBState.INVALIDATED
             d.invalidation_reason = "runaway"
-            logger.info("ORB position closed — 50%% TP ACCEPTED (1m close held) "
+            logger.info("ORB position closed — 50%% TP ACCEPTED (one 1m close beyond) "
                         "so the runaway owns this move; ORB stands down")
             return
         if now_et().time() >= _dtime(*_ORB_CUT):
@@ -1574,21 +1586,26 @@ class ORBEngine:
         self._track_fifty_acceptance(df_1m)
 
     def _track_fifty_acceptance(self, df_1m):
-        """Has the 50% TP been ACCEPTED — a 1m close beyond, still holding?
+        """Has the 50% TP been ACCEPTED — ONE 1m close beyond it? (single close)
 
-        🔴 r221 — THE SAME TWO-PART TEST THE RUNAWAY ARMS ON, deliberately.
-        `runaway_continuation._closed_beyond_and_held` requires a 1m CLOSE
-        beyond `target_50pct` and price still on the right side at the next
-        tick. If the ORB stood down on a mere TOUCH of the 50%, a wick through
-        it would end the ORB thesis while the runaway never armed — and the
-        band would be owned by nobody, which is the whole defect r221 closes.
-        Reproducing the condition here rather than importing it keeps
-        `analysis` from depending on `strategy`; C-note if the runaway's rule
-        ever moves, this must move with it.
+        🔴 r198 (RUN.14; REC-20261208-2, the operator 2026-12-08: "keep single
+        close (as traded)") — ONE CLOSED 1m BAR BEYOND `target_50pct` ACCEPTS.
+        r221 wrote this as "a close, then a hold at the next tick" (pending ->
+        accepted), but on an ARMED engine update() runs this tracker twice on
+        the same closed bar (from _update_break_latches, then _advance_state),
+        so pending and ACCEPTED landed in the same second and the hold never
+        happened. That single close is what every paper and cash Runaway was
+        traded on, and it is the ruling. The live-price half lives where the
+        trade fires: runaway_plan's `fifty_held_now` (the last closed 1m close
+        AND the live price beyond the 50 at the firing tick).
+        ⚠️ NOT A DE-DUP. Deleting one of the two calls alone would have turned
+        the hold ON (RUNAWAY_RULINGS_20261208 arm B, rejected: it lost ex-top-3
+        and on R). Both calls stay; once accepted the second returns at once.
 
         ⚠️ WICKS ARE TESTS, CLOSES ARE ACCEPTANCE — operator's doctrine,
-        2026-09-03. This reads the CLOSED candle (iloc[-2]) like every other
-        latch in this file, so a wick through 50% arms nothing.
+        2026-09-03. This reads the CLOSED candle (self._cp, by time) like every
+        other latch in this file, so a wick through 50% arms nothing, and the
+        forming bar is never read (tests/check_forming_bar_withheld.py F6).
         ⚠️ LATCH-ONLY. Once accepted it stays accepted for the session: the
         runaway owns that move even if price falls back, and `reset_for_session`
         is the sole reset — the same discipline as broke_high/broke_low.
@@ -1608,23 +1625,10 @@ class ORBEngine:
                      or d.state in (ORBState.ARMED_LONG, ORBState.OPEN_LONG))
         beyond = (close > d.target_50pct) if long_side else (close < d.target_50pct)
         if not beyond:
-            # ⚠️ A PENDING CLOSE THAT DOES NOT HOLD IS DISCARDED, not carried.
-            # The runaway requires the hold at the NEXT tick; a close that
-            # reverses immediately is a wick with extra steps.
-            if d.fifty_pending:
-                logger.info("ORB: 50%% TP close did NOT hold (%.2f vs %.2f) — "
-                            "pending cleared, ORB setup stands", close,
-                            d.target_50pct)
-                d.fifty_pending = False
-            return
-        if not d.fifty_pending:
-            d.fifty_pending = True
-            logger.info("ORB: 1-min CLOSE %.2f beyond the 50%% TP %.2f — "
-                        "pending the hold", close, d.target_50pct)
             return
         d.fifty_accepted = True
-        logger.info("ORB: 50%% TP %.2f ACCEPTED (close beyond, held) — the "
-                    "runaway owns this move", d.target_50pct)
+        logger.info("ORB: 50%% TP %.2f ACCEPTED (one 1m close %.2f beyond) — the "
+                    "runaway owns this move", d.target_50pct, close)
         # 🔴 r228 — AND AN ALREADY-ARMED ENGINE MUST STAND DOWN HERE. The latch
         # was only ever consulted in `notify_position_closed`, so an engine
         # that was ARMED when acceptance landed stayed armed — and would still
@@ -1852,12 +1856,12 @@ class ORBEngine:
         if d.break_direction == "long":
             # (a) Runaway breakout — ran to the 50% TP with no retest → invalidate.
             # This is the setup that most favors a sweep reversal instead.
-            if d.fifty_accepted:                       # v4.13: a CLOSE, held
+            if d.fifty_accepted:                       # v4.13: a CLOSE beyond (single close, r198)
                 d.state = ORBState.INVALIDATED
                 d.invalidation_reason = "runaway"
                 logger.info(
                     f"ORB INVALIDATED: 50% TP ({d.target_50pct:.2f}) ACCEPTED "
-                    f"(close beyond, held) with no retest — the runaway owns it"
+                    f"(one 1m close beyond) with no retest — the runaway owns it"
                 )
                 return
             # RETEST (v3.3): the wick must ENTER the range (low < orb_high) and the
@@ -1887,12 +1891,12 @@ class ORBEngine:
                 logger.info(f"ORB INVALIDATED: 1m close={close:.2f} back inside range")
         else:
             # (a) Runaway breakout (short) — ran to the 50% TP with no retest.
-            if d.fifty_accepted:                       # v4.13: a CLOSE, held
+            if d.fifty_accepted:                       # v4.13: a CLOSE beyond (single close, r198)
                 d.state = ORBState.INVALIDATED
                 d.invalidation_reason = "runaway"
                 logger.info(
                     f"ORB INVALIDATED: 50% TP ({d.target_50pct:.2f}) ACCEPTED "
-                    f"(close beyond, held) with no retest — the runaway owns it"
+                    f"(one 1m close beyond) with no retest — the runaway owns it"
                 )
                 return
             # RETEST (v3.3) — mirror of the long side. Wick enters the range

@@ -1,5 +1,7 @@
 # TRADES — the specs
 
+**`TRADES.md` v5.42 · 2026-12-13 · r198 (RUN.14) — Runaway (its AS RUNNING block and the pre-fork doctrine): the arm is ONE 1m close beyond the 50 (single close, as traded; REC-20261208-2) plus the live price beyond at the firing tick, and the ATR floor reads CLOSED 5m bars only (REC-20261127-3; the operator 2026-12-08 "Agree" to both).**
+
 **`TRADES.md` v5.41 · 2026-11-26 · r166 (PARK.6) — section 9: PARK's exits gain the X1 underlying stop, first match, on QQQ and SPX only: at the fire `stop_level` = the 11:00 1m close - ATR5 for a call (+ ATR5 for a put), ATR5 the mean true range of the eighteen 5-minute bars 09:30-10:59 built from the 1m bars; out `park_stop` when the last completed 1m close is at or beyond it, priced as a stop (the mark, the mark, the bid, MARKET). The sealed study PARK_EXHAUSTION_20261126 (X1_atr5_1.0); the operator, 2026-11-26: "Yes to land". Section 6's stop table names it. The lock, the delta floor and the 15:45 close are unchanged.**
 
 **`TRADES.md` v5.40 · 2026-11-26 · r162 (FILL.4) — "The walk": a live call's FIRST rung is priced on the streamed quote re-read at posting (`EntryEngine._fresh_quote`, the read every later rung already makes; local, no broker call), not the tick's chain copy (2-6 s old at every QQQ / SPX entry on 2026-11-25). No fresh streamed quote: nothing posts that call and the next tick offers it again; a contract with no streamer symbol keeps the tick's quote. The ladder's rules are unchanged; paper and the wall are unchanged.**
@@ -212,8 +214,8 @@ under it must never validate a tight threshold.**
 RUNNING block carries every file:line) govern the older text below wherever they differ.**
 - **Window:** 09:35-10:30, the last entry 10:29 (`config.RUNAWAY_END` = (10, 30), no key; OTV4TEST r187, fixed at r68).
   From 10:30 to the 15:40 entries stop it is asked and recorded LOG-ONLY, never executed (OTV4TEST r254, `strategy/observe.py`).
-- **Arm:** the ORB's 50 ACCEPTED (a 1m close beyond it, held at the next close) and still held now (the last closed 1m
-  close and the live price beyond it); the direction is the break's.
+- **Arm:** the ORB's 50 ACCEPTED - ONE 1m close beyond it (single close; r198, REC-20261208-2) - and still held at the
+  firing tick (the last closed 1m close and the live price beyond it, `fifty_held_now`); the direction is the break's.
 - **Limits:** one Runaway per session on the box (`main._one_per_session_used`, read from trades.db, fails closed; the
   r179 cap, gating since OTV4TEST r281) and, inside it, one per break with re-validation on actual.
 - **Feasibility:** the 5m ATR at or above 0.08% of price (a hard veto below 0.05%). The ATR-to-delta map
@@ -254,8 +256,9 @@ the 50, the fizzle read, the trail, the +100% target, or a close through the
 boundary. The relaxed 14:00 extension below was removed at r176.
 
 **FOUNDATIONAL**
-· the ORB reached its 50% TP and **HELD** — a 1m *close* beyond, still on the
-  right side at the next tick. **This is the entire premise.**
+· the ORB reached its 50% TP and **HELD** — one 1m *close* beyond (the engine's
+  latch, single close since r198), and the live price still beyond at the firing
+  tick. **This is the entire premise.**
 · direction comes from the ORB state, never from a forecast.
 · firing **disarms the retest**: the runaway *is* the evidence price never came
   back for it.
@@ -264,7 +267,8 @@ boundary. The relaxed 14:00 extension below was removed at r176.
 before r187; the 14:00 relaxed extension is gone).
 
 **FEASIBILITY** — the ATR floor (the ATR→delta map below now answers only whether a strike is reachable; its delta is
-not read). Below **0.05% ATR the
+not read), read from CLOSED 5m bars only since r198 (REC-20261127-3: a bar counts once its start + 300 s <= now, from a
+frame read after that close; `analysis/volatility_engine.closed_atr_pct`, `main._runaway_atr_pct`). Below **0.05% ATR the
 required move was reached on 0% of 5,517 measured bars.**
 
 **Strike (the pre-r165 rule, RETIRED; kept for its measurement - the strike is `gamma_leverage_pick`, the AS RUNNING

@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-tests/check_orb_rearm_zone.py  v5.1
+tests/check_orb_rearm_zone.py  v5.2
+v5.2  2026-12-13  OTV5 r198 (RUN.14; REC-20261208-2, the operator 2026-12-08: "keep single close (as traded)") — Z3 / S4 /
+      S5 RE-POINTED (WA 38.4): one closed bar beyond the 50 now ACCEPTS on a single tracker call (no pending step; live
+      it always did, the tracker ran twice per tick on an ARMED engine). Z3 asserts one close accepts and the latch
+      holds through a fall-back; Z3c that the ORB stands down; a close short of the 50 still accepts nothing (Z3d). S4 /
+      S5 mirror it on the short side. Every other check unchanged.
 v5.1  2026-11-08  OTV5 r76 (RETIRE.1) — Z1d/Z1d2 state the confirmation-spent predicate locally: strategy/orb_strategy.py (its home) is removed with the
       ORB trade; what they pin - the ENGINE's seqs across notify_position_closed - is unchanged.
 v5.0  2026-10-25  OTV5 r7 (SPLIT.1) — HEADER RESET AT THE LINEAGE SPLIT. Every entry below this line is the predecessor's history (cited by its own prefix); from here each change to this file counts v5.1, v5.2, ...
@@ -249,20 +254,25 @@ def main():
           not d.fifty_accepted and not d.fifty_pending,
           f"accepted={d.fifty_accepted} pending={d.fifty_pending}")
 
-    # ── Z3 — A CLOSE BEYOND THAT DOES NOT HOLD IS DISCARDED ─────────────
-    # ⚠️ The runaway requires the hold at the next tick. A close that reverses
-    # immediately is a wick with extra steps, and the ORB setup must stand.
+    # ── Z3 — ONE CLOSE BEYOND ACCEPTS (r198, REC-20261208-2: single close) ─
+    # The live-price half is the runaway's fifty_held_now at the firing tick;
+    # the engine's latch is the close alone, as every Runaway was traded.
     e, d = armed_long_engine()
-    e._update_break_latches(_bars(228.40))              # closed beyond -> pending
-    check("Z3 one close beyond the 50% is PENDING, not accepted",
-          d.fifty_pending and not d.fifty_accepted,
-          f"pending={d.fifty_pending}")
+    e._update_break_latches(_bars(228.40))              # one close beyond -> accepted
+    check("Z3 one close beyond the 50% ACCEPTS it (single close, no pending step)",
+          d.fifty_accepted and not d.fifty_pending,
+          f"accepted={d.fifty_accepted} pending={d.fifty_pending}")
     e._update_break_latches(_bars(227.90))              # fell back
-    check("Z3b a pending close that does not hold is cleared",
-          not d.fifty_pending and not d.fifty_accepted)
+    check("Z3b a fall-back after that close leaves it accepted (latch)",
+          d.fifty_accepted and not d.fifty_pending)
     e.notify_position_closed()
-    check("Z3c and the ORB is still armed after that failed acceptance",
-          e._data.state == OE.ORBState.ARMED_LONG, e._data.state)
+    check("Z3c and the ORB stands down as 'runaway'",
+          e._data.state == OE.ORBState.INVALIDATED
+          and e._data.invalidation_reason == "runaway", e._data.state)
+    e, d = armed_long_engine()
+    e._update_break_latches(_bars(228.00))              # short of 228.03
+    check("Z3d a close short of the 50% accepts nothing",
+          not d.fifty_accepted and not d.fifty_pending)
 
     # ── Z4 — ACCEPTED 50% HANDS THE MOVE TO THE RUNAWAY ─────────────────
     # 🔴 "If it reaches the 50, then the runaway owns it unequivocally — that
@@ -362,11 +372,11 @@ def main():
 
     # ── S4 — close BELOW that holds accepts, and stands the ORB down ────
     e, _ = armed_short_engine()
-    e._update_break_latches(_bars(225.40))      # closed beyond -> pending
-    check("S4 a SHORT close below the 50% is pending",
-          e._data.fifty_pending and not e._data.fifty_accepted)
-    e._update_break_latches(_bars(225.30))      # held
-    check("S4b and holding accepts it",
+    e._update_break_latches(_bars(225.40))      # one close beyond -> accepted (r198)
+    check("S4 a SHORT close below the 50% accepts it (single close)",
+          e._data.fifty_accepted and not e._data.fifty_pending)
+    e._update_break_latches(_bars(225.30))
+    check("S4b and it stays accepted",
           e._data.fifty_accepted, str(e._data.fifty_accepted))
     e.notify_position_closed()
     check("S4c an accepted SHORT 50% stands the ORB down as 'runaway'",
@@ -374,12 +384,14 @@ def main():
           and e._data.invalidation_reason == "runaway",
           f"{e._data.state}/{e._data.invalidation_reason}")
 
-    # ── S5 — a pending SHORT close that reverses is cleared ─────────────
+    # ── S5 — a SHORT close above the 50% accepts nothing; once accepted it latches
     e, _ = armed_short_engine()
+    e._update_break_latches(_bars(225.70))      # above 225.63
+    s5a = not e._data.fifty_pending and not e._data.fifty_accepted
     e._update_break_latches(_bars(225.40))
     e._update_break_latches(_bars(225.90))      # back above the 50%
-    check("S5 a SHORT pending close that does not hold is cleared",
-          not e._data.fifty_pending and not e._data.fifty_accepted)
+    check("S5 a SHORT close short of the 50% accepts nothing; an accepted one survives a fall-back",
+          s5a and e._data.fifty_accepted and not e._data.fifty_pending)
 
     print()
     if _fails:

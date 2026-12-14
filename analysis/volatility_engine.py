@@ -1,5 +1,10 @@
 """
-analysis/volatility_engine.py  v5.0
+analysis/volatility_engine.py  v5.1
+v5.1  2026-12-13  OTV5 r198 (RUN.14; REC-20261127-3, the operator 2026-12-08 "Agree") — NEW closed_atr_pct(): the ATR
+      percent Runaway's veto reads, from CLOSED 5m bars only - a bar counts once its start + 300 s <= now - and from a
+      frame read after that bar closed (fetched_at >= the latest 5m close + BAR_FINAL_GRACE_S; otherwise the caller's
+      refetch() is read, never the shared cache). Same formula as analyze() (atr_series EWM-14 / price x 100). analyze()
+      and every VolatilityState field are unchanged: only Runaway's gate reads the new value.
 v5.0  2026-10-25  OTV5 r7 (SPLIT.1) — HEADER RESET AT THE LINEAGE SPLIT. Every entry below this line is the predecessor's history (cited by its own prefix); from here each change to this file counts v5.1, v5.2, ...
 v4.4  2026-10-03  OTV4TEST r221 (UTIL.1) — comment only: state.vwap is a frame-wide VWAP spanning more than one session, not the session VWAP (derived.anchors.vwap_now); names kept because they are recorded keys.
 v4.3  2026-08-28  r175: VolatilityState carries df_5m (the frame its ATR
@@ -260,6 +265,62 @@ class VolatilityEngine:
         if self._last_state:
             return self._last_state.atr_current * multiplier
         return 0.0
+
+
+# ══ r198 (RUN.14) — RUNAWAY'S ATR VETO READS CLOSED 5m BARS ONLY ══════════════
+# REC-20261127-3, ruled 2026-12-08 ("Agree"): "closed 5m bars only, by time (bar start+300s<=now), frame refreshed
+# after close". 📊 ATR_FORMING_BAR_20261127: the forming bar carries ~13% of the EWM-14 weight and pulls the value
+# DOWN (closed-only is +6.1% at the median), so near the 0.08 floor 33% of verdicts flipped with the tick's phase in
+# the bar - a coin toss that has nothing to do with the tape. RUNAWAY_RULINGS_20261208: 0 of 192 OTV5 trades change.
+# ⚠️ ONLY RUNAWAY'S GATE READS THIS. analyze() still reads the frame as handed (forming bar in): atr_pct /
+# atr_normalized feed indicator_series, character_ledger, fire_snapshot and the exits, and moving them would put an
+# unmarked seam in five tables and touch exits this ruling does not cover.
+_BAR_5M_S = 300.0
+
+
+def closed_atr_pct(df_5m, price, now, fetched_at=None, refetch=None, grace_s=None):
+    """r198 (RUN.14) — ATR as a PERCENT of `price` over the CLOSED 5m bars at `now`, or None (unreadable).
+
+    A bar is closed when its start + 300 s <= now (the ruling's definition). The bar that closed last is only
+    final in a frame read after it closed: when `fetched_at` (epoch s, when `df_5m` was read) is before the latest
+    5m close + grace_s (utils.time_utils.BAR_FINAL_GRACE_S), `refetch()` supplies a fresh frame. If that fails, only
+    the rows already final when `df_5m` was read count (start + 300 + grace_s <= fetched_at) - still closed bars,
+    never a forming one. `now` is a datetime / Timestamp / epoch seconds. Never raises."""
+    try:
+        from utils.time_utils import BAR_FINAL_GRACE_S, _epoch_s
+        g = float(BAR_FINAL_GRACE_S if grace_s is None else grace_s)
+        t = _epoch_s(now)
+        px = float(price) if price is not None else 0.0
+        if t is None or not (px > 0) or px != px:
+            return None
+        last_close = (t // _BAR_5M_S) * _BAR_5M_S
+        frame, cut = df_5m, t
+        if fetched_at is None or float(fetched_at) < last_close + g:
+            fresh = None
+            if refetch is not None:
+                try:
+                    fresh = refetch()
+                except Exception:                                   # noqa: BLE001
+                    fresh = None
+            if fresh is not None and len(fresh):
+                frame = fresh
+            elif fetched_at is not None:
+                cut = min(t, float(fetched_at) - g)
+            else:
+                return None
+        if frame is None or len(frame) == 0:
+            return None
+        starts = [_epoch_s(ix) for ix in frame.index]
+        keep = [s is not None and s + _BAR_5M_S <= cut for s in starts]
+        closed = frame[keep]
+        if len(closed) == 0:
+            return None
+        atr = float(atr_series(closed, ATR_PERIOD).iloc[-1])
+        if atr != atr or atr < 0:
+            return None
+        return atr / px * 100.0
+    except Exception:                                               # noqa: BLE001
+        return None
 
 
 # Module-level singleton

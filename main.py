@@ -1,5 +1,11 @@
 """
-main.py  v5.52
+main.py  v5.53
+v5.53  2026-12-13  OTV5 r198 (RUN.14; REC-20261127-3, the operator 2026-12-08 "Agree") — RUNAWAY'S ATR VETO READS CLOSED
+      5m BARS ONLY. The dispatch hands RunawayContinuation _runaway_atr_pct(ctx) (analysis/volatility_engine
+      .closed_atr_pct: bars whose start + 300 s <= now, from a frame read after the latest 5m close - run_analysis
+      records ctx["df_5m_fetched_at"] from DataCache.fetched_at; an older frame is re-read from the feed store once per
+      5m bar, never into the shared cache) in place of ctx["vol"].atr_pct, whose frame carries the forming bar.
+      Unreadable -> 0.0 (target_delta refuses it). ctx["vol"], the exits and every other reader are unchanged.
 v5.52  2026-12-13  OTV5 r197 (RUN.13 + OVN.1 + DER.1; record / observation only) — THREE PASSES, NONE BEFORE AN ORDER.
       (1) NEW _runaway_depth_pass(ctx): strategy/runaway_depth.pass_(the tick's price, df_1m), right after
       _park_shadow_pass in both branches (the main tick: after the tick's orders; the hard-close branch: after the
@@ -2042,6 +2048,48 @@ class FeedBlind(ValueError):
     30-errors shutdown."""
 
 
+def _cache_fetched_at(cache, timeframe):
+    """r198 (RUN.14) — DataCache.fetched_at, None when the cache cannot say (a test double without it). Never raises."""
+    try:
+        return cache.fetched_at(timeframe)
+    except Exception:                                           # noqa: BLE001
+        return None
+
+
+# r198 (RUN.14) — the store re-read for the closed-bar ATR, kept for the 5m bar it was read in, so a frame that
+# predates the latest close costs ONE extra feed-store read per 5m bar, never one per tick. Never the shared cache:
+# the exits and every other reader keep the frame they had.
+_RUNAWAY_ATR_FRAME = {"bar": None, "df": None}
+
+
+def _runaway_atr_pct(ctx, now=None) -> float:
+    """r198 (RUN.14) — Runaway's ATR veto input: closed 5m bars only (analysis/volatility_engine.closed_atr_pct),
+    as a PERCENT. 0.0 when unreadable (target_delta refuses it: the veto fails closed). Never raises."""
+    try:
+        from analysis.volatility_engine import closed_atr_pct
+        from utils.time_utils import _epoch_s
+        t = _epoch_s(now if now is not None else now_et())
+        if t is None:
+            return 0.0
+        bar = int(t // 300)
+
+        def _refetch():
+            if _RUNAWAY_ATR_FRAME["bar"] == bar and _RUNAWAY_ATR_FRAME["df"] is not None:
+                return _RUNAWAY_ATR_FRAME["df"]
+            from config import TIMEFRAMES as _TF
+            from data.market_data import fetch_candles
+            df = fetch_candles(INSTRUMENT, "5m", int(_TF.get("5m", {}).get("candles", 100)))
+            if df is not None and len(df):
+                _RUNAWAY_ATR_FRAME["bar"], _RUNAWAY_ATR_FRAME["df"] = bar, df
+            return df
+
+        v = closed_atr_pct(ctx.get("df_5m"), ctx.get("price"), t,
+                           fetched_at=ctx.get("df_5m_fetched_at"), refetch=_refetch)
+        return float(v) if v is not None else 0.0
+    except Exception:                                           # noqa: BLE001
+        return 0.0
+
+
 def run_analysis(state: BotState, chain=None) -> dict:
     """Fetch all market data and run analysis pipeline."""
     cache  = get_cache()
@@ -2087,6 +2135,9 @@ def run_analysis(state: BotState, chain=None) -> dict:
         "structure": structure,
         "df_1m":     df_1m,
         "df_5m":     df_5m,
+        # r198 (RUN.14) — when that 5m frame was read: Runaway's closed-bar ATR re-reads the store when it predates
+        # the latest 5m close (analysis/volatility_engine.closed_atr_pct). Read only.
+        "df_5m_fetched_at": _cache_fetched_at(cache, "5m"),
         # OTV4TEST r5 — the level engine retires levels inside the opening range
         "orb":       (get_orb_engine().data if _orb_engine_ready() else None),
         # OTV4TEST r29 — the tape the session levels are built from (levels v5.0)
@@ -4688,21 +4739,13 @@ def attempt_new_entry(ctx: dict, ms: MarketState, state: BotState):
     # first, the retest arm would stay live waiting for a pullback the tape has
     # already declined to give.
     _now_et_hhmm = _now_disp.strftime("%H:%M") if _now_disp else ""
-    _atr_pct = 0.0
-    try:
-        # 🔴 r96 — PERCENT, NOT THE FRACTION. This value is handed to
-        # RunawayContinuation (ATR floor 0.08, hard veto 0.05, the ATR->delta
-        # map) and to SweepCreditSpread (ATR ceiling 0.20) — every one of them a
-        # PERCENT threshold. Fed the fraction, the runaway's floor refused
-        # everything and the sweep's ceiling refused nothing, so the SAME defect
-        # failed closed on one strategy and open on the other.
-        # Fallback is ×100 of the fraction so a part-baked box gets the right
-        # number rather than a falsy 0.0 that would skip the veto.
-        _atr_pct = float(getattr(ctx["vol"], "atr_pct", None)
-                         or (float(getattr(ctx["vol"], "atr_normalized", 0.0) or 0.0)
-                             * 100.0))
-    except Exception:                                          # noqa: BLE001
-        _atr_pct = 0.0
+    # 🔴 r96 — PERCENT, NOT THE FRACTION: Runaway's ATR floor 0.08 and hard veto 0.05 are PERCENT thresholds
+    # (tests/check_atr_units.py). 🔴 r198 (RUN.14; REC-20261127-3, the operator 2026-12-08 "Agree") — AND FROM
+    # CLOSED 5m BARS ONLY. This read ctx["vol"].atr_pct, whose frame carries the FORMING 5m bar: near the floor the
+    # verdict flipped with the tick's phase inside the bar (ATR_FORMING_BAR_20261127: 33% of verdicts at
+    # 0.075-0.085). _runaway_atr_pct reads only bars whose start + 300 s <= now, from a frame read after the latest
+    # close; unreadable -> 0.0, which target_delta refuses (fails closed). ctx["vol"] itself is untouched.
+    _atr_pct = _runaway_atr_pct(ctx)
 
     # ── Priority 2: RUNAWAY CONTINUATION ────────────────────────────────────
     # r179 — ONE PER SESSION ON THIS BOX (operator, 2026-08-28: "Only one

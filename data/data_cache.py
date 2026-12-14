@@ -1,5 +1,8 @@
 """
-data/data_cache.py  v5.1
+data/data_cache.py  v5.2
+v5.2  2026-12-13  OTV5 r198 (RUN.14) — NEW fetched_at(timeframe): the epoch second the cached frame was read (None
+      before the first read), so Runaway's closed-bar ATR (analysis/volatility_engine.closed_atr_pct) can tell whether
+      the 5m frame was read after the latest 5m close. Read only: every refresh and every frame served are unchanged.
 v5.1  2026-12-12  OTV5 r191 (PRE.7; record only) — get_price keeps where the price it returns came from: a fresh
       fetch_quote copies market_data.LAST_QUOTE; a reuse inside the 5 s window reads src "cache" with the rx of the
       read it reused (contract v1.1b s2.5); price_src() hands it to main.run_analysis for the prepared-plan record.
@@ -102,6 +105,11 @@ class DataCache:
         except Exception:                                       # noqa: BLE001
             self._price_src_now = {}
         return self._last_price
+
+    def fetched_at(self, timeframe: str):
+        """r198 (RUN.14; read only) — epoch seconds when `timeframe`'s cached frame was read, None if never."""
+        v = self._fetched_at.get(timeframe)
+        return float(v) if v else None
 
     def price_src(self) -> dict:
         """r191 (PRE.7; record only) — {"src", "rx", "price"} of the last get_price answer."""

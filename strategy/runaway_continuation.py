@@ -1,5 +1,7 @@
 """
-strategy/runaway_continuation.py  v5.6
+strategy/runaway_continuation.py  v5.7
+v5.7  2026-12-13  OTV5 r198 (RUN.14; REC-20261208-2) — DOCS ONLY: the FOUNDATIONAL gate and runaway_confirmed say what
+      runs - one 1m close beyond the 50 (the engine's latch) and the live price beyond at the firing tick. No code change.
 v5.6  2026-12-12  OTV5 r191 (PRE.7; record only) — gamma_leverage_pick takes a record-only out-param `rec` (beside
       `note`): when given a dict it receives first_otm_strike, runner_up_strike and runner_up_score (the second of the
       pool the winner was ranked in, by the same key; None with no second candidate or no OTM strike) for the
@@ -195,8 +197,9 @@ a defect, not a conservatism.
 GATE CATEGORIES — required by WA §36. Only SELECTION is ever relaxed.
 ════════════════════════════════════════════════════════════════════════════
 **FOUNDATIONAL — never relaxed.**
-  · the ORB ran to its 50% TP and **HELD** it - a 1m CLOSE beyond, still on the
-    right side at the next tick. **This is the entire premise: the move is in
+  · the ORB ran to its 50% TP and **HELD** it - ONE 1m CLOSE beyond (the engine's
+    latch, single close: r198), and the live price still on the right side at
+    the firing tick (runaway_confirmed). **This is the entire premise: the move is in
     EVIDENCE, not forecast.** Without it there is no runaway, only an ORB and a
     guess - and a guess is what four independent searches found no basis for.
   · direction comes from the ORB state, never from a prediction.
@@ -291,10 +294,13 @@ def target_delta(atr_pct: float) -> Optional[float]:
 
 def runaway_confirmed(orb, price_now: float, prev_close: float,
                       direction: str) -> bool:
-    """Did the 1m bar CLOSE beyond the 50% TP and hold at the next tick?
+    """Is the 50% TP held NOW: the last closed 1m close AND the live price beyond it?
 
     Operator's spec, 2026-08-19: *"Broke it on a 1-minute candle close, still on
-    the right side after the next tick."*
+    the right side after the next tick."* 🔴 r198 (RUN.14, REC-20261208-2, the
+    operator 2026-12-08: "keep single close (as traded)") — the engine accepts
+    the 50 on ONE closed 1m bar beyond it; THIS is the "still on the right side"
+    half, read at the firing tick (runaway_plan's `fifty_held_now`).
 
     ⚠️ THE CLOSE IS THE POINT. A wick through the level is a touch, not a
     decision - v3's own liquidity doctrine says so and its sweep detection was

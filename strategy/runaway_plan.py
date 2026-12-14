@@ -1,5 +1,9 @@
 """
-strategy/runaway_plan.py  v5.4
+strategy/runaway_plan.py  v5.5
+v5.5  2026-12-13  OTV5 r198 (RUN.14; REC-20261208-2) — DOCS ONLY: the arm is ONE 1m close beyond the 50 (the
+      engine's latch, single close as traded) plus the live price beyond at the firing tick (fifty_held_now). The
+      plan_tick hold text is kept byte-identical (its "held" is the fifty_held_now half; tests/check_preempt_record R10
+      pins the replay digest). Every check, verdict and value unchanged; the atr_pct check records what main hands it.
 v5.4  2026-12-12  OTV5 r191 (PRE.7; record only) — THE PREPARED-PLAN RECORD'S HOOKS (contract v1.1b s2, s4). prepare()
       hands utils/preempt_record.note_prepare the tick, the preparation and its references (orb, price, chain, df_1m,
       the break's frozen-band key) right after the tick opens, and nothing else; on a tick that runs the pick it keeps
@@ -49,8 +53,9 @@ v1.0  2026-09-08  OTV4TEST r3 — THE RUNAWAY PLAN (PLAN_SPEC §30), agreed with
       and a lot of volume and we just wanna participate in it and when it
       fizzles out … we want out of it."* Starting at the 50.
 
-      ARM — the 50% level ACCEPTED: a 1m close beyond it that held. That is
-      the engine's own latch (`orb.fifty_accepted`, r221), now also what
+      ARM — the 50% level ACCEPTED: ONE 1m close beyond it (single close,
+      r198 / REC-20261208-2; the live price beyond at the firing tick is
+      `fifty_held_now` below). That is the engine's own latch (`orb.fifty_accepted`, r221), now also what
       invalidates the ORB (orb_engine v4.13) — one event, two consumers.
       Direction is the break's. A wick to the 50 arms nothing.
 
@@ -376,7 +381,7 @@ class RunawayPlan:
             return prep
         t.check("revalidation", None, True)
 
-        # the trigger: the 50 ACCEPTED (close + hold) — the engine's latch
+        # the trigger: the 50 ACCEPTED (ONE 1m close beyond, r198) — the engine's latch
         accepted = bool(getattr(orb, "fifty_accepted", False))
         t.check("fifty_accepted", prep.tp50, accepted)
         # 🔴 r24 — THE RUN HAS A SIGN. `abs()` counted a move AGAINST the break as a
