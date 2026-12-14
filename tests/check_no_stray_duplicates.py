@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-tests/check_no_stray_duplicates.py  v5.0
+tests/check_no_stray_duplicates.py  v5.1
+v5.1  2026-12-13  OTV5 r197 (HYG.30) — S3 reads the feed unit from its one source, setup_ec2.sh's candle-feed.service heredoc
+      (deploy/candle-feed.service, a dead second form whose .env was never written, is deleted).
 v5.0  2026-10-25  OTV5 r7 (SPLIT.1) — HEADER RESET AT THE LINEAGE SPLIT. Every entry below this line is the predecessor's history (cited by its own prefix); from here each change to this file counts v5.1, v5.2, ...
 v1.1  2026-09-07  r302 - S1 IS STAGE-AWARE. land.sh applies DEL at line 409 and
 runs CHECKs at 371, so during the very land that removes them the strays are
@@ -100,9 +102,12 @@ def main() -> int:
     # S3 — THE UNIT FILE IS THE AUTHORITY ON WHICH COPY IS LIVE, not the
     # filename. Pinned so a future tidy-up cannot delete the wrong one by
     # reading `candle_feed` in the ExecStart line and assuming the root file.
-    unit = os.path.join(ROOT, "deploy", "candle-feed.service")
-    txt = open(unit).read() if os.path.exists(unit) else ""
-    check("S3  candle-feed.service execs the MODULE data.candle_feed",
+    # r197 (HYG.30): the unit's one source is setup_ec2.sh's heredoc (the deploy/ copy was deleted)
+    unit = os.path.join(ROOT, "setup_ec2.sh")
+    src = open(unit).read() if os.path.exists(unit) else ""
+    i = src.find("/etc/systemd/system/candle-feed.service > /dev/null << FEEDEOF")
+    txt = src[i:src.find("\nFEEDEOF", i)] if i >= 0 else ""
+    check("S3  candle-feed.service (setup_ec2.sh's heredoc, the one source) execs the MODULE data.candle_feed",
           "-m data.candle_feed" in txt,
           "so data/candle_feed.py is live and the root copy was the stray")
 

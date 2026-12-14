@@ -1,5 +1,15 @@
 """
-execution/exit_engine.py  v5.39
+execution/exit_engine.py  v5.40
+v5.40  2026-12-13  OTV5 r197 (PAPER.3; alert only; REC-20261210-6) — A PAPER CLOSE STILL UNFILLED AFTER 90 s PAGES ONCE.
+      r171's net (_close_watch_begin / _end) returns on paper by design, so CVX's 161-minute paper close on 12-10 sent no
+      page. NEW _paper_watch_begin / _paper_watch_end wrap the r181 strict paper close (the hard-close cross is not
+      wrapped) on their own in-memory keys and page once per trade "PAPER close STILL NOT FILLED at 90 s <ref>
+      (<reason>): <n> contract(s) still OPEN on paper; mark ..; last limit ..; first attempt .. ET (.. s ago); the box
+      keeps re-posting at the mark" through _alert_live_exit_once (kind paper-still-unfilled). Worded so it does NOT match
+      the cash-critical "STILL NOT FILLED after" (alert_route CRITICAL_RE and dtp alert_triage / alert_router, exact
+      parity, unchanged): it is routed through control and triaged, never sent direct. A gap > CLOSE_WATCH_GAP_S between
+      passes restarts the clock; a fill clears the keys. The live _close_watch_* bodies, every price, order and the
+      close's FillResult are unchanged; the hooks never raise.
 v5.39  2026-12-12  OTV5 r193 (EXIT.20; REC-20261204-13; label only) — A HARD STOP NAMES ITS FLOOR'S DISTANCE FROM THE
       SIGNAL'S MARK, NOT FROM THE FILL. The strategy prices stop_premium off the signal's mark, and the label divided
       it by the fill: UNH read hard_stop_15% and AMZN hard_stop_24% while both floors were 80% of the signal's mark
@@ -4154,7 +4164,9 @@ class ExitEngine:
             # r181 (PAPER.1) — every single-leg close but the 15:55 cross fills only when the market reaches its price.
             if ("hard_close" not in (reason or "").lower() and self._paper_strict_shape(record)
                     and not _PF.INSTANT):                       # INSTANT: a check pinning the pre-r181 paper close
+                self._paper_watch_begin(record)                  # r197 (PAPER.3): alert only, never raises
                 _res = self._paper_close_strict(record, reason, float(mark_price))
+                self._paper_watch_end(record, _res, reason, mark_price)   # r197 (PAPER.3): alert only, never raises
                 if _res.confirmed:
                     self._latch_release(record)               # r189 (EXIT.8): filled - nothing left to pursue
                 return self._stamp_exit_latency(record, _res)
@@ -4231,6 +4243,54 @@ class ExitEngine:
                 f"({now - float(first):.0f} s ago); the box keeps retrying")
         except Exception as exc:                               # noqa: BLE001
             logger.warning(f"close watch failed ({type(exc).__name__}) - alert only, the close is unaffected")
+
+    # r197 (PAPER.3; alert only; REC-20261210-6) — THE 90 s NET ON A PAPER CLOSE. r171's net (_close_watch_*) returns on
+    # paper by design, so CVX's 161-minute paper close on 12-10 paged nothing. These two mirror it for the r181 strict
+    # paper close, on their own in-memory keys (_paper_watch_first / _paper_watch_last), and page ONCE per trade
+    # "PAPER close STILL NOT FILLED at 90 s ..." - worded so it does NOT match the cash-critical "STILL NOT FILLED after"
+    # phrase (alert_route CRITICAL_RE, dtp alert_triage / alert_router, kept in exact parity): a paper close is routed
+    # through control and triaged, never sent direct as an emergency. The live methods above are byte-for-byte unchanged.
+    # Reads and writes only those keys; never touches the close, its price or its orders; never raises.
+    def _paper_watch_begin(self, record: TradeRecord) -> None:
+        try:
+            if not self.paper_trading:
+                return
+            now = _epoch_now()
+            first = record.get("_paper_watch_first")
+            last = record.get("_paper_watch_last")
+            if first is None or (last is not None and now - float(last) > CLOSE_WATCH_GAP_S):
+                record["_paper_watch_first"] = now
+        except Exception:                                      # noqa: BLE001
+            pass
+
+    def _paper_watch_end(self, record: TradeRecord, result, reason: str, mark_price) -> None:
+        try:
+            if not self.paper_trading:
+                return
+            if result is not None and getattr(result, "confirmed", False):
+                record.pop("_paper_watch_first", None)
+                record.pop("_paper_watch_last", None)
+                return
+            now = _epoch_now()
+            record["_paper_watch_last"] = now
+            first = record.get("_paper_watch_first")
+            if first is None or now - float(first) < STILL_UNFILLED_S:
+                return
+            tid = str(record.get("trade_id") or "")
+            if not tid or (tid, "paper-still-unfilled") in self._live_exit_alerted:
+                return
+            total = int(record.get("contracts") or 0)
+            lim = record.get("_exit_last_limit")
+            mk = ("%.2f" % float(mark_price)) if mark_price is not None else "none"
+            when = datetime.fromtimestamp(float(first), _ET).strftime("%H:%M:%S")
+            self._alert_live_exit_once(
+                tid, "paper-still-unfilled",
+                f"PAPER close STILL NOT FILLED at {STILL_UNFILLED_S:.0f} s {tid[:8]} ({reason}): "
+                f"{total} contract(s) still OPEN on paper; mark {mk}"
+                f"{'; last limit %.2f' % float(lim) if lim else ''}; first attempt {when} ET "
+                f"({now - float(first):.0f} s ago); the box keeps re-posting at the mark")
+        except Exception as exc:                               # noqa: BLE001
+            logger.warning(f"paper close watch failed ({type(exc).__name__}) - alert only, the close is unaffected")
 
     def _stamp_exit_latency(self, record: TradeRecord,
                             result: FillResult) -> FillResult:

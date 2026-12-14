@@ -1,4 +1,5 @@
-"""tests/check_header_series.py — v5.0
+"""tests/check_header_series.py — v5.1
+v5.1  2026-12-13  OTV5 r197 (HYG.30) — deploy/candle-feed.service is deleted (setup_ec2.sh's heredoc is the one source): H2 reads the five that remain.
 v5.0  2026-10-25  OTV5 r12 (HDR.1) — new. The operator, 2026-10-25: every header starts at 5 from the lineage split and
       each edit counts v5.1, v5.2, ... A revision-by-revision audit of r8-r11 found every edit bumped by exactly .1, but
       six files r7's reset never reached still carried the predecessor's numbers (deploy/candle-feed.service v4.0,
@@ -75,10 +76,10 @@ def off_series(root, files):
 _seen, _bad = off_series(_root, tracked(_root))
 check("H1  every versioned header in the tree is in the v5 series", not _bad, "off-series=%s" % _bad[:12])
 
-SIX = ("deploy/candle-feed.service", "deploy/candle-logger.service", "deploy/s3-push.service",
+SIX = ("deploy/candle-logger.service", "deploy/s3-push.service",
        "deploy/s3-push.timer", "feed.info", "requirements.txt")
 _six = {p: header_version(os.path.join(_root, p)) for p in SIX}
-check("H2  the six files r7 missed read v5.0", all(v == (5, 0) for v in _six.values()), str(_six))
+check("H2  the files r7 missed (five since r197 deleted deploy/candle-feed.service) read v5.0", all(v == (5, 0) for v in _six.values()), str(_six))
 check("H3  the scan read more than 500 versioned headers", _seen > 500, "seen=%d" % _seen)
 
 with tempfile.TemporaryDirectory(prefix="check_header_series_") as _t:

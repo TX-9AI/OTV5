@@ -1,5 +1,13 @@
 """
-execution/entry_engine.py  v5.24
+execution/entry_engine.py  v5.25
+v5.25 2026-12-13  OTV5 r197 (LOG.5; log only; REC-20261210-8) — A RESTING ONE-SHOT IS SAID AS RESTING, NOT AS A FAILURE.
+      12-10: enter() logged "Entry order failed — no confirmed fill, no position recorded" at ERROR on 7 of 7 entries,
+      although each led order filled 0.19-1.31 s after its post and was booked by the tend. When no fill comes back and
+      THIS fire's order rests (_RESTING holds its pin on this side), enter() now logs one INFO line from NEW
+      resting_note: "[oneshot] <strategy> entry order RESTING - <occ> BUY <n> @ <limit> (order <id>, posted <s> s ago);
+      no fill yet, it is booked when it fills - no position recorded until then". Every other no-fill keeps the ERROR.
+      resting_note reads _RESTING only (no broker call, no state change) and never raises. Return values, orders, the
+      tend and the booking are unchanged.
 v5.24 2026-12-12  OTV5 r192 (REC.3; record only; REC-20261130-8 + REC-20261202-5 + REC-20261204-2) — THE TRADE ROW CARRIES THE QUOTE OF THE ORDER
       THAT FILLED, AND A GUARD LATE BOOKING KEEPS ITS FILL IDS. entry_mark_at_fire / entry_bid_at_fire /
       entry_ask_at_fire (and entry_slippage = fill - that mark) were the walk's FIRST fire's (SOFI 12-04: 0.055
@@ -659,7 +667,11 @@ class EntryEngine:
             signal, sizing.contracts)
 
         if fill_premium is None or filled_qty <= 0:
-            logger.error("Entry order failed — no confirmed fill, no position recorded")
+            _rest = resting_note(self.paper_trading, signal)    # r197 (LOG.5): log only, never raises
+            if _rest:
+                logger.info(_rest)
+            else:
+                logger.error("Entry order failed — no confirmed fill, no position recorded")
             return None
         return self._book_fill(signal, fill_premium, order_id, filled_qty, sizing.contracts)
 
@@ -1830,6 +1842,24 @@ def resting_block(paper: bool, rk=None) -> str:
             return (f"a {k[1]} entry order is resting on this box ({x.occ} @ {x.limit:.2f}, posted "
                     f"{max(0.0, time.time() - (x.t_post or time.time())):.0f} s ago): one working entry per box")
     return ""
+
+
+def resting_note(paper: bool, signal) -> str:
+    """r197 (LOG.5; log only, REC-20261210-8) - '' or the line enter() logs when no fill came back because THIS fire's
+    one-shot order is resting (_RESTING holds its pin on this side: paper / live). 12-10: r184's "Entry order failed"
+    ERROR was logged on 7 of 7 entries although each order filled 0.19-1.31 s after its post and was booked by the
+    tend. Reads _RESTING only: no broker call, no state change. Never raises ('' = the ERROR stays)."""
+    try:
+        pid = _pin_id(signal)
+        r = _RESTING.get(("P" if paper else "L",) + pid)
+        if r is None:
+            return ""
+        age = max(0.0, time.time() - (r.t_post or time.time()))
+        return (f"[oneshot] {pid[0]} entry order RESTING - {r.occ} BUY {int(r.contracts)} @ {float(r.limit):.2f} "
+                f"(order {r.oid or '?'}, posted {age:.1f} s ago); no fill yet, it is booked when it fills - "
+                f"no position recorded until then")
+    except Exception:                                          # noqa: BLE001
+        return ""
 
 
 def _as_fire(signal, r) -> None:

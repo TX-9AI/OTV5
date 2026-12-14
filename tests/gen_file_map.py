@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-tests/gen_file_map.py  v5.1
+tests/gen_file_map.py  v5.2
+v5.2  2026-12-13  OTV5 r197 (HYG.2) — the absent-modules note cites git history for INHERITED_FINDINGS.md (removed at r197).
 v5.1  2026-11-08  OTV5 r94 (CAP.1) — tools/capture_all.py is an entry point (deploy/install_capture_timer.sh launches it).
 v5.0  2026-10-25  OTV5 r7 (SPLIT.1) — HEADER RESET AT THE LINEAGE SPLIT. Every entry below this line is the predecessor's history (cited by its own prefix); from here each change to this file counts v5.1, v5.2, ...
 v4.19 2026-10-08  OTV4TEST r261 — tools/rebuild_1m_from_last_trade.py (SEED.3) is an entry point: a hand-run repair tool, run on
@@ -527,7 +528,7 @@ def _absent_block(dst):
                "dropped at first and **RESTORED**: they are structure providers, not\n"
 
                "stack. They were cut on location and name rather than on what they\n"
-               "compute. See `docs/INHERITED_FINDINGS.md`.\n")
+               "compute. See `docs/INHERITED_FINDINGS.md` in git history (`git show 4936935:docs/INHERITED_FINDINGS.md`; removed at r197, HYG.2).\n")
     if not os.path.exists(dst):
         return default
     txt = open(dst, encoding="utf-8").read()

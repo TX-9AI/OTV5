@@ -1,5 +1,18 @@
 """
-main.py  v5.51
+main.py  v5.52
+v5.52  2026-12-13  OTV5 r197 (RUN.13 + OVN.1 + DER.1; record / observation only) — THREE PASSES, NONE BEFORE AN ORDER.
+      (1) NEW _runaway_depth_pass(ctx): strategy/runaway_depth.pass_(the tick's price, df_1m), right after
+      _park_shadow_pass in both branches (the main tick: after the tick's orders; the hard-close branch: after the
+      close work) - per Runaway trade the leg origin, the entry's depth into the leg and the real-time pullback depth at
+      the exit decision and fill (REC-20261211-5). (2) NEW _overnight_record_pass(): utils/overnight_record.pass_() on
+      every pre-open observing pass (after run_analysis, before the rehearsal) and on every RTH tick after the orders -
+      the day's overnight (21:00 prior day -> 09:15) high / low / close / volume and premarket VWAP, taken once from
+      09:20 ET (REC-20261206-1). (3) NEW _hard_close_observe(state, pos_mgr, _hc_ctx), LAST in the hard-close branch: on a
+      FLAT box (nothing managed this tick, no open position, none on the paper wall) it runs run_analysis - the
+      observation pass the pre-open branch already runs, which places nothing - so the derivers no longer stop at the
+      hard close (QQQ 12-11 surface_series 15:44:33 -> 16:01:05, indicator_series to 15:44:48; DER.1's late-session
+      hole), and clears the blindness evidence it leaves so the BOT IS BLIND latch reads what it read before. Each pass
+      never raises (DEBUG on failure). No entry, exit, order, PARK or Runaway decision changes; no config / env key.
 v5.51  2026-12-13  OTV5 r196 (PARK.SHADOW; record only) — NEW _park_shadow_pass: once per sighted tick, right after
       _paper_wall_pass (the tick's entries, exits and the wall done), and in the 15:40 hard-close branch right after
       _paper_wall_close_pass, strategy/park_shadow.pass_() opens the PARK fires park_plan stashed and walks every open
@@ -5075,6 +5088,49 @@ def _park_shadow_pass() -> None:
         logger.debug("[park-shadow] pass skipped: %s", exc)
 
 
+def _runaway_depth_pass(ctx=None) -> None:
+    """r197 (RUN.13) — RECORD ONLY, once per tick AFTER the tick's orders (beside _park_shadow_pass, both branches):
+    strategy/runaway_depth.pass_(the tick's price, the tick's df_1m). Never raises."""
+    try:
+        from strategy import runaway_depth as _rd
+        c = ctx or {}
+        _rd.pass_(c.get("price"), c.get("df_1m"))
+    except Exception as exc:                                    # noqa: BLE001
+        logger.debug("[runaway-depth] pass skipped: %s", exc)
+
+
+def _overnight_record_pass() -> None:
+    """r197 (OVN.1) — RECORD ONLY: utils/overnight_record.pass_() takes the day's overnight / premarket record once
+    (the first pass at/after 09:20 ET). Pre-open: every observing pass; RTH: after the tick's orders. Never raises."""
+    try:
+        from utils import overnight_record as _ovn
+        _ovn.pass_()
+    except Exception as exc:                                    # noqa: BLE001
+        logger.debug("[overnight] pass skipped: %s", exc)
+
+
+def _hard_close_observe(state, pos_mgr, hc_ctx) -> None:
+    """r197 (DER.1) — OBSERVATION ONLY, IN THE HARD-CLOSE BRANCH, ON A FLAT BOX. That branch `continue`s without
+    run_analysis unless a position is still managed, so every deriver (surface_series, indicator_series, ...) stopped
+    at the hard close and resumed only at 16:00 in the observing branch: QQQ 2026-12-11 surface_series 15:44:33 ->
+    16:01:05 and indicator_series to 15:44:48 (DER.1's 09-18 "20.6-minute hole after 15:39:34", still there). Runs
+    run_analysis (the same observation pass the pre-open branch runs; it places nothing) LAST in the branch, after
+    every close step, and only when this tick ran none (hc_ctx is None), no position is open in the book and none on
+    the paper wall. The blindness evidence its fetches leave is cleared at once, so the BOT IS BLIND latch reads
+    exactly what it read before (nothing in this window). Every failure is swallowed at DEBUG. Never raises."""
+    try:
+        if hc_ctx is not None or pos_mgr.has_open_position():
+            return
+        if not getattr(state, "paper_trading", True) and _paper_wall.book().has_open_position():
+            return
+        try:
+            run_analysis(state)                                 # derives; trades nothing
+        finally:
+            clear_blindness()
+    except Exception as exc:                                    # noqa: BLE001
+        logger.debug("hard-close observation pass skipped: %s", exc)
+
+
 def _paper_wall_close_pass(state, hc_ctx=None) -> None:
     """r150 (OGAP.5) — W3 in the hard-close window, on a LIVE box, after handle_hard_close and its manage pass: the paper
     book's own flatten_all (the paper EOD rule: a hard close is held to the 15:55 cross and booked at the mark; a
@@ -6416,6 +6472,7 @@ def main_loop(state: BotState):
                 # create to ENABLE a safety-adjacent behaviour is one that ends
                 # up unset exactly when nobody was paying attention, which is
                 # the morning this exists for.
+                _overnight_record_pass()                        # r197 (OVN.1): record only, pre-open, once a day
                 if _rehearsal_disabled():
                     _rehearsal_note(state)
                     secs = seconds_until_rth_open()
@@ -6522,7 +6579,9 @@ def main_loop(state: BotState):
                                        "failed: %s", _hc_err)
                 _paper_wall_close_pass(state, _hc_ctx)          # r150 (OGAP.5): live box only, after the cash close
                 _park_shadow_pass()                             # r196 (PARK.SHADOW): record only, after the close work
+                _runaway_depth_pass(_hc_ctx)                    # r197 (RUN.13): record only, after the close work
                 _preempt_step(state, (_hc_ctx or {}).get("df_1m"), closed_out=True)   # r191 (PRE.7): the 15:40 branch
+                _hard_close_observe(state, pos_mgr, _hc_ctx)    # r197 (DER.1): a FLAT box keeps deriving to 16:00
                 time.sleep(POLL_INTERVAL_SECONDS)
                 continue
 
@@ -6818,6 +6877,8 @@ def main_loop(state: BotState):
                 attempt_new_entry(ctx, ms, state)
             _paper_wall_pass(ctx, state)                        # r150 (OGAP.5): live box only, after the cash work
             _park_shadow_pass()                                 # r196 (PARK.SHADOW): record only, after the tick's orders
+            _runaway_depth_pass(ctx)                            # r197 (RUN.13): record only, after the tick's orders
+            _overnight_record_pass()                            # r197 (OVN.1): a late box's record, after the orders
 
             # ── Periodic heartbeat log ────────────────────────────────────
             if state.tick_count % 20 == 0:

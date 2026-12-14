@@ -1,5 +1,6 @@
 # WORKING_AGREEMENT.md — how we operate (read this first, every new thread)
 
+**`WORKING_AGREEMENT.md` v5.4 · 2026-12-13 · OTV5 r197 (HYG.2) — the mainline-history docs ROADMAP.md, INHERITED_FINDINGS.md and VISION.md are removed (REC-20261207-3, approved 2026-12-08); HANDOFF.md is KEPT: it is the box agent's standing brief (tools/claude_boot.py DEFAULT_BRIEF, tests/check_boot_brief B6), not mainline history. Code comments that cite the removed docs point at git history (`git show 4936935:docs/<name>.md`).**
 **`WORKING_AGREEMENT.md` v5.3 · 2026-11-14 · OTV5 r109 (the Saturday brief 2026-11-14 §4, item 13) — the lander sketch's 09-13 correction gets a note: on OTV5 the ledger is `docs/GENESIS.md`; the GENESIS-TEST sentence is OTV4TEST history. See the CHANGELOG at the foot.**
 **`WORKING_AGREEMENT.md` v5.2 · 2026-11-08 · OTV5 r81 (DOC.36) — §3 and §30 describe the fleet that exists: 14 boxes on OTV5; control holds `~/OTV5`, `~/day_trader_pro` and the frozen `~/options-trader-v4`. See the CHANGELOG at the foot.**
 **v5.1 · 2026-10-25 — §0 through §41, plus §15a, §18a, §36a, §38.9 and §40.1. See the CHANGELOG at the foot.**
@@ -858,8 +859,8 @@ which has never existed in this repo's history, and called README an
 - **`docs/PLAN_SPEC.md`** / **`docs/TRADES.md`** — what each trade and plan does.
 - **`docs/FORK_BRIEF.md`** — the fork's charter and acceptance test.
 - **`README.md`** — what this repo is, the layering, the layout, how work lands.
-- **`docs/ROADMAP.md`** — mainline's L1→L2→L3 plan, inherited; HYG.2 proposes
-  removing it with the other mainline-history docs, not yet ruled.
+- ~~`docs/ROADMAP.md`~~ — mainline's L1→L2→L3 plan; removed at r197 (HYG.2) with
+  INHERITED_FINDINGS.md and VISION.md (git history keeps them: `git show 4936935:docs/ROADMAP.md`).
 
 
 ---
@@ -1982,7 +1983,8 @@ r0. Everything it inherited carries the predecessor's own history, and that hist
   predecessor's boxes.
 - **Docs named "superseded snapshot" by the predecessor are not carried.** Removed at r7:
   FORK_BRIEF, PORT_STATE, PORT_MANIFEST, the mainline advisory, and the stray root BACKLOG.md.
-  ROADMAP stays because code comments cite its phase numbers.
+  ROADMAP stayed because code comments cite its phase numbers; r197 (HYG.2) removed it with
+  INHERITED_FINDINGS and VISION (the citations now resolve through git history). HANDOFF.md stays: it is live.
 
 ---
 
