@@ -1,5 +1,8 @@
 """
-data/options_chain.py  v5.5
+data/options_chain.py  v5.6
+v5.6  2026-12-15  OTV5 r200 (IVR.1; record only; REC-20261127-4) — OptionsChain.iv_rank defaults to None, not 0.0: nothing
+      has set it since r119, and its 0.0 was recorded as chain_iv_rank on every trade. The rank recorded now comes from
+      utils/iv_rank (TastyTrade /market-metrics) through main._chain_iv_rank; no reader decides on it.
 v5.5  2026-12-12  OTV5 r191 (PRE.7; record only) — THE READ THAT FED THE DECISION KEEPS ITS FEED-SIDE COLUMNS (contract
       v1.1b s2.2 P6 (d)). Once chain_marks carries the r191 record columns (candle_feed v5.14, after its restart),
       _read_marks' SELECT also returns them; the decision path still sees exactly the nine r147 columns per row (each
@@ -201,7 +204,7 @@ class OptionsChain:
     underlying:     str = ""
     expiry:         str = ""
     spot_price:     float = 0.0
-    iv_rank:        float = 0.0
+    iv_rank:        Optional[float] = None   # r200 (IVR.1): nothing sets it; None, never a 0.0 that reads as a rank
     calls:          List[OptionContract] = field(default_factory=list)
     puts:           List[OptionContract] = field(default_factory=list)
     marks_read_epoch:  float = 0.0   # r147 (QTIME.1): when chain_marks was read for this chain; 0 unknown

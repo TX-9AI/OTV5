@@ -1,5 +1,13 @@
 """
-main.py  v5.54
+main.py  v5.55
+v5.55  2026-12-15  OTV5 r200 (IVR.1 + LOG.2; record / log only) — (1) IVR.1 (REC-20261127-4): NEW _chain_iv_rank(chain) is
+      what _capture_entry_contract records as chain_iv_rank: utils/iv_rank.current() (TastyTrade's /market-metrics IV
+      rank x 100, fetched today within the hour), else a chain's real rank, else None (NULL) - never the 0.0 default
+      every trade recorded since r119. NEW _iv_rank_pass() (utils/iv_rank.pass_: at most one background refresh every
+      20 min, the tick never waits) right after _overnight_record_pass in the pre-open branch and after the RTH tick's
+      orders. (2) LOG.2 (REC-20261214-6): _setup_logging attaches utils/session_log.SessionRotatingFileHandler (same file,
+      LOG_ROTATION_MB, backupCount 5): bot.log rolls at the first line of a new ET day once it is that size, never
+      mid-session below 4x (TSLA 10-26 rolled at 09:39 ET). No entry, exit, order or sizing decision changes.
 v5.54  2026-12-14  OTV5 r199 (ORB.11; REC-20261128-2) — COMMENTS ONLY: the hard-close branch's FeedBlind note said "blind at
       15:40"; that branch opens at FLATTEN_WINDOW_OPEN, 15:45 since r149. No line of code changes.
 v5.53  2026-12-13  OTV5 r198 (RUN.14; REC-20261127-3, the operator 2026-12-08 "Agree") — RUNAWAY'S ATR VETO READS CLOSED
@@ -1738,7 +1746,10 @@ def _setup_logging():
     root.addHandler(ch)
 
     os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
-    fh = logging.handlers.RotatingFileHandler(
+    # r200 (LOG.2): bot.log rolls at a SESSION boundary (the first line of a new ET day once it is LOG_ROTATION_MB),
+    # never mid-session below the hard cap - a plain RotatingFileHandler split TSLA's 2026-10-26 session at 09:39 ET.
+    from utils.session_log import SessionRotatingFileHandler
+    fh = SessionRotatingFileHandler(
         LOG_FILE, maxBytes=LOG_ROTATION_MB * 1024 * 1024, backupCount=5
     )
     fh.setFormatter(fmt)
@@ -2767,7 +2778,7 @@ def _capture_entry_contract(ctx: dict, record: dict, tl=None) -> bool:
                 "entry_iv":    getattr(con, "iv", None),
                 "entry_bid":   getattr(con, "bid", None),
                 "entry_ask":   getattr(con, "ask", None),
-                "chain_iv_rank": getattr(chain, "iv_rank", None),
+                "chain_iv_rank": _chain_iv_rank(chain),          # r200 (IVR.1): the real rank or NULL
             }
         if payload is not None:
             if (tl or get_trade_logger()).set_entry_contract(trade_id, payload):   # r57: tl = the shadow store
@@ -5154,6 +5165,38 @@ def _overnight_record_pass() -> None:
         logger.debug("[overnight] pass skipped: %s", exc)
 
 
+def _iv_rank_pass() -> None:
+    """r200 (IVR.1) — RECORD ONLY: utils/iv_rank.pass_() starts at most one background /market-metrics refresh when the
+    cached IV rank is due (never waits on it). Pre-open: every observing pass; RTH: after the tick's orders. Never
+    raises."""
+    try:
+        from utils import iv_rank as _ivr
+        _ivr.pass_()
+    except Exception as exc:                                    # noqa: BLE001
+        logger.debug("[iv-rank] pass skipped: %s", exc)
+
+
+def _chain_iv_rank(chain):
+    """r200 (IVR.1) — the chain_iv_rank to record: TastyTrade's IV rank (0-100) fetched today by utils/iv_rank, else a
+    real rank a chain carries (> 0, finite, <= 100), else None (stored NULL). Never the 0.0 default. Never raises."""
+    try:
+        from utils import iv_rank as _ivr
+        v = _ivr.current()
+        if v is not None:
+            return v
+    except Exception:                                           # noqa: BLE001
+        pass
+    try:
+        x = getattr(chain, "iv_rank", None)
+        if x is None or isinstance(x, bool):
+            return None
+        import math as _math
+        x = float(x)
+        return x if _math.isfinite(x) and 0.0 < x <= 100.0 else None
+    except Exception:                                           # noqa: BLE001
+        return None
+
+
 def _hard_close_observe(state, pos_mgr, hc_ctx) -> None:
     """r197 (DER.1) — OBSERVATION ONLY, IN THE HARD-CLOSE BRANCH, ON A FLAT BOX. That branch `continue`s without
     run_analysis unless a position is still managed, so every deriver (surface_series, indicator_series, ...) stopped
@@ -6518,6 +6561,7 @@ def main_loop(state: BotState):
                 # up unset exactly when nobody was paying attention, which is
                 # the morning this exists for.
                 _overnight_record_pass()                        # r197 (OVN.1): record only, pre-open, once a day
+                _iv_rank_pass()                                 # r200 (IVR.1): record only, a background refresh
                 if _rehearsal_disabled():
                     _rehearsal_note(state)
                     secs = seconds_until_rth_open()
@@ -6924,6 +6968,7 @@ def main_loop(state: BotState):
             _park_shadow_pass()                                 # r196 (PARK.SHADOW): record only, after the tick's orders
             _runaway_depth_pass(ctx)                            # r197 (RUN.13): record only, after the tick's orders
             _overnight_record_pass()                            # r197 (OVN.1): a late box's record, after the orders
+            _iv_rank_pass()                                     # r200 (IVR.1): record only, after the tick's orders
 
             # ── Periodic heartbeat log ────────────────────────────────────
             if state.tick_count % 20 == 0:

@@ -1,5 +1,16 @@
 """
-execution/entry_engine.py  v5.25
+execution/entry_engine.py  v5.26
+v5.26 2026-12-15  OTV5 r200 (LOG.7; log only; REC-20261214-2 (a) + (b)) — THE ONE-SHOT'S OTHER TWO LINES SAY WHAT
+      HAPPENED. (a) A fire that is SPENT (_SPENT holds its pin: ONE_SHOT_GONE_RAN / the order died / SKIP wide) and asks
+      again got no fill back and no resting order, so enter() logged "Entry order failed — no confirmed fill, no
+      position recorded" at ERROR (12-14: SOFI, AMZN, SPX, GOOGL, on paper entries that were never going to post). NEW
+      spent_note: one INFO notice "[oneshot] <strategy> no entry - the fire is SPENT (<why>); one shot, no re-post - no
+      position recorded" replaces it. (b) A re-ask while THIS fire's order rests logged "[MODE] DIRECTIONAL ENTRY: <side>
+      <strike> N contract(s) mark=$x" as if a new order went out; NEW tending_note: "[MODE] DIRECTIONAL ENTRY re-ask:
+      <strategy> tending the resting order - <occ> BUY n @ limit (order <id>, posted s ago); no new order" replaces it
+      (r197's RESTING line still follows when the tend got no fill). Every other no-fill keeps the ERROR. Both read _RESTING /
+      _SPENT only (no broker call, no state change) and never raise. Orders, prices, the tend and the booking are
+      unchanged.
 v5.25 2026-12-13  OTV5 r197 (LOG.5; log only; REC-20261210-8) — A RESTING ONE-SHOT IS SAID AS RESTING, NOT AS A FAILURE.
       12-10: enter() logged "Entry order failed — no confirmed fill, no position recorded" at ERROR on 7 of 7 entries,
       although each led order filled 0.19-1.31 s after its post and was booked by the tend. When no fill comes back and
@@ -656,20 +667,27 @@ class EntryEngine:
             return None
         self._timing_fire(signal)                               # r168 FILL.5: record only, never raises
 
-        logger.info(
-            f"[{mode}] DIRECTIONAL ENTRY: "
-            f"{signal.option_side.upper()} {signal.strike} "
-            f"{sizing.contracts} contract(s) "
-            f"mark=${signal.entry_premium:.2f} "
-            ""
-        )
+        _tending = tending_note(self.paper_trading, signal)     # r200 (LOG.7): log only, never raises
+        if _tending:
+            logger.info(f"[{mode}] DIRECTIONAL ENTRY re-ask: {_tending}")
+        else:
+            logger.info(
+                f"[{mode}] DIRECTIONAL ENTRY: "
+                f"{signal.option_side.upper()} {signal.strike} "
+                f"{sizing.contracts} contract(s) "
+                f"mark=${signal.entry_premium:.2f} "
+                ""
+            )
         fill_premium, order_id, filled_qty = self._place_single_leg(
             signal, sizing.contracts)
 
         if fill_premium is None or filled_qty <= 0:
             _rest = resting_note(self.paper_trading, signal)    # r197 (LOG.5): log only, never raises
+            _spent = "" if _rest else spent_note(self.paper_trading, signal)   # r200 (LOG.7): log only
             if _rest:
                 logger.info(_rest)
+            elif _spent:
+                logger.info(_spent)
             else:
                 logger.error("Entry order failed — no confirmed fill, no position recorded")
             return None
@@ -1858,6 +1876,38 @@ def resting_note(paper: bool, signal) -> str:
         return (f"[oneshot] {pid[0]} entry order RESTING - {r.occ} BUY {int(r.contracts)} @ {float(r.limit):.2f} "
                 f"(order {r.oid or '?'}, posted {age:.1f} s ago); no fill yet, it is booked when it fills - "
                 f"no position recorded until then")
+    except Exception:                                          # noqa: BLE001
+        return ""
+
+
+def tending_note(paper: bool, signal) -> str:
+    """r200 (LOG.7; log only, REC-20261214-2 (b)) - '' or what enter() logs IN PLACE OF "DIRECTIONAL ENTRY ... N
+    contract(s)" when this fire's one-shot order is already resting (_RESTING holds its pin on this side): the re-ask
+    tends that order and posts nothing new, so the line says so. Reads _RESTING only; never raises."""
+    try:
+        pid = _pin_id(signal)
+        r = _RESTING.get(("P" if paper else "L",) + pid)
+        if r is None:
+            return ""
+        age = max(0.0, time.time() - (r.t_post or time.time()))
+        return (f"{pid[0]} tending the resting order - {r.occ} BUY {int(r.contracts)} @ {float(r.limit):.2f} "
+                f"(order {r.oid or '?'}, posted {age:.1f} s ago); no new order")
+    except Exception:                                          # noqa: BLE001
+        return ""
+
+
+def spent_note(paper: bool, signal) -> str:
+    """r200 (LOG.7; log only, REC-20261214-2 (a)) - '' or the NOTICE enter() logs instead of the "Entry order failed"
+    ERROR when this fire is SPENT (_SPENT holds its pin on this side: the one shot ran, died or was skipped, by design
+    never re-posted). 12-14: SOFI / AMZN / SPX / GOOGL logged that ERROR on spent re-fires of paper entries. Reads
+    _SPENT only; never raises ('' = the ERROR stays)."""
+    try:
+        pid = _pin_id(signal)
+        sp = _SPENT.get(("P" if paper else "L",) + pid)
+        if sp is None:
+            return ""
+        return (f"[oneshot] {pid[0]} no entry - the fire is SPENT ({sp.get('why', '?')}); one shot, no re-post - "
+                f"no position recorded")
     except Exception:                                          # noqa: BLE001
         return ""
 

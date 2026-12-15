@@ -1,5 +1,14 @@
 """
-execution/exit_engine.py  v5.41
+execution/exit_engine.py  v5.42
+v5.42  2026-12-15  OTV5 r200 (LOG.7 (c); label only; REC-20261214-2) — A FLOOR EXIT THAT FINISHES A LATCHED FIZZLE BOOKS
+      THE FIZZLE'S REASON. 12-14 GOOGL 25f428e0: runaway_fizzle fired and latched (r189), its mark closes missed, then the
+      -35% floor fired and its close filled - the row read "runaway_floor_35 pnl=-36.4%", so the fizzle's exits were
+      counted as floor stops (the 12-10 stop-label artifact). latch_exit now notes, when a "runaway_floor_" / "hard_stop_"
+      reason re-latches over a latched "runaway_fizzle" (in memory or in the row after a restart), the fizzle's reason
+      (the latch's "kept", saved with it in live_exit_state; record["_exit_reason_kept"]); NEW booked_reason(record,
+      reason) returns it for that close and position_manager books it as exit_reason. The floor still decides, latches
+      and prices as before (floor pricing, the mark), every order and fill is unchanged; nothing reads "kept" to
+      decide.
 v5.41  2026-12-14  OTV5 r199 (GATE.12; REC-20261127-5, the GATE.11 findings; the operator 2026-12-09 "yes") — the dead "tcs_breach" key leaves
       _FLOOR_REASONS (the TCS is retired since r88 and its reason read "breach: ...", so the key never matched a reason
       the engine writes; tests/check_dead_paths D7 listed it in DEAD_KEYS). No reason the engine writes changes its
@@ -4434,6 +4443,8 @@ class ExitEngine:
             st = st if st is not None else {}
             st["latch"] = {"reason": str(_lt["reason"]),
                            "pricing": _lt.get("pricing") if _lt.get("pricing") in ("floor", "walk") else None}
+            if _lt.get("kept"):                            # r200 (LOG.7 c): the fizzle a floor finishes, label only
+                st["latch"]["kept"] = str(_lt["kept"])
         if st is not None:
             st = json.dumps(st)
         if record.get("live_exit_state") == st:
@@ -4488,6 +4499,12 @@ class ExitEngine:
                        and _decl[1] in ("floor", "walk") else None)
             new = {"reason": str(reason), "pricing": pricing}
             old = record.get("_exit_latch")
+            _kept = self._kept_fizzle(old if old else self._latch_from_row(record), reason)   # r200 (LOG.7 c)
+            if _kept:
+                new["kept"] = _kept
+                record["_exit_reason_kept"] = (str(reason), _kept)
+            else:
+                record.pop("_exit_reason_kept", None)
             if old == new:
                 return
             record["_exit_latch"] = new
@@ -4506,11 +4523,46 @@ class ExitEngine:
                 return None
             lt = (json.loads(raw) or {}).get("latch")
             if isinstance(lt, dict) and lt.get("reason"):
-                return {"reason": str(lt["reason"]),
-                        "pricing": lt.get("pricing") if lt.get("pricing") in ("floor", "walk") else None}
+                out = {"reason": str(lt["reason"]),
+                       "pricing": lt.get("pricing") if lt.get("pricing") in ("floor", "walk") else None}
+                if lt.get("kept"):                             # r200 (LOG.7 c)
+                    out["kept"] = str(lt["kept"])
+                return out
         except Exception:                                      # noqa: BLE001
             pass
         return None
+
+    # r200 (LOG.7 c; label only, REC-20261214-2) — A FLOOR THAT FINISHES A LATCHED FIZZLE BOOKS THE FIZZLE. 12-14 GOOGL
+    # 25f428e0: runaway_fizzle fired and latched 09:46, its mark closes missed, and the -35% floor that fired on a later
+    # pass filled the same close - the row read runaway_floor_35 (the 12-10 stop-label artifact). The floor still
+    # decides, re-latches and prices exactly as before; only the reason BOOKED keeps the fizzle (booked_reason).
+    _KEEP_LATCHED = ("runaway_fizzle",)
+    _KEEP_UNDER = ("runaway_floor_", "hard_stop_")
+
+    @classmethod
+    def _kept_fizzle(cls, old, reason) -> Optional[str]:
+        """The latched fizzle reason a floor `reason` finishes (carried across re-latches), else None. Never raises."""
+        try:
+            if not str(reason or "").startswith(cls._KEEP_UNDER) or not isinstance(old, dict):
+                return None
+            if old.get("kept"):
+                return str(old["kept"])
+            r = str(old.get("reason") or "")
+            return r if r.startswith(cls._KEEP_LATCHED) else None
+        except Exception:                                      # noqa: BLE001
+            return None
+
+    @staticmethod
+    def booked_reason(record: TradeRecord, reason: str) -> str:
+        """The exit_reason to BOOK for a close decided as `reason`: the latched fizzle when a floor finished it, else
+        `reason` unchanged. Reads the record only; never raises."""
+        try:
+            k = record.get("_exit_reason_kept") if isinstance(record, dict) else None
+            if isinstance(k, tuple) and len(k) == 2 and k[0] == reason and k[1]:
+                return str(k[1])
+        except Exception:                                      # noqa: BLE001
+            pass
+        return reason
 
     def latched_exit(self, record: TradeRecord) -> Optional[Tuple[str, Optional[str]]]:
         """(reason, declared pricing or None) of the exit latched on this open single-leg record - in memory or, after a

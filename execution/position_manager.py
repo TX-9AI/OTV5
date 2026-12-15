@@ -1,5 +1,10 @@
 """
-execution/position_manager.py  v5.48
+execution/position_manager.py  v5.49
+v5.49  2026-12-15  OTV5 r200 (LOG.7 (c); label only; REC-20261214-2) — _execute_exit books exit_reason through
+      exit_engine.booked_reason(record, reason): the latched runaway_fizzle a floor finished (12-14 GOOGL 25f428e0 read
+      runaway_floor_35), else the decided reason unchanged; one INFO "Exit <id> booked as <fizzle> - the latched exit
+      <floor> finished (LOG.7)" when they differ. The decision, the close, its price, the alert and every other write are
+      unchanged; a raising or absent booked_reason books the decided reason.
 v5.48  2026-12-12  OTV5 r192 (REC.3; record only; REC-20261130-8 + REC-20261202-5 + REC-20261204-2) — _execute_exit writes the confirmed close's broker fill ids
       (FillResult.fill_ids, exit_engine v5.38) to trades.exit_fill_ids through TradeLogger.set_exit_fill_ids, beside
       exit_order_id; paper (None) writes nothing (NULL). Warned once on a failed write; never blocks the close.
@@ -1627,12 +1632,22 @@ class PositionManager:
         _exc = {k: record.get(k) for k in
                 ("mfe_premium", "mfe_bars", "mae_premium", "mae_bars")
                 if record.get(k) is not None} if isinstance(record, dict) else None
+        _booked_reason = decision.exit_reason                    # r200 (LOG.7 c): label only
+        try:
+            _br = getattr(exit_eng, "booked_reason", None)
+            if callable(_br):
+                _booked_reason = _br(record, decision.exit_reason) or decision.exit_reason
+        except Exception:                                         # noqa: BLE001
+            _booked_reason = decision.exit_reason
+        if _booked_reason != decision.exit_reason:
+            logger.info(f"Exit {trade_id[:8]} booked as {_booked_reason} - the latched exit {decision.exit_reason} "
+                        f"finished (LOG.7)")
         try:
             self._trade_logger.log_exit(
                 trade_id    = trade_id,
                 exit_price  = fill_price,
                 pnl_usd     = pnl_usd,
-                exit_reason = decision.exit_reason,
+                exit_reason = _booked_reason,
                 excursion   = _exc or None,
             )
         except Exception as _le:                                  # noqa: BLE001
