@@ -1,5 +1,8 @@
 """
-data/open_interest.py  v5.0
+data/open_interest.py  v5.1
+v5.1  2026-12-14  OTV5 r199 (GATE.12; REC-20261127-5, the GATE.11 findings; the operator 2026-12-09 "yes") — _today() is the ET date
+      (utils.time_utils.now_et), not the host's (time.strftime on a UTC box rolled the OI cache day at 19:00 / 20:00
+      ET). Inside the session both are the same date, so no RTH read changes.
 v5.0  2026-10-25  OTV5 r7 (SPLIT.1) — HEADER RESET AT THE LINEAGE SPLIT. Every entry below this line is the predecessor's history (cited by its own prefix); from here each change to this file counts v5.1, v5.2, ...
 v4.4  2026-10-18  OTV4TEST r294 (OI.2; MIRROR OF otv4 r493 1c60b69 = its v4.3, function hunk VERBATIM) — the fetch runs
       on tasty_client's shared background loop (run_coroutine_threadsafe, 15 s bound), not under asyncio.run(): the
@@ -118,7 +121,11 @@ _FETCH_TIMEOUT_S = 15.0     # r493 — the tick waits at most this (asyncio.run 
 
 
 def _today() -> str:
-    return time.strftime("%Y-%m-%d")
+    try:                                                   # r199 (GATE.12): the ET day, not the host's
+        from utils.time_utils import now_et
+        return now_et().strftime("%Y-%m-%d")
+    except Exception:                                      # noqa: BLE001
+        return time.strftime("%Y-%m-%d")
 
 
 def _await(coro):

@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-tests/check_key_vocabulary.py  v5.1
+tests/check_key_vocabulary.py  v5.2
+v5.2  2026-12-14  OTV5 r199 (GATE.12; REC-20261127-5, the operator 2026-12-09 "yes") — THE FINDINGS HANDED BACK AT r170 ARE
+      FIXED AND NOW GATED: NEW V8 (query.abbr_reason names every engine stem apart, <= 8 characters; only the hard_close
+      family shares one), V9 (trade_report.norm_reason keeps each stem whole and distinct: park_close_15:45_ET was cut to
+      park_close_15), V10 (tests/r_ledger.py BY EXIT REASON and tests/excursions.py key_of(by="exit") group on
+      norm_reason: six hard_stop rows with six pnl= values are ONE row, n=6). V1-V7 unchanged.
 v5.1  2026-12-11  OTV5 r190 (STRUCTURE.1) — POLICY classifies the Runaway's new -35% floor label "runaway_floor_" as a stop
       ('floor'); the label's number is the box's constant exit_engine.RW_FLOOR_LABEL (35), rendered the same both times.
       Every check is unchanged.
@@ -41,8 +46,11 @@ v5.0  2026-11-27  OTV5 r170 (GATE.11) — new. THE KEYS AND THE VOCABULARY A WRI
       _evaluate_park, RunawayContinuation -> _evaluate_orb), never the unrouted sweep default; both names sit in
       config.DECAY_STOP_EXEMPT's default
 
-  Found while building it (NOT gated here: they are red on the current tree and handed back as findings, no production
-  change in a tests-only land): tests/r_ledger.py render() groups BY EXIT REASON on the raw exit_reason (one row per
+  V8  query.abbr_reason: every engine stem gets its own abbreviation (the hard_close family excepted), each <= 8 chars
+  V9  trade_report.norm_reason: every engine stem keeps its own key (the hard_close family excepted), the stem whole
+  V10 tests/r_ledger.py render() BY EXIT REASON and tests/excursions.py key_of(by="exit") group on norm_reason
+
+  Found while building it at r170 (handed back then; FIXED at r199 and gated by V8-V10): tests/r_ledger.py render() groups BY EXIT REASON on the raw exit_reason (one row per
   pnl=NN% value, the OTV4 r397 shape) and tests/excursions.py key_of(by="exit") keys on the raw reason's first 38
   characters; query.abbr_reason prints "runaway_" for all three Runaway exits (thesis_dead, backstop, fizzle).
 
@@ -336,6 +344,54 @@ except Exception as exc:                                        # noqa: BLE001
     ok7, d7 = False, "%s: %s" % (type(exc).__name__, exc)
 check("V7 the live setups' names are one vocabulary: box_flags SCHEMA setups = the strategy classes' names, each "
       "routes to its own exit evaluator, both decay-exempt by default", ok7, d7)
+
+# ── V8 / V9 / V10 r199 (GATE.12): the reports name and group every engine exit apart ─────────────────────────────
+_fam = lambda st: "hard_close" if st.startswith("hard_close") else st          # noqa: E731  the one shared family
+_by_stem = {}
+for _f, _l, a, b in templates:
+    _by_stem.setdefault(_fam(_stem(a)), set()).update({a, b})
+_ab = {st: {abbr_reason(x) for x in xs} for st, xs in _by_stem.items()}
+_clash = {}
+for st, ab in _ab.items():
+    for x in ab:
+        _clash.setdefault(x, set()).add(st)
+bad8 = (["%s -> %s" % (st, sorted(ab)) for st, ab in _ab.items() if len(ab) != 1 or any(len(x) > 8 for x in ab)]
+        + ["%r shared by %s" % (x, sorted(sts)) for x, sts in _clash.items() if len(sts) > 1])
+check("V8 query.abbr_reason names every engine exit stem apart (<= 8 characters; only hard_close_* share)",
+      len(_ab) >= 15 and not bad8, "; ".join(bad8[:6]))
+_nk = {st: {norm_reason(x) for x in xs} for st, xs in _by_stem.items()}
+_nclash = {}
+for st, ks in _nk.items():
+    for k in ks:
+        _nclash.setdefault(k, set()).add(st)
+_whole = [(a, norm_reason(a)) for _f, _l, a, _b in templates if not a.startswith("hard_close")
+          and norm_reason(a) != a.split(" pnl=")[0].partition(": ")[0].rstrip(":")]
+bad9 = (["%s -> %s" % (st, sorted(ks)) for st, ks in _nk.items() if len(ks) != 1]
+        + ["%r -> %r (cut)" % (a[:40], k) for a, k in _whole]
+        + ["%r shared by %s" % (k, sorted(sts)) for k, sts in _nclash.items() if len(sts) > 1])
+check("V9 trade_report.norm_reason keeps every engine stem whole and distinct (park_close_15:45_ET is not park_close_15)",
+      len(_nk) >= 15 and not bad9, "; ".join(bad9[:6]))
+try:
+    import io
+    import contextlib
+    import r_ledger as RL
+    import excursions as EX
+    _rows6 = [dict(strategy="RunawayContinuation", option_side="call", pnl_usd=-100.0 - 7 * i, symbol="QQQ",
+                   exit_reason="hard_stop_25%% pnl=-%.1f%%" % (25.0 + 1.3 * i)) for i in range(6)]
+    _buf = io.StringIO()
+    with contextlib.redirect_stdout(_buf):
+        RL.render(_rows6)
+    _out = _buf.getvalue().split("BY EXIT REASON", 1)[-1]
+    _lines = [ln for ln in _out.splitlines() if ln.strip().startswith("hard_stop")]
+    _ek = {EX.key_of(r, "exit") for r in _rows6}
+    _xk = [(a[:30], EX.key_of({"exit_reason": a}, "exit"), norm_reason(a)[:38]) for _f, _l, a, _b in templates]
+    ok10 = (len(_lines) == 1 and _lines[0].split()[1] == "6" and _ek == {"hard_stop_25%"}
+            and all(k == n for _a, k, n in _xk))
+    d10 = "exit lines %s; excursions keys %s; mismatches %s" % (_lines, sorted(_ek), [x for x in _xk if x[1] != x[2]][:3])
+except Exception as exc:                                        # noqa: BLE001
+    ok10, d10 = False, "%s: %s" % (type(exc).__name__, exc)
+check("V10 r_ledger BY EXIT REASON and excursions key_of(by='exit') group on norm_reason (six hard_stop rows = one row, n=6)",
+      ok10, d10)
 
 print("\n%s — %d checks, %d failed" % ("GREEN" if not FAILED else "RED", len(RAN), len(FAILED)))
 if FAILED:

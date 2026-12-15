@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-tests/check_predict_log.py  v5.1
+tests/check_predict_log.py  v5.2
+v5.2  2026-12-14  OTV5 r199 (LOG.6; REC-20261209-6) — RE-POINTED, NO CHECK DROPPED: the bot's tick_series and
+      marks_read_series are written to predict_log.db (utils.paths.predict_db_path, beside the scratch derived store)
+      since r199, so P3 / P4 / P7 / P8 read them there (_pdb), P4's lock is held on that store, and P5 ships them from it
+      through s3_push.PREDICT_SERIES_TABLES (ns dseries) and finds them in retention_purge.PREDICT_ARTIFACT_DAYS. The
+      derived store's own isolation from these writes is tests/check_predict_db.py.
 v5.1  2026-12-12  OTV5 r191 (PRE.7) — P7's chain_marks digest names the nine r147 columns (streamer_symbol .. updated_epoch)
       instead of SELECT *: r191 appends eleven record-only columns to chain_marks (candle_feed v5.14), and the nine are
       what P7 has always compared (the same rows, the same repr, REPLAY_DIGEST unchanged). No other change.
@@ -110,6 +115,11 @@ def _set_dbs(sub):
     os.environ["OT_FEED_DB"] = os.path.join(d, "f.db")
     os.environ["OT_DERIVED_DB"] = os.path.join(d, "d.db")
     return os.environ["OT_FEED_DB"], os.environ["OT_DERIVED_DB"]
+
+
+def _pdb(ddb):
+    """r199 (LOG.6): the predict log's own store beside a derived store."""
+    return os.path.join(os.path.dirname(ddb), "predict_log.db")
 
 
 def main():
@@ -295,7 +305,7 @@ def main():
                 seed_marks(st, ts, k)
                 TR.begin(ts)
                 if k == 1:
-                    early = len(_rows(ddb, "SELECT 1 FROM tick_series"))
+                    early = len(_rows(_pdb(ddb), "SELECT 1 FROM tick_series"))
                 n = 2 if k % 5 == 0 else 1
                 for j in range(n):
                     clk.t = ts + 0.2 + j * 0.5
@@ -314,10 +324,10 @@ def main():
             fx._read_marks(SYMS[:2])                          # no tick in progress: nothing
             PL.flush_bot()
             got_t = [(a, b, round(c, 6) if c else c, d, e) for (a, b, c, d, e) in _rows(
-                ddb, "SELECT tick_start_epoch, marks_read_epoch, marks_store_epoch, n_reads, next_tick_start_epoch"
+                _pdb(ddb), "SELECT tick_start_epoch, marks_read_epoch, marks_store_epoch, n_reads, next_tick_start_epoch"
                      " FROM tick_series ORDER BY ts_epoch")]
             got_r = [(a, round(b, 6), c, d, e) for (a, b, c, d, e) in _rows(
-                ddb, "SELECT read_epoch, store_epoch, n_rows, n_symbols, tick_start_epoch FROM marks_read_series"
+                _pdb(ddb), "SELECT read_epoch, store_epoch, n_rows, n_symbols, tick_start_epoch FROM marks_read_series"
                      " ORDER BY ts_epoch")]
             ok3 = got_t == want_ticks and got_r == want_reads and early == 0
             d3 = (f"ticks {len(got_t)}/{len(want_ticks)} equal={got_t == want_ticks}; reads {len(got_r)}/{len(want_reads)} "
@@ -399,7 +409,7 @@ def main():
             TR.reset()
             TR.begin(ep(10, 0))
             os.environ["OT_DERIVED_DB"] = ddb
-            lk = sqlite3.connect(ddb, timeout=1)
+            lk = sqlite3.connect(_pdb(ddb), timeout=1)              # r199: the predict log's own store
             lk.execute("PRAGMA journal_mode=WAL")
             lk.execute("CREATE TABLE IF NOT EXISTS _x (a)")
             lk.commit()
@@ -413,7 +423,7 @@ def main():
             lk.close()
             PL.BOT._last_write = -1e9
             TR.begin(ep(10, 0, 30))
-            n_after = len(_rows(ddb, "SELECT 1 FROM tick_series"))
+            n_after = len(_rows(_pdb(ddb), "SELECT 1 FROM tick_series"))
             parts.append(f"locked: waited {waited:.3f}s held={held} later rows={n_after}")
             p_d = waited < PL.BUSY_S + 0.2 and held == 1 and n_after == 2
             # an unwritable path never raises
@@ -453,16 +463,16 @@ def main():
                     b = self.store[Key]
                     return {"Body": types.SimpleNamespace(read=lambda: b)}
             fdb, ddb = _set_dbs("p1")                         # P1's feed store (flush + forming rows)
-            dsrc = os.path.join(_TD, "p3", "d.db")            # P3's derived store (tick + read rows)
+            dsrc = os.path.join(_TD, "p3", "predict_log.db")  # P3's predict store (tick + read rows; r199)
             lists = ({"flush_series", "forming_bar_series"} <= set(SP.SERIES_TABLES)
-                     and {"tick_series", "marks_read_series"} <= set(SP.DERIVED_SERIES_TABLES))
+                     and {"tick_series", "marks_read_series"} <= set(SP.PREDICT_SERIES_TABLES))
             s3 = FakeS3()
             led = {}
             SP.push_series(s3, "b", fdb, led, SYM, None)
-            SP.push_series(s3, "b", dsrc, led, SYM, None, tables=SP.DERIVED_SERIES_TABLES, ns="dseries")
+            SP.push_series(s3, "b", dsrc, led, SYM, None, tables=SP.PREDICT_SERIES_TABLES, ns="dseries")
             n1 = len(s3.store)
             SP.push_series(s3, "b", fdb, led, SYM, None)
-            SP.push_series(s3, "b", dsrc, led, SYM, None, tables=SP.DERIVED_SERIES_TABLES, ns="dseries")
+            SP.push_series(s3, "b", dsrc, led, SYM, None, tables=SP.PREDICT_SERIES_TABLES, ns="dseries")
             n2 = len(s3.store)
             import json
             shipped = {}
@@ -474,9 +484,9 @@ def main():
             have = {t: _rows(fdb if t in SP.SERIES_TABLES else dsrc, f"SELECT COUNT(*) FROM {t}")[0][0]
                     for t in ("flush_series", "forming_bar_series", "tick_series", "marks_read_series")}
             keys_ok = all(any(k.startswith(f"{SP.PREFIX}/{t}/dt=2026-12-03/sym={SYM}/") for k in s3.store) for t in have)
-            owed = set(SP.series_targets(fdb, SP.SERIES_TABLES)) | set(SP.series_targets(dsrc, SP.DERIVED_SERIES_TABLES))
+            owed = set(SP.series_targets(fdb, SP.SERIES_TABLES)) | set(SP.series_targets(dsrc, SP.PREDICT_SERIES_TABLES))
             purge_ok = ({"flush_series", "forming_bar_series"} <= set(RP.ARTIFACT_DAYS)
-                        and {"tick_series", "marks_read_series"} <= set(RP.DERIVED_ARTIFACT_DAYS)
+                        and {"tick_series", "marks_read_series"} <= set(RP.PREDICT_ARTIFACT_DAYS)
                         and not (set(have) & set(RP.NEVER_PURGE)))
             ok5 = (lists and keys_ok and n1 == n2 and all(shipped.get(t) == have[t] and have[t] > 0 for t in have)
                    and set(have) <= owed and purge_ok)
@@ -662,7 +672,7 @@ def main():
                 rr = _rows(db, sql)
                 counts[tag] = len(rr)
                 h.update(repr((tag, rr)).encode())
-            extra = {t: len(_rows(fdb if t in PL.FEED_TABLES else ddb, f"SELECT 1 FROM {t}"))
+            extra = {t: len(_rows(fdb if t in PL.FEED_TABLES else _pdb(ddb), f"SELECT 1 FROM {t}"))
                      for t in PL.FEED_TABLES + PL.DERIVED_TABLES}
             return h.hexdigest()[:16], counts, extra
 
@@ -741,8 +751,8 @@ def main():
                     return os.path.getsize(db)
                 finally:
                     cc.close()
-            sizes = {t_: tbl_bytes(fdb if t_ in PL.FEED_TABLES else ddb, t_) for t_ in PL.FEED_TABLES + PL.DERIVED_TABLES}
-            counts = {t_: _rows(fdb if t_ in PL.FEED_TABLES else ddb, f"SELECT COUNT(*) FROM {t_}")[0][0] for t_ in sizes}
+            sizes = {t_: tbl_bytes(fdb if t_ in PL.FEED_TABLES else _pdb(ddb), t_) for t_ in PL.FEED_TABLES + PL.DERIVED_TABLES}
+            counts = {t_: _rows(fdb if t_ in PL.FEED_TABLES else _pdb(ddb), f"SELECT COUNT(*) FROM {t_}")[0][0] for t_ in sizes}
             total = sum(sizes.values())
             ok8 = total < 6 * 1024 * 1024 and counts["flush_series"] >= n_fl - 1 and counts["tick_series"] == n_tk
             d8 = ("per box-day " + ", ".join(f"{t_} {counts[t_]} rows {sizes[t_] / 1024:.0f} KB" for t_ in sizes)

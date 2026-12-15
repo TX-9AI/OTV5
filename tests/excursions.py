@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-tests/excursions.py  v5.0
+tests/excursions.py  v5.1
+v5.1  2026-12-14  OTV5 r199 (GATE.12; REC-20261127-5, the GATE.11 findings; the operator 2026-12-09 "yes") — key_of(by="exit") is
+      trade_report.norm_reason (was the raw reason's first 38 characters, one key per pnl= value).
 v5.0  2026-11-08  OTV5 r79 (RSUITE.1) — PORTED FROM THE FROZEN otv4 TREE. dtp's R SUITE menu (`_r_tool`) ran all
       four R tools from ~/options-trader-v4/tests, so it ran the predecessor's r_ledger, stop_sweep and exit_replay
       (r75's streaming replay and the stop_sweep None fix never reached the menu) and this file had no OTV5 copy. It is ported byte-for-byte below this header and binds to OTV5's
@@ -72,7 +74,8 @@ def key_of(row: dict, by: str):
         return f"{strat} · {side}"
     if by == "symbol":
         return row.get("symbol") or "?"
-    return str(row.get("exit_reason") or "?")[:38]
+    from r_ledger import _reason_key                       # r199 (GATE.12): the one grouping key
+    return _reason_key()(row.get("exit_reason"))[:38]
 
 
 def measure(rows: list, by: str) -> dict:

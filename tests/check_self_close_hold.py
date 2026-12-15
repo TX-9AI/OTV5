@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""tests/check_self_close_hold.py — v5.1
+"""tests/check_self_close_hold.py — v5.2
+v5.2  2026-12-14  OTV5 r199 (HYG.31; REC-20261127-7, the boot-sweep diagnosis 2026-11-27; the operator 2026-12-09 "yes")
+      — H6 WAS A FALSE RED ON A MANAGED BOX. The REAL AlertManager routes by the box's capture choice: on a managed box
+      with a fresh control ack the held page goes via=control and the box sends nothing, so H6 (sent == 1) went red in
+      the boot sweep on the managed fleet while self_close was right. OT_CAPTURE_CHOICE_FILE now points at a MISSING
+      scratch file (an unmanaged box: the box sends) for H1-H7, whatever the host's ~/.optbot holds, and NEW H8 pins
+      the managed path: capture choice "managed" + a fresh control ack -> the held page is ONE [alert] line via=control
+      naming "self-close held", and the box sends nothing. H1-H7 unchanged.
 v5.1  2026-10-26  (TG.2) — THE FAKE ALERT MANAGER HAD A METHOD THE REAL ONE DOES NOT. drive() faked
       `SimpleNamespace(send=...)`, so H3-H5 counted alerts that, on a box, raised AttributeError (AlertManager has
       no `send`) and were swallowed. The fake now carries `_send`, the real method, and only that. H6 drives a held
@@ -46,6 +53,13 @@ import types
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 os.environ["OT_INSTRUMENT"] = "SYN"
+# r199 (HYG.31): never the host's capture choice. A MISSING file reads as an unmanaged box (pager.is_managed False),
+# so H6 / H7 see the box send; H8 writes "managed" here itself.
+import tempfile                                                    # noqa: E402
+_TMP = tempfile.mkdtemp(prefix="check_self_close_hold-")
+CHOICE = os.path.join(_TMP, "capture.choice")
+os.environ["OT_CAPTURE_CHOICE_FILE"] = CHOICE
+os.environ.setdefault("OT_LOG_FILE", os.path.join(_TMP, "bot.log"))
 
 PROBLEMS: list = []
 
@@ -130,6 +144,8 @@ def main() -> int:
           f"rc={r['rc']} shutdown={r['shutdown']}")
     # ── H6 / H6b / H7 — TG.2: the page reaches the REAL alert manager's sender ──
     try:
+        import notifications.pager as _pg                          # r199 (HYG.31): an unmanaged box, read fresh
+        _pg._state["managed"] = None
         from notifications.alert_manager import AlertManager
         real = AlertManager.__new__(AlertManager)       # no constructor: no real TelegramSender
         sent = []
@@ -159,6 +175,53 @@ def main() -> int:
     except Exception as e:                                          # noqa: BLE001
         check("H6b every method self_close calls on the alert manager exists on AlertManager", False,
               f"{type(e).__name__}: {e}")
+    # ── H8 — r199 (HYG.31): a MANAGED box with a fresh control ack routes the held page to control ──
+    try:
+        import json
+        import logging
+        import time
+        import notifications.pager as _pg
+        import notifications.alert_route as _ar
+        from notifications.alert_manager import AlertManager
+        with open(CHOICE, "w") as fh:
+            fh.write("managed\n")
+        with open(_ar.ack_path(), "w") as fh:
+            fh.write("HB %.3f\n" % time.time())                 # control's stream, this second
+        _pg._state["managed"] = None
+        _ar._ensure_watch = lambda: None                           # no watcher thread: nothing re-sends behind us
+
+        class _Cap(logging.Handler):
+            def __init__(self):
+                super().__init__(logging.DEBUG)
+                self.msgs = []
+
+            def emit(self, record):
+                if record.name == "notifications.pager":
+                    self.msgs.append(record.getMessage())
+        cap = _Cap()
+        logging.getLogger().addHandler(cap)
+        _lvl = logging.getLogger().level
+        logging.getLogger().setLevel(logging.INFO)
+        real = AlertManager.__new__(AlertManager)
+        sent = []
+        real._tg = types.SimpleNamespace(send=lambda msg, *a, **k: sent.append(msg) or True)
+        real._enabled = True
+        try:
+            r = drive(drain(1, 0), am=real)
+        finally:
+            logging.getLogger().removeHandler(cap)
+            logging.getLogger().setLevel(_lvl)
+            getattr(_ar, "_pending", {}).clear()                   # nothing left for the exit flush to send
+            os.unlink(CHOICE)
+            _pg._state["managed"] = None
+        al = [json.loads(m[len("[alert] "):]) for m in cap.msgs if m.startswith("[alert] ")]
+        mine = [a for a in al if "self-close held" in json.dumps(a)]
+        check("H8 managed + fresh control ack: the held page is ONE [alert] via=control and the box sends nothing",
+              r["rc"] == 1 and not sent and len(mine) == 1 and mine[0].get("via") == "control",
+              f"rc={r['rc']} sent={sent} alerts={al}")
+    except Exception as e:                                          # noqa: BLE001
+        check("H8 managed + fresh control ack: the held page is ONE [alert] via=control and the box sends nothing",
+              False, f"{type(e).__name__}: {e}")
     print("GREEN" if not PROBLEMS else f"RED — {len(PROBLEMS)} failed: {', '.join(PROBLEMS)}")
     return 1 if PROBLEMS else 0
 

@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_oneshot_lead.py  v5.4
+tests/check_oneshot_lead.py  v5.5
+v5.5  2026-12-15  OTV5 r199 — TEST CLOCK ONLY: setup() pins the fake clock's epoch (CLOCK.base) to the scenario's ET start,
+      as now_et() already was. It was the real wall clock, so O5c went red whenever the suite ran inside the open bump
+      (09:30-09:45 ET real time: the bump widened the limit past the RAN tape). No assertion changed or dropped.
 v5.4  2026-12-11  OTV5 r188 (LEAD.4, THE HYBRID) — entries post lead_entry.lead_limit: a quote <= SPREAD_TIGHT_PCT 5% wide at
       r185's led_price exactly; wider at the price map's predicted MARK + half-spread x (CUSHION_MIN 0 + (CUSHION_MAX 0.8
       - CUSHION_MIN) x speed), speed = |v| / ATR_1m-per-s / SPEED_FULL 0.5 (FROZEN_V5), floor the mid, one tick under
@@ -126,6 +129,11 @@ class Tape(H.Market):
 
 def setup(start=H.ENTRY_ET):
     H._setup(start)
+    # v5.5 (r199): ONE CLOCK. H._setup pins now_et() to `start` but leaves CLOCK.base at the REAL wall clock, so every
+    # epoch the product reads (time.time() -> lead_entry.q90_for -> in_open_bump) was today's wall time, not `start`.
+    # Between 09:30 and 09:45 ET real time the open bump widened the limit and O5c's 3.75 / 3.85 tape no longer ran
+    # 5% past it (red on r198 / r199 at 09:40 ET 2026-12-15, green before 09:30). The epoch is now `start` itself.
+    H.CLOCK.base = start.timestamp()
     c = _qs()
     c.execute("DELETE FROM quote_series")
     c.commit()

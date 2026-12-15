@@ -1,5 +1,9 @@
 """
-execution/exit_engine.py  v5.40
+execution/exit_engine.py  v5.41
+v5.41  2026-12-14  OTV5 r199 (GATE.12; REC-20261127-5, the GATE.11 findings; the operator 2026-12-09 "yes") — the dead "tcs_breach" key leaves
+      _FLOOR_REASONS (the TCS is retired since r88 and its reason read "breach: ...", so the key never matched a reason
+      the engine writes; tests/check_dead_paths D7 listed it in DEAD_KEYS). No reason the engine writes changes its
+      price: every other key, and the order of the table, is unchanged.
 v5.40  2026-12-13  OTV5 r197 (PAPER.3; alert only; REC-20261210-6) — A PAPER CLOSE STILL UNFILLED AFTER 90 s PAGES ONCE.
       r171's net (_close_watch_begin / _end) returns on paper by design, so CVX's 161-minute paper close on 12-10 sent no
       page. NEW _paper_watch_begin / _paper_watch_end wrap the r181 strict paper close (the hard-close cross is not
@@ -5334,7 +5338,7 @@ class ExitEngine:
     # scored it so: mark, mark, bid, MARKET). The key matches no other reason (park_lock, park_delta_floor, park_close).
     # r190 (STRUCTURE.1) — the Runaway's structure exits and its -35% floor are stops and post as stops post today.
     _FLOOR_REASONS = ("condor_stop", "hard_stop", "stop_hit", "adopted_stop",
-                      "structure_stop", "tcs_breach", "orb_structure_stop",
+                      "structure_stop", "orb_structure_stop",        # r199 (GATE.12): dead tcs_breach out
                       "thesis_dead", "runaway_backstop", "handoff:", "park_stop",
                       "runaway_structure_", "runaway_floor_", "runaway_profit_lock")
 

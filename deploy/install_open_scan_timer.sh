@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # ==========================================================================
-# deploy/install_open_scan_timer.sh  v5.0
+# deploy/install_open_scan_timer.sh  v5.1
+# v5.1  2026-12-14  OTV5 r199 (ORB.11; REC-20261128-2, CTL-0005 Q13) — COMMENTS ONLY: the box boots at the 09:15 ET wake
+#       (control's dtp-morning.timer), not 08:00. The unit is unchanged.
 # v5.0  2026-10-25  OTV5 r7 (SPLIT.1) — HEADER RESET AT THE LINEAGE SPLIT. Every entry below this line is the predecessor's history (cited by its own prefix); from here each change to this file counts v5.1, v5.2, ...
 # v1.0  2026-09-24  OTV4TEST r130 — THE DAILY OPEN SCAN, ON TWO TIMERS.
 #       Operator: *"the scan you just ran should be done every trading day"*,
@@ -16,7 +18,7 @@
 #       ⚠️ THE TIMEZONE IS IN THE CALENDAR, NOT THE BOX: the box clock is UTC,
 #       and "09:35" alone would fire at 05:35 ET. Verified with
 #       `systemd-analyze calendar` on systemd 259.
-#       ⚠️ Persistent=false: the box boots at 08:00 ET; if it ever boots LATE,
+#       ⚠️ Persistent=false: the box boots at the 09:15 ET wake (r199: was 08:00); if it ever boots LATE,
 #       a catch-up run at boot would scan a pipeline that has not started.
 #       ⚠️ INSTALLED BY THE OPERATOR (WORKING_AGREEMENT 38.3: systemd units are
 #       his). This installer is in the repo so the unit is — unlike

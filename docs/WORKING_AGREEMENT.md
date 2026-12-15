@@ -1,5 +1,6 @@
 # WORKING_AGREEMENT.md — how we operate (read this first, every new thread)
 
+**`WORKING_AGREEMENT.md` v5.5 · 2026-12-14 · OTV5 r199 (ORB.11; REC-20261128-2, the CTL-0005 review Q13) — §3: the box is started at 09:15 ET on trading days by control's `dtp-morning.timer`, not at 08:00 by an EventBridge schedule (the OTV4TEST reference box). Facts only.**
 **`WORKING_AGREEMENT.md` v5.4 · 2026-12-13 · OTV5 r197 (HYG.2) — the mainline-history docs ROADMAP.md, INHERITED_FINDINGS.md and VISION.md are removed (REC-20261207-3, approved 2026-12-08); HANDOFF.md is KEPT: it is the box agent's standing brief (tools/claude_boot.py DEFAULT_BRIEF, tests/check_boot_brief B6), not mainline history. Code comments that cite the removed docs point at git history (`git show 4936935:docs/<name>.md`).**
 **`WORKING_AGREEMENT.md` v5.3 · 2026-11-14 · OTV5 r109 (the Saturday brief 2026-11-14 §4, item 13) — the lander sketch's 09-13 correction gets a note: on OTV5 the ledger is `docs/GENESIS.md`; the GENESIS-TEST sentence is OTV4TEST history. See the CHANGELOG at the foot.**
 **`WORKING_AGREEMENT.md` v5.2 · 2026-11-08 · OTV5 r81 (DOC.36) — §3 and §30 describe the fleet that exists: 14 boxes on OTV5; control holds `~/OTV5`, `~/day_trader_pro` and the frozen `~/options-trader-v4`. See the CHANGELOG at the foot.**
@@ -259,13 +260,15 @@ layer** vs. a direct prompt. Nested quotes collide with that wrapping.
   boot services.** The third timer is `optbot-emergency-watchdog.timer` (r168,
   EXP.1: page and close at 15:50, positions only); the boot services are
   `optbot-boot-sweep` (the full checker sweep) and `optbot-claude-boot` (the
-  08:00 session). It still has no
+  boot session). It still has no
   `ot-eod`, `candle-logger`, `eod-bot`, `self-close` or shadow units, and `s3-push`
   stays masked. 🔑 **RE-MEASURED 2026-10-05 (OTV4TEST r255): FIVE TIMERS.** The
   operator installed `optbot-open-scan-ready.timer` (09:35 ET) and
   `optbot-open-scan-live.timer` (09:45 ET, both r130, weekdays) on 2026-10-04 20:48 ET;
-  they first ran 10-05. The box is started at **08:00 ET daily by an AWS EventBridge
-  schedule that lives outside this repo** — a failed wake is invisible from here,
+  they first ran 10-05. The box is started at **09:15 ET on trading days by control's
+  `dtp-morning.timer`** (`orchestrator.py` -> `ec2ops.start`, every instance tagged
+  `Project=day_trader`; r199: this said 08:00 by an AWS EventBridge schedule, the
+  OTV4TEST reference box) — a failed wake is invisible from here,
   so read `journalctl --list-boots` first.
 - **The trap:** `~/options-trader` exists on **bot boxes**, NOT on the control box.
   Sending `cd ~/options-trader` while the user is on the *control* box fails (this

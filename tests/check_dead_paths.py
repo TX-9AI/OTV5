@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-tests/check_dead_paths.py  v5.1
+tests/check_dead_paths.py  v5.2
+v5.2  2026-12-14  OTV5 r199 (GATE.12; REC-20261127-5) — DEAD_KEYS is empty: tcs_breach leaves exit_engine._FLOOR_REASONS,
+      so D7 now holds that EVERY key is one the exit code emits. The check and its threshold are unchanged.
 v5.1  2026-12-11  OTV5 r190 (STRUCTURE.1) — D7 also reads execution/runaway_structure.py, where the Runaway's structure exit
       labels are built (exit_label returns "runaway_structure_fvg5 / _orb5 / _ratchet / _swing5: ..."; exit_engine
       emits them through a variable). The check, its threshold and DEAD_KEYS are unchanged.
@@ -65,7 +67,8 @@ _BF._EFFECTIVE["flags"] = _BF.load(os.environ.get("OT_INSTRUMENT", "QQQ"), path=
 FAILED, RAN = [], []
 
 # r167: dead at HEAD, recorded (GATE.11 finding) - the TCS is retired and its breach reason reads "breach: ..."
-DEAD_KEYS = {"tcs_breach": "TCS retired (r88); strategy/management.py:545 'breach: ...' never matched it"}
+# r199 (GATE.12): tcs_breach is removed from _FLOOR_REASONS, so no key is dead; D7 holds every key live from here.
+DEAD_KEYS: dict = {}
 
 
 def check(name, ok, detail=""):

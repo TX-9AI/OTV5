@@ -1,4 +1,8 @@
-# tests/trade_report.py — v5.0
+# tests/trade_report.py — v5.1
+# v5.1  2026-12-14  OTV5 r199 (GATE.12; REC-20261127-5, the GATE.11 findings; the operator 2026-12-09 "yes") — norm_reason keeps a reason's
+#   stem WHOLE: it cut at the FIRST ':' anywhere, so "park_close_15:45_ET" grouped as "park_close_15"; it now cuts at
+#   ": " (the reason / detail separator every engine template uses) after the " pnl=" strip. hard_close_* still groups
+#   to one "hard_close". It is now the ONE grouping key: tests/r_ledger.py and tests/excursions.py call it.
 # v5.0  2026-10-25  OTV5 r7 (SPLIT.1) — HEADER RESET AT THE LINEAGE SPLIT. Every entry below this line is the predecessor's history (cited by its own prefix); from here each change to this file counts v5.1, v5.2, ...
 # v1.24 (2026-09-26) — OTV4TEST r160. EXIT REASON — DOLLARS IS RANKED BY NET $, best first (was by N).
 #   Operator: "For Exit Reason - Dollars, can you rank them by net?" The table's rendering moves into
@@ -441,7 +445,8 @@ def norm_reason(reason) -> str:
     r = (reason or "unknown").strip()
     if r.startswith("hard_close"):
         return "hard_close"
-    return r.split(" pnl=")[0].split(":")[0].strip() or "unknown"
+    # r199 (GATE.12): cut at ": " (reason / detail), never at a ':' inside the stem (park_close_15:45_ET)
+    return re.split(r":(?:\s|$)", r.split(" pnl=")[0], maxsplit=1)[0].strip() or "unknown"
 
 
 def _truthy(v) -> bool:

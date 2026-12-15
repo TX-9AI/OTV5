@@ -1,5 +1,11 @@
 """
-warehouse/s3_push.py  v5.13
+warehouse/s3_push.py  v5.14
+v5.14 2026-12-14  OTV5 r199 (LOG.6; REC-20261209-6) — A "predict_series" STAGE right after "derived_series" ships
+      tick_series and marks_read_series (PREDICT_SERIES_TABLES) from PREDICT_DB (data/predict_log.db: utils/predict_log's
+      own store since r199) by the same push_series, under the same raw/<table>/ keys and the SAME ledger keys
+      (dseries_ledger.json `dseries|<table>`), so the high-water continues from the rows derived_store.db already shipped.
+      The two tables stay in DERIVED_SERIES_TABLES for the rows written there before r199 (that stage runs first, so
+      they are never skipped). The --verify drain owes PREDICT_DB's rows too. No other stage changes.
 v5.13 2026-12-12  OTV5 r191 (PRE.7; record only) — A "rowid_series" STAGE right after "derived" (before "shadow", the
       standing push-order rule) ships derived_store.db's prepared-plan record tables (ROWID_TABLES: prepared_plan_tick,
       bar_outcome, entry_rung, entry_fill; utils/preempt_record) by a ROWID HIGH-WATER CURSOR (push_rowid: WHERE rowid >
@@ -890,6 +896,7 @@ DERIVED_BATCH_ROWS = int(os.environ.get("OT_S3_DERIVED_BATCH", "10000"))
 # the r82 failure this project has already paid for once.
 DSERIES_LEDGER = os.path.join(STATE_DIR, "dseries_ledger.json")
 DERIVED_DB     = os.path.join(_OT, "data", "derived_store.db")
+PREDICT_DB     = os.path.join(_OT, "data", "predict_log.db")      # r199 (LOG.6): utils/predict_log's own store
 
 
 def _eod_day(eod_dir):
@@ -1219,6 +1226,9 @@ SERIES_TABLES = ("greeks_series", "quote_series", "prints", "last_trade",
 DERIVED_SERIES_TABLES = ("fork_series", "indicator_series", "surface_series",
                          "character_axis_sample",
                          "tick_series", "marks_read_series")     # r179 (LOG.4): utils/predict_log, record only
+# r199 (LOG.6) — the same two tables in utils/predict_log's own store (PREDICT_DB), same `dseries|` high-water.
+# They stay in DERIVED_SERIES_TABLES above for the rows written to derived_store.db before r199.
+PREDICT_SERIES_TABLES = ("tick_series", "marks_read_series")
 
 # r191 (PRE.7) — the prepared-plan record (utils/preempt_record): append-only, never updated, shipped by rowid.
 ROWID_TABLES = ("prepared_plan_tick", "bar_outcome", "entry_rung", "entry_fill")
@@ -1951,6 +1961,7 @@ def main(argv=None) -> int:
         if do_verify:
             _owed = [("series", series_targets(FEED_DB, SERIES_TABLES)),
                      ("dseries", series_targets(DERIVED_DB, DERIVED_SERIES_TABLES)),
+                     ("dseries", series_targets(PREDICT_DB, PREDICT_SERIES_TABLES)),       # r199 (LOG.6)
                      ("pseries_ts", rowid_targets(DERIVED_DB, ROWID_TABLES))]     # r191 (PRE.7)
 
         eod_items = []
@@ -1996,6 +2007,10 @@ def main(argv=None) -> int:
             ("derived_series", lambda: push_series(
                 s3, BUCKET, DERIVED_DB, ds_ledger, me, counters,
                 tables=DERIVED_SERIES_TABLES, ns="dseries", deadline=_series_deadline())),
+            # r199 (LOG.6): the predict log's own store, AFTER derived_series (its pre-r199 rows ship first)
+            ("predict_series", lambda: push_series(
+                s3, BUCKET, PREDICT_DB, ds_ledger, me, counters,
+                tables=PREDICT_SERIES_TABLES, ns="dseries", deadline=_series_deadline())),
             # r20 PUSH.1 — opened inside the stage, so a ledger that cannot open fails THIS stage only.
             ("derived", lambda: _derived_stage(s3, me, counters)),
             # r191 (PRE.7): the prepared-plan record, by rowid (after "derived", before "shadow")

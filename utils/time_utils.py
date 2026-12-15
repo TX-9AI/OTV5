@@ -1,5 +1,7 @@
 """
-utils/time_utils.py  v5.5
+utils/time_utils.py  v5.6
+v5.6  2026-12-14  OTV5 r199 (ORB.11; REC-20261128-2) — COMMENTS ONLY: is_hard_close_time's docstring said "≥ 15:40 ET";
+      the window opens at FLATTEN_WINDOW_OPEN = EOD_SCHEDULE["resting_at"], 15:45 since r149. Code unchanged.
 v5.5  2026-11-22  OTV5 r145 (HALF.1) — NOTHING OPENS ON A 13:00 HALF DAY. The operator, 2026-11-22: "given our trading
       system, I don't think we should trade on half days" ("our end of day sequence is already structured for a 1600
       close"); ruling: "Yes, just treat them as bank holidays. No trading." no_entries_today(now) is the one predicate:
@@ -106,7 +108,7 @@ ORB_END     = dtime(9, 35)   # ORB defined by 9:30–9:35 candle
 
 
 # v3.8 — 2026-07-22 — is_hard_close_time() now opens the flatten window at
-# FLATTEN_WINDOW_OPEN (15:40 ET), five minutes before the 15:45 cross, so the
+# FLATTEN_WINDOW_OPEN (15:40 ET then; 15:45 since r149 = EOD_SCHEDULE["resting_at"]), before the cross, so the
 # mark-limit phase has time to fill before the order is forced marketable.
 
 from utils import market_calendar   # r304 — the ONE holiday source
@@ -404,7 +406,8 @@ def eod_close_due(assignment_risk: bool, now: Optional[datetime] = None) -> bool
 
 
 def is_hard_close_time(now: Optional[datetime] = None) -> bool:
-    """True if the end-of-day flatten window is open (≥ 15:40 ET).
+    """True if the end-of-day flatten window is open (≥ FLATTEN_WINDOW_OPEN: 15:45 ET since r149, config
+    EOD_SCHEDULE["resting_at"]; 15:40 is the entries stop, not this window. r199 ORB.11: was "≥ 15:40 ET").
 
     v3.8: the window now OPENS FIVE MINUTES EARLIER than the hard close itself.
     15:40-15:44 the flatten posts mark-limits (re-priced each tick) so a

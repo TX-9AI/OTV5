@@ -1,5 +1,7 @@
 """
-main.py  v5.53
+main.py  v5.54
+v5.54  2026-12-14  OTV5 r199 (ORB.11; REC-20261128-2) — COMMENTS ONLY: the hard-close branch's FeedBlind note said "blind at
+      15:40"; that branch opens at FLATTEN_WINDOW_OPEN, 15:45 since r149. No line of code changes.
 v5.53  2026-12-13  OTV5 r198 (RUN.14; REC-20261127-3, the operator 2026-12-08 "Agree") — RUNAWAY'S ATR VETO READS CLOSED
       5m BARS ONLY. The dispatch hands RunawayContinuation _runaway_atr_pct(ctx) (analysis/volatility_engine
       .closed_atr_pct: bars whose start + 300 s <= now, from a frame read after the latest 5m close - run_analysis
@@ -6614,7 +6616,7 @@ def main_loop(state: BotState):
                             vol_state=_hc_ctx.get("vol"),
                             trend=_hc_ctx.get("trend"),
                         )
-                    except FeedBlind as _hc_blind:              # r74 (BLIND.1): blind at 15:40 - manage on REST marks
+                    except FeedBlind as _hc_blind:              # r74 (BLIND.1): blind in the hard-close branch (from 15:45) - manage on REST marks
                         _hc_ctx = None
                         _blind_tick(state, pos_mgr, _hc_blind)
                     except Exception as _hc_err:                # noqa: BLE001

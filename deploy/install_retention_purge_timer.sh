@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# deploy/install_retention_purge_timer.sh — v5.0
+# deploy/install_retention_purge_timer.sh — v5.1
+# v5.1  2026-12-14  OTV5 r199 (ORB.11; REC-20261128-2, CTL-0005 Q13) — COMMENTS ONLY: the wake is control's 09:15 ET
+#       dtp-morning.timer, not an 08:00 EventBridge start. The unit and its times are unchanged.
 # v5.0  2026-10-25  OTV5 r7 (SPLIT.1) — HEADER RESET AT THE LINEAGE SPLIT. Every entry below this line is the predecessor's history (cited by its own prefix); from here each change to this file counts v5.1, v5.2, ...
 # v1.2  2026-10-12  OTV4TEST r275 (OPS.23). THE PURGE STOPS THE CANDLE-FEED AROUND ITSELF.
 #       ExecStartPre=+deploy/purge_feed_guard.sh stop / ExecStopPost=+... start (root, past
@@ -28,7 +30,7 @@
 # is THREE DAYS and the timer ran ONCE A WEEK. The fleet has no purge timer at all —
 # it trims as step 4 of self_close.py's 16:45 EOD takedown — so when this box was cut
 # off from the warehouse and lost self_close, it silently lost the nightly purge
-# riding in the same chain. 16:05 is after the cash close, inside the 08:00-00:00 up
+# riding in the same chain. 16:05 is after the cash close, inside the box's up
 # window, and keeps each night's delta small: the purge COSTS DISK BEFORE IT FREES
 # ANY (measured 3.4 -> 2.0 GB free mid-run), so a box that has fallen behind cannot
 # purge its way out.
@@ -48,8 +50,9 @@
 # a checker's side effect (HYG.10). This runs the purge ALONE: no drain, no stop,
 # no shutdown. The midnight halt stays the box's only way down.
 #
-# ⚠️ 08:30, NOT 08:00. The EventBridge wake starts the instance at 08:00 ET; the
-# bot and the feed come up behind it. Thirty minutes lets boot settle so the purge
+# ⚠️ 08:30, NOT 08:00. Written when an EventBridge wake started the instance at 08:00 ET
+# (r199: the fleet is now woken at 09:15 ET by control's dtp-morning.timer, after 08:30, so
+# on the fleet this Persistent=true timer catches up at boot); the bot and the feed come up behind it. Thirty minutes lets boot settle so the purge
 # is not competing with a cold start for the disk. The purge's own lock and
 # 120 s busy timeout (r256) already make a busy store a report, not a failure.
 #

@@ -1,5 +1,16 @@
 """
-analysis/orb_engine.py  v5.6
+analysis/orb_engine.py  v5.7
+v5.7  2026-12-14  OTV5 r199 (ORB.11; REC-20261128-2, the CTL-0005 review of PRO U01 Q15 fact 4; the operator 2026-12-09
+      "yes") — THE RESTART REPLAY STARTS WHERE THE RESUMED STATE ENDS. rebuild_from_tape() re-walked the WHOLE session
+      on top of the state resumed from orb_state.json: last_bar_ts was written and restored but never read, so a
+      restart at 10:15 fed 09:31 bars to an engine ARMED from 10:10 (close-inside, re-arm, attempt + 1: the fabricated
+      attempt count the r95 ordering note warns about). Now last_bar_ts is the newest CLOSED 1m bar the engine's state
+      already reflects: update() advances it each tick once the session's reach-back is done (never while one is owed,
+      so a fresh process's gap is still replayed in full), the replay writes the last bar it walked, and a replay with
+      today's last_bar_ts walks only the closed bars AFTER it ("ORB reach-back: resumed through HH:MM - replaying N
+      bar(s) after it, M already walked"). No last_bar_ts (a fresh process, a pre-r199 file, another day's stamp, an
+      unparseable one): the whole session is replayed, as before. The state machine, the latches, the consume ruling
+      and the release are unchanged. GATE tests/check_orb_replay_resume.py RR1-RR6.
 v5.6  2026-12-13  OTV5 r198 (RUN.14; REC-20261208-2, the operator 2026-12-08 "Agree": "keep single close (as traded)")
       — THE 50 IS ACCEPTED ON ONE 1m CLOSE BEYOND IT, EXPLICITLY. _track_fifty_acceptance sets fifty_accepted on the
       first closed bar beyond target_50pct; there is no pending step. Live it already was single-close: on an ARMED
@@ -835,9 +846,43 @@ class ORBEngine:
         d.entries_expired = past_orb_cutoff
         self._asof = now                    # r44 (BAR.1): one tick, one closed bar
         try:
-            return self._update_at(d, df_1m, ms, past_orb_cutoff)
+            _out = self._update_at(d, df_1m, ms, past_orb_cutoff)
+            self._note_consumed(df_1m)      # r199 (ORB.11): what a restart's replay starts after
+            return _out
         finally:
             self._asof = None
+
+    def _note_consumed(self, df_1m) -> None:
+        """r199 (ORB.11) — advance `_last_bar_ts` to the closed bar this tick read.
+
+        Only once today's reach-back is done and not owed again: before that the
+        state does not reflect the session up to this bar (a fresh process sees
+        only its own ticks), and a replay must still walk the gap in full. Only
+        once the range is established (there is nothing to walk before it).
+        Never raises; a failure leaves the stamp where it was."""
+        try:
+            if self._rebuild_owed or self._rebuilt_date != now_et().strftime("%Y-%m-%d"):
+                return
+            d = self._data
+            if d.orb_high <= 0 or d.orb_low <= 0 or df_1m is None or len(df_1m) < 2:
+                return
+            self._last_bar_ts = str(df_1m.index[self._cp(df_1m)])
+        except Exception:                                      # noqa: BLE001
+            pass
+
+    @staticmethod
+    def _bar_key(ts):
+        """r199 (ORB.11) — a bar stamp as a naive ET pd.Timestamp, or None."""
+        try:
+            if ts is None or ts == "":
+                return None
+            t = pd.Timestamp(ts)
+            if t.tzinfo is not None:
+                from utils.time_utils import ET as _ET
+                t = t.tz_convert(_ET).tz_localize(None)
+            return t
+        except Exception:                                      # noqa: BLE001
+            return None
 
     def _update_at(self, d, df_1m, ms, past_orb_cutoff) -> ORBData:
         """r44 (BAR.1) - update()'s body, unchanged, run under the pinned as-of."""
@@ -1108,9 +1153,12 @@ class ORBEngine:
         PART. `_rebuilt_date = today` was set by the FIRST replay AND by a
         replay that found fewer than three session bars, so a single thin or
         failed fetch spent the session's only attempt and nothing retried. The
-        rebuild is now owed until the engine's knowledge REACHES THE PRESENT:
-        it is idempotent (replaying the same tape onto the same state is a
-        no-op), so there is no reason to ration it.
+        rebuild is now owed until the engine's knowledge REACHES THE PRESENT.
+        🔴 r199 (ORB.11) — "IDEMPOTENT" WAS ONLY TRUE BECAUSE NOTHING HAD MOVED.
+        Replaying the session on top of a state that had already advanced
+        re-walked bars the state already reflected (last_bar_ts was never
+        read). The replay now walks only the closed bars after last_bar_ts,
+        so a second replay of the same tape walks nothing.
         ⚠️ AND A RESUMED ENGINE STILL OWES ONE. The file is authoritative for
         what it recorded; the bars since it was written are the gap, and the
         gap is exactly what the reach-back is for.
@@ -1196,6 +1244,9 @@ class ORBEngine:
         # would feed 09:31 bars to a retest check that is ARMED from 10:15 —
         # instant close_inside, instant re-arm, and a fabricated attempt count.
         # So it cannot wait for update() to populate the range for it.
+        # 🔴 r199 (ORB.11) — AND A RESUMED STATE HAS ALREADY MOVED. The state
+        # file carries last_bar_ts (the newest closed bar that state reflects),
+        # so the walk below starts AFTER it rather than at 09:30.
         if d.orb_high <= 0 or d.orb_low <= 0:
             self._load_range_from_file()
         if d.orb_high <= 0 or d.orb_low <= 0:
@@ -1245,8 +1296,26 @@ class ORBEngine:
             # them, one tick at a time.
             replayed = 0
             confirm_ts = None
+            # 🔴 r199 (ORB.11) — START AFTER THE BAR THE STATE ALREADY REFLECTS.
+            # Slice i reads bar i-2 as its closed bar; every bar at or before
+            # today's last_bar_ts is already in the (resumed) state, and walking
+            # it again re-arms an ARMED engine on a 09:3x close-inside. No stamp,
+            # another day's, or an unparseable one: the whole session, as before.
+            _first = 2
+            _last = self._bar_key(self._last_bar_ts)
+            try:
+                if _last is not None and _last.date() == self._bar_key(sess.index[-1]).date():
+                    _done = sum(1 for _t in sess.index if self._bar_key(_t) <= _last)
+                    _first = max(2, _done + 2)
+                    logger.info("ORB reach-back: resumed through %s - replaying %d bar(s) "
+                                "after it, %d already walked", _last.strftime("%H:%M"),
+                                max(0, len(sess) + 1 - _first), _done)
+                else:
+                    _last = None
+            except Exception:                                  # noqa: BLE001
+                _first, _last = 2, None
             try:                                     # r44 (BAR.1): the as-of never outlives the replay
-                for i in range(2, len(sess) + 1):
+                for i in range(_first, len(sess) + 1):
                     sub = sess.iloc[:i]
                     # r44 (BAR.1): the replay's as-of is the slice's newest bar START, so that
                     # bar is the forming one and _cp reads iloc[-2], exactly as before
@@ -1273,7 +1342,11 @@ class ORBEngine:
             self._rebuilt_date = today
             self._rebuild_owed = False
             try:
-                self._last_bar_ts = str(sess.index[-1])
+                # r199 (ORB.11): the newest CLOSED bar walked (the last slice's iloc[-2]; was the forming
+                # bar's start, which no slice reads) - never moved backwards past a resumed stamp
+                _walked = sess.index[-2]
+                if _last is None or self._bar_key(_walked) > _last:
+                    self._last_bar_ts = str(_walked)
             except Exception:                                  # noqa: BLE001
                 pass
 

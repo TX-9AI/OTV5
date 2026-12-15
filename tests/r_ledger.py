@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/r_ledger.py  v5.2
+tests/r_ledger.py  v5.3
+v5.3  2026-12-14  OTV5 r199 (GATE.12; REC-20261127-5, the GATE.11 findings; the operator 2026-12-09 "yes") — BY EXIT REASON groups on
+      trade_report.norm_reason (the " pnl=NN%" suffix and the ": detail" stripped), not the raw exit_reason: six
+      hard_stop rows printed as six n=1 rows (the OTV4 r397 shape). No figure changes, only the grouping.
 v5.2  2026-11-08  OTV5 r80 (RSUITE.2) — THE OTV4TEST FLEET IS FILTERED OUT OF THE S3 BOOK. `load_s3` returned every
 closed row `warehouse_source.load_trades` gave it, and raw/ holds both fleets: a window before 10-25 counted
 OTV4TEST's AAL and SOFI trades in R, capture, giveback, the stop surface and the excursions (the operator's standing
@@ -363,14 +366,27 @@ def _pct(v):
     return "  — " if v is None else f"{100.0 * v:3.0f}%"
 
 
+def _reason_key():
+    """r199 (GATE.12) — trade_report.norm_reason, the one exit-reason grouping key (this file's directory)."""
+    try:
+        _d = os.path.dirname(os.path.abspath(__file__))
+        if _d not in sys.path:
+            sys.path.insert(0, _d)
+        from trade_report import norm_reason
+        return norm_reason
+    except Exception:                                          # noqa: BLE001
+        return lambda reason: str(reason or "?")
+
+
 def render(rows: list) -> int:
     groups = defaultdict(list)
     for r in rows:
         side = (r.get("option_side") or "?").lower()
         groups[(r.get("strategy") or "?", side)].append(r)
     exits = defaultdict(list)
+    _norm = _reason_key()
     for r in rows:
-        exits[r.get("exit_reason") or "?"].append(r)
+        exits[_norm(r.get("exit_reason"))].append(r)       # r199 (GATE.12): one row per reason, not per pnl= value
 
     print("=" * 78)
     print("  R LEDGER — dollars only. R = avg win / |avg loss|. breakeven WR = 1/(1+R)")

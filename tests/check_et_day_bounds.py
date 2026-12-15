@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_et_day_bounds.py  v5.0
+tests/check_et_day_bounds.py  v5.1
+v5.1  2026-12-14  OTV5 r199 (GATE.12; REC-20261127-5) — NEW E7: data/open_interest._today() (the OI cache's day) is the ET
+      date on a UTC host at 21:00 ET (it read the host date: the r170 finding "open_interest.py:120 takes today from the
+      host date"). Read in E4's own child runs (no extra process). E1-E6 unchanged.
 v5.0  2026-11-27  OTV5 r170 (GATE.11) — new. THE ET DAY IS 23 h, 25 h OR 24 h, EVERY DAY KEY IS THE ET DATE OF ITS ROW,
       AND A UTC HOST AT 21:00 ET STILL KNOWS WHAT DAY IT IS (the gauntlet class C2 gx_et_day_bounds,
       ~/reviews/otvpro/GAUNTLET.md Appendix A: OTV4 r125 "expected move understated ~3.5x all day on every box" and
@@ -36,6 +39,7 @@ v5.0  2026-11-27  OTV5 r170 (GATE.11) — new. THE ET DAY IS 23 h, 25 h OR 24 h,
       (is_rth 12:59 True / 13:00 False, the flatten window three hours earlier)
   E6  EXPECTED MOVE: session_fraction_remaining at 14:12 ET is 108/390 and at 11:45 ET 255/390 on 03-09, 07-14 and
       11-24 (the clock built from a UTC instant), and expected_move_iv scales with its square root
+  E7  r199 (GATE.12): on the same UTC host at 21:00 ET, data/open_interest._today() is the ET date
 
 Run:  python3 tests/check_et_day_bounds.py
 """
@@ -118,6 +122,11 @@ def child():
     out["is_rth"] = TU.is_rth()
     out["entries_open"] = TU.entries_open()
     out["frac"] = session_fraction_remaining()
+    try:                                                     # r199 (GATE.12): the OI cache's day
+        from data import open_interest as OI
+        out["oi_today"] = OI._today()
+    except Exception as _e:                                  # noqa: BLE001
+        out["oi_today"] = "ERR %s" % _e
     print("RESULT " + json.dumps(out))
     return 0
 
@@ -232,11 +241,15 @@ def main():
 
     # ── E4 a UTC host ──────────────────────────────────────────────────────────────────────────────────────────────
     bad = []
+    bad7 = []
     for d in (date(2026, 11, 24), date(2026, 7, 14)):
         r, err = run_child(et(d.year, d.month, d.day, 21, 0))
         if r is None:
             bad.append(f"{d} 21:00 child failed: {err}")
+            bad7.append(f"{d} 21:00 child failed")
             continue
+        if r.get("oi_today") != d.isoformat():
+            bad7.append(f"{d} 21:00 ET open_interest._today()={r.get('oi_today')}")
         for k in ("today_et", "now_et_date", "query_prefix", "session_start_date", "risk_et_date", "order_guard_day",
                   "shadow_day"):
             if r.get(k) != d.isoformat():
@@ -254,6 +267,8 @@ def main():
             bad.append(f"{d} 14:12 ET is_rth={r.get('is_rth')} frac={r.get('frac')} (want True, {108 / 390:.4f})")
     check("E4 on a UTC host every default day is the ET date at 21:00 ET, and 14:12 ET is RTH with 108/390 left",
           not bad, "; ".join(bad[:4]))
+    check("E7 on a UTC host at 21:00 ET data/open_interest._today() is the ET date (r199 GATE.12)",
+          not bad7, "; ".join(bad7[:4]))
 
     # ── E5 the session clock either side of each switch ───────────────────────────────────────────────────────────
     def from_utc(y, mo, d, h, mi):

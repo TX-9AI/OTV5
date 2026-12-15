@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-warehouse/retention_purge.py  v5.6
+warehouse/retention_purge.py  v5.7
+v5.7  2026-12-14  OTV5 r199 (LOG.6; REC-20261209-6) — PREDICT_ARTIFACT_DAYS: tick_series 20, marks_read_series 20 in
+      predict_log.db (utils/predict_log's own store since r199, beside the derived store: <dir of derived_db>/predict_log.db),
+      clamped to the same `dseries|<table>` push mark (_safe_cutoff), so an unshipped row is never deleted. Its WAL is
+      checkpointed with the others (reclaim) and its counts are in _remaining. derived_store.db keeps purging the
+      pre-r199 rows under DERIVED_ARTIFACT_DAYS as before.
 v5.6  2026-12-12  OTV5 r191 (PRE.7; record only) — DERIVED_ROWID_DAYS: the prepared-plan record's four tables
       (prepared_plan_tick, bar_outcome, entry_rung, entry_fill; utils/preempt_record) are kept 14 days on the box (the
       contract v1.1b s8 rule, like plan_tick) and pruned only below the rowid cursor s3_push.push_rowid has confirmed
@@ -489,6 +494,13 @@ DERIVED_ARTIFACT_DAYS = {
 # hold, not an exemption, and the disk argument above is what bounds it.
 # 🔴 RET.2 (2026-11-07) — 90 -> 14, AND strategy_note JOINS AT 30. The operator reversed the box corpus: S3 is
 # the corpus (see the v5.2 header). Every table here is pruned only below its first unshipped row (_cdc_cutoff_rid).
+# r199 (LOG.6) — utils/predict_log's own store (predict_log.db beside derived_store.db); pushed by s3_push
+# "predict_series" on the same `dseries|<table>` high-water, so the same clamp applies.
+PREDICT_ARTIFACT_DAYS = {
+    "tick_series":       20,
+    "marks_read_series": 20,
+}
+
 DERIVED_CDC_DAYS = {
     "plan_tick":     14,
     "plan_check":    14,
@@ -1272,6 +1284,29 @@ def purge(apply: bool = False, feed_db: str = "", derived_db: str = "") -> dict:
             dc.commit()
         dc.close()
 
+    # ── r199 (LOG.6): the predict log's own store, clamped to the dseries push mark ─────
+    predict_db = os.path.join(os.path.dirname(os.path.abspath(derived_db)), "predict_log.db")
+    pc = _open(predict_db) if os.path.exists(predict_db) else None
+    if pc is not None:
+        for table, days in PREDICT_ARTIFACT_DAYS.items():
+            if table in NEVER_PURGE:
+                continue
+            cutoff, _note = _safe_cutoff(table, now - days * DAY, DSERIES_LEDGER, "dseries")
+            if _note:
+                _log(f"🛡️ predict/{table}: {_note}")
+            if not apply:
+                try:
+                    removed[f"predict/{table}"] = pc.execute(
+                        f"SELECT COUNT(*) FROM {table} WHERE ts_epoch < ?", (cutoff,)).fetchone()[0]
+                except sqlite3.Error as exc:                    # noqa: BLE001
+                    _log(f"⚠️ predict/{table}: dry COUNT unavailable ({exc})")
+                continue
+            got, _out = _delete_batched(pc, table, "ts_epoch < ?", (cutoff,), failed, deadline)
+            removed[f"predict/{table}"] = got
+        if apply:
+            pc.commit()
+        pc.close()
+
     # ── r255: date-partitioned file trees ───────────────────────────────────
     for tree, days in TREE_DAYS.items():
         root = os.path.join(HERE, "data", tree)
@@ -1289,7 +1324,7 @@ def purge(apply: bool = False, feed_db: str = "", derived_db: str = "") -> dict:
     # WAL that the deletes immediately refill, and a vacuum before them would
     # copy rows that are about to go.
     removed["_reclaim"] = reclaim(
-        [feed_db, derived_db, TRADES_DB], apply,
+        [feed_db, derived_db, TRADES_DB, predict_db], apply,      # r199 (LOG.6): a missing store is skipped by reclaim
         log_path=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(feed_db))), "logs", "reclaim.log"))
 
     # ── r255: WHAT REMAINS, so the next tuning decision is a query ──────────
@@ -1297,6 +1332,14 @@ def purge(apply: bool = False, feed_db: str = "", derived_db: str = "") -> dict:
     # holds 1.8 GB live against CVX's 0.20 GB on identical policy, and the
     # aggression has to be aimed at whichever table that is.
     removed["_remaining"] = _remaining(feed_db, derived_db)
+    _pc = _open(predict_db) if os.path.exists(predict_db) else None     # r199 (LOG.6)
+    if _pc is not None:
+        for t in PREDICT_ARTIFACT_DAYS:
+            try:
+                removed["_remaining"][f"predict/{t}"] = _pc.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+            except sqlite3.Error:
+                continue
+        _pc.close()
     removed["_failed"] = failed
     return removed
 

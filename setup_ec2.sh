@@ -1,6 +1,8 @@
 #!/bin/bash
 # ==========================================================================
-# setup_ec2.sh  v5.7
+# setup_ec2.sh  v5.8
+# v5.8  2026-12-14  OTV5 r199 (ORB.11; REC-20261128-2, CTL-0005 Q13) — COMMENTS ONLY: the suite note named an 08:00
+#       EventBridge wake; the fleet is woken by control's dtp-morning.timer at 09:15 ET (orchestrator.py -> ec2ops.start, by EC2 tag, trading days only). No line of the install changes.
 # v5.7  2026-12-12  OTV5 r194 (BOOT.15) — THE ONE-SHOT SECRETS ARE VERIFIED GONE, ALSO ON A FAILED INSTALL (REC-20261203-4,
 #       CTL-0045 review of DN-24). destroy_secrets shreds bootstrap.sh / cred.txt (rm when shred is missing or fails, as
 #       before) and then checks each path is gone; a survivor prints "SECRET FILE NOT REMOVED: <path>" and the install is
@@ -641,9 +643,10 @@ find "$INSTALL_DIR" -name "*.sh" -exec chmod +x {} \;
 
 # ── r132 — THE SUITE ────────────────────────────────────────────────────────
 # harden_hosts (needrestart shield + apt timers off-RTH) runs first, as before.
-# ⚠️ midnight-halt POWERS THE BOX OFF at 00:00 ET; the reference box is woken at
-# 08:00 by an EventBridge schedule that lives OUTSIDE this repo. A box without
-# one stays off until started by hand.
+# ⚠️ midnight-halt POWERS THE BOX OFF at 00:00 ET; a fleet box is woken by
+# control's dtp-morning.timer at 09:15 ET (orchestrator.py -> ec2ops.start, by EC2 tag, trading days only),
+# outside this repo (r199: was "08:00 by an EventBridge schedule", the OTV4TEST
+# reference box). A box without a wake stays off until started by hand.
 print_step "suite" "Timers, diagnostics, Claude"
 mkdir -p "$INSTALL_DIR/logs"
 for f in $SUITE; do

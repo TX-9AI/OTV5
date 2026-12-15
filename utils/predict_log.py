@@ -1,5 +1,18 @@
 """
-utils/predict_log.py  v5.0
+utils/predict_log.py  v5.1
+v5.1  2026-12-14  OTV5 r199 (LOG.6; REC-20261209-6, the operator 2026-12-11 "Yes to all") — THE BOT'S TWO SERIES GET THEIR
+      OWN STORE, AND A WRITTEN / FAILED COUNT. PREDICT_LOCK_COUNT_20261209 (12-08 / 12-09, 9 boxes): no row lost, but on
+      6 boxes another writer held derived_store.db's write lock for minutes at a time, the BUSY_S 0.25 s timeout never
+      won, and tick_series / marks_read_series sat in memory all session (UNH 12-09: 1,450 + 1,450 rows kept at the last
+      line) until the atexit flush, so a SIGKILL or OOM at the close would have lost the day. tick_series and
+      marks_read_series are now written to predict_log.db (utils.paths.predict_db_path: beside derived_store.db, so it
+      follows OT_DERIVED_DB to scratch; nothing else writes that file). Each tick_series row also carries `written`
+      (rows this process committed before the batch) and `failed` (this process's failed batch writes so far), beside
+      `dropped`; a store missing the columns gets them (ALTER TABLE ADD COLUMN). The final atexit flush logs one INFO
+      "LOG.4 predict_log: session totals - N row(s) written in W batch(es), F failed write(s), D dropped, K unwritten".
+      Shipping: warehouse/s3_push "predict_series" (the same raw/<table>/ keys and the same dseries| high-water, so the
+      series continues); purge: warehouse/retention_purge PREDICT_ARTIFACT_DAYS. Record only, as before; the feed's two
+      series (feed_store.db, inside its flush) are unchanged.
 v5.0  2026-12-04  OTV5 r179 (LOG.4; record only) — new. THE FLUSH LATTICE, THE FORMING 1m ROW, EVERY TICK START AND EVERY
       chain_marks READ, RECORDED PER BOX-DAY (REC-20261204-1; the operator, 2026-12-04: "Yes. We absolutely have to
       leverage our predictive compute edge"). RECORD ONLY: nothing here is read by any decision, order, timing or sizing
@@ -26,7 +39,7 @@ v5.0  2026-12-04  OTV5 r179 (LOG.4; record only) — new. THE FLUSH LATTICE, THE
                              handed to upsert_candles (bar_ts_ms, open, high, low, close, volume; forming=1 on the newest
                              bar of the flush), with the flush's seq / start_epoch / commit_epoch. A refused upsert
                              (FEED.9) is still recorded: this is what the vendor sent, not what the store kept.
-        derived_store.db (written by the bot process, batched, on its own connection):
+        predict_log.db (r199; derived_store.db before) (written by the bot process, batched, on its own connection):
           tick_series        one row per main-loop tick: tick_start_epoch, the tick's own chain read (marks_read_epoch,
                              marks_store_epoch: utils/tick_reads), n_reads (chain_marks reads made during the tick),
                              next_tick_start_epoch (the following tick's start; NULL on the last tick of a process)
@@ -85,6 +98,7 @@ DERIVED_SCHEMA = (
         symbol TEXT NOT NULL, ts_epoch REAL NOT NULL,
         pid INTEGER, tick_start_epoch REAL, marks_read_epoch REAL, marks_store_epoch REAL,
         n_reads INTEGER, next_tick_start_epoch REAL, dropped INTEGER,
+        written INTEGER, failed INTEGER,
         PRIMARY KEY (symbol, ts_epoch))""",
     """CREATE TABLE IF NOT EXISTS marks_read_series (
         symbol TEXT NOT NULL, ts_epoch REAL NOT NULL,
@@ -97,7 +111,9 @@ _FLUSH_SQL = ("INSERT OR IGNORE INTO flush_series (symbol, ts_epoch, pid, seq, c
 _FORM_SQL = ("INSERT OR IGNORE INTO forming_bar_series (symbol, ts_epoch, pid, seq, start_epoch, commit_epoch,"
              " bar_ts_ms, open, high, low, close, volume, forming) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)")
 _TICK_SQL = ("INSERT OR IGNORE INTO tick_series (symbol, ts_epoch, pid, tick_start_epoch, marks_read_epoch,"
-             " marks_store_epoch, n_reads, next_tick_start_epoch, dropped) VALUES (?,?,?,?,?,?,?,?,?)")
+             " marks_store_epoch, n_reads, next_tick_start_epoch, dropped, written, failed)"
+             " VALUES (?,?,?,?,?,?,?,?,?,?,?)")
+_TICK_ADDED = (("written", "INTEGER"), ("failed", "INTEGER"))   # r199 (LOG.6): ALTERed onto an older store
 _READ_SQL = ("INSERT OR IGNORE INTO marks_read_series (symbol, ts_epoch, pid, read_epoch, store_epoch, n_rows,"
              " n_symbols, tick_start_epoch, thread) VALUES (?,?,?,?,?,?,?,?,?)")
 
@@ -302,6 +318,8 @@ class _BotLog:
         self._symbol = None
         self.errors = 0
         self.writes = 0
+        self.rows_written = 0        # r199 (LOG.6): rows this process committed
+        self.write_failed = 0        # r199 (LOG.6): batch writes that raised (their rows kept for the next try)
         self._thr = _Throttle()
         self._wlk = threading.Lock()
 
@@ -340,8 +358,8 @@ class _BotLog:
             self._thr.warn("read record failed: %s", exc)
 
     def _conn(self):
-        from data.derived_store import derived_db_path
-        p = derived_db_path()
+        from utils.paths import predict_db_path       # r199 (LOG.6): its own store, no other writer
+        p = predict_db_path()
         if self._db is None or self._path != p:
             c = sqlite3.connect(p, timeout=BUSY_S, check_same_thread=False)
             c.execute("PRAGMA journal_mode=WAL;")
@@ -349,6 +367,10 @@ class _BotLog:
             c.execute("PRAGMA journal_size_limit=134217728;")
             for s in DERIVED_SCHEMA:
                 c.execute(s)
+            have = {r[1] for r in c.execute("PRAGMA table_info(tick_series)")}
+            for col, typ in _TICK_ADDED:
+                if col not in have:
+                    c.execute("ALTER TABLE tick_series ADD COLUMN %s %s" % (col, typ))
             c.commit()
             self._db, self._path = c, p
         return self._db
@@ -369,15 +391,18 @@ class _BotLog:
             c = self._conn()
             ts = _stamps(len(tk) + len(rd), self._last_ts)
             sym, pid, dr = self.symbol(), self.pid, self.dropped
+            wr, fl = self.rows_written, self.write_failed
             with c:
-                c.executemany(_TICK_SQL, [(sym, ts[i], pid) + r + (dr,) for i, r in enumerate(tk)])
+                c.executemany(_TICK_SQL, [(sym, ts[i], pid) + r + (dr, wr, fl) for i, r in enumerate(tk)])
                 k = len(tk)
                 c.executemany(_READ_SQL, [(sym, ts[k + i], pid) + r for i, r in enumerate(rd)])
             self._last_ts = ts[-1]
             self.writes += 1
+            self.rows_written += len(tk) + len(rd)
             return len(tk) + len(rd)
         except Exception as exc:                                # noqa: BLE001
             self.errors += 1
+            self.write_failed += 1
             self.ticks.unput(tk)
             self.reads.unput(rd)
             try:
@@ -438,7 +463,13 @@ def flush_bot(final: bool = False) -> int:
                 BOT.ticks.put((prev.get("tick_start_epoch"), prev.get("marks_read_epoch"),
                                prev.get("marks_store_epoch"), BOT._n_reads, None))
                 BOT._n_reads = 0
-        return BOT.maybe_write(force=True)
+        n = BOT.maybe_write(force=True)
+        if final:
+            # r199 (LOG.6): the session's written-vs-failed count, once, at the process's end
+            logger.info("LOG.4 predict_log: session totals - %d row(s) written in %d batch(es), %d failed write(s), "
+                        "%d dropped, %d unwritten", BOT.rows_written, BOT.writes, BOT.write_failed, BOT.dropped,
+                        len(BOT.ticks.rows) + len(BOT.reads.rows))
+        return n
     except Exception:                                           # noqa: BLE001
         return 0
 

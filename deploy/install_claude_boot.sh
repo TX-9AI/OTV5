@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# deploy/install_claude_boot.sh  v5.0
+# deploy/install_claude_boot.sh  v5.1
+# v5.1  2026-12-14  OTV5 r199 (ORB.11; REC-20261128-2, CTL-0005 Q13) — COMMENTS ONLY: the wake is control's 09:15 ET
+#       dtp-morning.timer, not an 08:00 EventBridge schedule (v1.0 below is history). The unit is unchanged.
 # v5.0  2026-10-25  OTV5 r7 (SPLIT.1) — HEADER RESET AT THE LINEAGE SPLIT. Every entry below this line is the predecessor's history (cited by its own prefix); from here each change to this file counts v5.1, v5.2, ...
 #
 # v1.4  2026-10-03  OTV4TEST r231 (BOOT.7) — OT_BRIEF, when set at install, rides into the
@@ -32,8 +34,8 @@
 #    this box may be load-bearing for trading). There is NO `Requires=` and no
 #    `Wants=` on the bot's side; `claude_boot.py` exits 0 even when it fails;
 #    and `TimeoutStartSec` bounds the worst case at 45 s. So the very worst
-#    this can do to trading is delay the 08:00 start by 45 seconds, ninety
-#    minutes before the open. It can never prevent it.
+#    this can do to trading is delay the 09:15 start by 45 seconds, about
+#    fifteen minutes before the open (r199: was "the 08:00 start ... ninety"). It can never prevent it.
 #
 # ⚠️ THE ONE PROPERTY THIS SCRIPT CANNOT PROVE, STATED RATHER THAN IMPLIED.
 #    Whether the tmux SERVER survives after the unit's own process exits is a

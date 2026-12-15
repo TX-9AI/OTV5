@@ -1,5 +1,10 @@
 """
-query.py  v5.4
+query.py  v5.5
+v5.5  2026-12-14  OTV5 r199 (GATE.12; REC-20261127-5, the GATE.11 findings; the operator 2026-12-09 "yes") — abbr_reason names every engine
+      exit apart: the Runaway's four exits all printed "runaway_" (thesis_dead, backstop, fizzle, the -35% floor), PARK's
+      four "park_..." and the hard closes "hard_clo". _EXIT_ABBR gains rw_dead / rw_back / rw_fizz / rw_floor /
+      rw_struc / rw_lock, pk_lock / pk_stop / pk_delta / pk_close, close, decay, handoff, hn_win / hn_dead,
+      fvgtrail; the fallback drops a trailing ':'. Every abbreviation is <= 8 characters (the row stays <= 60).
 v5.4  2026-11-22  OTV5 r146 (BLND.1) — the plans panel labels the new gate blind_reacquire REACQUIRING (after a blind episode, nothing is asked on the tick that first sees again, nor until the 1m bars are current). Nothing else changes.
 v5.3  2026-11-14  OTV5 r120 (HYG §5.7, HYG.25) — the plans panel's _CREDIT_ENTRIES keeps IronCondorStrategy only: OpeningRangeCreditSpread, SweepCreditSpread (r76) and TrendCreditSpread (r88) are not in strategy/plan_state.TABLE or plan.REGISTRY, so data/plan_states.json (rewritten at every boot) can never carry them and their three reads were always empty. The panel shows the same lines. The ledger decode map (_STRAT_ABBR) keeps every name: it reads history.
 v5.2  2026-10-25  OTV5 r19 (VIEW.2) — THE PLANS PANEL SHOWS EVERY SWITCHED-ON PLAN, THE SAME ON EVERY BOX, AT ANY HOUR, AND
@@ -374,6 +379,12 @@ _EXIT_ABBR = (
     ("orb_trail_stop", "trail"), ("trail_stop", "trail"),
     ("theta_bleed", "theta"), ("velocity", "stall"),
     ("nickel", "nickel"), ("flatten", "flat"), ("acceptance", "accept"),
+    # r199 (GATE.12): the live engine's exits, each its own (stems longest-first where one prefixes another)
+    ("runaway_thesis_dead", "rw_dead"), ("runaway_backstop", "rw_back"), ("runaway_fizzle", "rw_fizz"),
+    ("runaway_floor_", "rw_floor"), ("runaway_structure_", "rw_struc"), ("runaway_profit_lock", "rw_lock"),
+    ("park_lock", "pk_lock"), ("park_stop", "pk_stop"), ("park_delta_floor", "pk_delta"), ("park_close", "pk_close"),
+    ("hard_close", "close"), ("decay", "decay"), ("handoff", "handoff"),
+    ("hunt_target_wicked", "hn_win"), ("hunt_thesis_dead", "hn_dead"), ("orb_fvg_trail_stop", "fvgtrail"),
 )
 
 
@@ -436,7 +447,7 @@ def abbr_reason(reason) -> str:
     for stem, short in _EXIT_ABBR:
         if r.startswith(stem):
             return short
-    return r.split()[0][:8] if r else ""
+    return r.split()[0].rstrip(":")[:8] if r else ""
 
 
 def sep(char: str = "─", width: int = 62):
