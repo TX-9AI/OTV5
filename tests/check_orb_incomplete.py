@@ -1,6 +1,19 @@
 #!/usr/bin/env python3
 """
-tests/check_orb_incomplete.py  v5.0
+tests/check_orb_incomplete.py  v5.1
+v5.1  2026-12-15  OTV5 r201 (ORP.4) — RE-POINTED TO THE OPERATOR'S 2026-12-15 RULING, EVERY ASSERTION KEPT OR REPLACED, NONE
+      DROPPED. "The 1-minute candle is canonical ... Nothing compares the 5m bar against the 1m bars or blocks on a
+      mismatch, ever"; amended: "the 5m candle is a BACKUP, used only when the 1m candles can't be had". What this gate
+      encoded of the old 5m-vs-1m agreement gate is rewritten: R1 - problem() no longer says "disagrees" for a 5m row
+      that differs (it judges the five 1m bars alone; a missing minute is still named) and NEW differs() records the
+      difference; R2 - the 11-02 partial store at 10:56:51 is ESTABLISHED from the closed 09:30 5m row as the BACKUP
+      ("source": "5m", the missing 1m minutes named), five 1m bars with a partial 09:30 1m bar are ESTABLISHED from the
+      1m bars ("source": "1m", the 5m difference a record-only note), the refilled store as before, 09:35:20 short tape
+      IN_PROGRESS (the backup deadline is 09:35:30; was 09:35:30 vs 09:36), no tape EXPIRED, NEW a forming 5m row with
+      no 1m bars INCOMPLETE; R3 - a partial 1m tape still re-pulls both tenors on the same cadence and cap, and NEW five
+      1m bars with a disagreeing or missing 5m row re-pull nothing; R4 - exit 4 still leaves the range unestablished
+      and the tape fallback withheld, but sends NO page (the page is the 09:40 CRITICAL backstop, gated in
+      tests/check_orb_1m_canonical.py), and a later exit 0 logs "ESTABLISHED late" without a page when none went.
 v5.0  2026-11-04  OTV5 r74 (ORP.3) — THE OPENING RANGE IS NEVER BUILT FROM A PARTIAL TAPE.
 
 2026-11-02 the AMZN feed was refused 09:31-10:55 ET. The store held the 09:30 1m and 5m bars captured when the socket
@@ -10,18 +23,18 @@ it all afternoon; the official-print check latched "unverifiable" on an engine r
 again. The fixture is AMZN 11-02: the store's partial bars and TastyTrade's real ones. The operator, 2026-11-03:
 "Yes to the proposal" (build the two outage-path fixes).
 
-  R1  analysis/opening_tape.problem: TastyTrade's five 1m bars + its 5m bar -> complete; a missing minute is named;
-      the five 1m bars with the PARTIAL 09:30 1m bar against the partial 5m bar -> "disagrees"; the real 1m bars
-      against the partial 5m bar -> "disagrees"; no 5m row -> the five 1m bars stand alone
-  R2  get_orb_range at 10:56:51 on the partial store -> INCOMPLETE (exit 4) with a reason, never ESTABLISHED
-      243.02-244.43; five 1m bars back but the 09:30 bar still partial -> INCOMPLETE; the refilled store ->
-      ESTABLISHED 242.28 / 246.39; a short tape at 09:35:30 -> IN_PROGRESS (not INCOMPLETE); no tape -> EXPIRED
-  R3  data/candle_feed rescue: a partial tape at 10:57 re-pulls 5m AND 1m from 09:30 (unsubscribe first); a complete
-      tape pulls nothing; a second call inside ORB_RESCUE_EVERY_S pulls nothing; at most ORB_RESCUE_MAX a session;
-      outside 09:36-ORB_RESCUE_UNTIL_ET nothing
+  R1  analysis/opening_tape.problem judges the five 1m bars ALONE (r201): complete; a missing minute is named; a 5m
+      row that differs is never a problem; differs() records it (an agreeing 5m row or none -> no note)
+  R2  get_orb_range (r201): the partial store at 10:56:51 -> ESTABLISHED from the closed 09:30 5m row, the BACKUP
+      (source 5m, the missing 1m minutes named); five 1m bars with the 09:30 bar partial -> ESTABLISHED from the 1m
+      bars (source 1m; the 5m difference a record-only note); refilled -> 242.28 / 246.39 (source 1m); a short tape at
+      09:35:20 -> IN_PROGRESS; no tape -> EXPIRED; a forming 5m row and no 1m bars -> INCOMPLETE
+  R3  data/candle_feed rescue: a partial 1m tape at 10:57 re-pulls 5m AND 1m from 09:30 (unsubscribe first); five 1m
+      bars pull nothing whatever the 5m row says (r201); a second call inside ORB_RESCUE_EVERY_S pulls nothing; at
+      most ORB_RESCUE_MAX a session; outside 09:36-ORB_RESCUE_UNTIL_ET nothing
   R4  main: get_orb_range's exit 4 -> _fetch_orb_range False and _opening_range (None, None) although df_5m holds
-      the partial 09:30 bar; ONE page, only from 09:37; a later exit 0 -> one "ESTABLISHED late" note and the tape
-      fallback is back; _verify_official_print does not latch while the engine range is 0.00-0.00
+      the partial 09:30 bar; no page from _or_incomplete (r201: the 09:40 CRITICAL backstop pages); a later exit 0
+      clears it and the tape fallback is back; _verify_official_print does not latch while the engine range is 0.00
 
 Run:  python3 tests/check_orb_incomplete.py
 """
@@ -83,10 +96,13 @@ def r1():
     c = T.problem(part, (244.43, 243.02))
     d = T.problem(real, (244.43, 243.02))
     e = T.problem(real, None)
-    check("R1 opening_tape: real tape complete; a missing 09:32 named; partial 09:30 vs partial 5m and real 1m vs "
-          "partial 5m both 'disagrees'; no 5m row -> the five 1m bars stand alone",
-          a is None and b and "09:32" in b and c and "disagrees" in c and d and "disagrees" in d and e is None,
-          f"a={a} b={b} c={c} d={d} e={e}")
+    n_d = T.differs(real, (244.43, 243.02))
+    n_a = T.differs(real, (246.39, 242.28))
+    check("R1 opening_tape (r201): real tape complete; a missing 09:32 named; a 5m row that differs is NEVER a problem "
+          "(c, d None) - differs() records it; an agreeing 5m row or none -> no note",
+          a is None and b and "09:32" in b and c is None and d is None and e is None
+          and n_d and "record only" in n_d and n_a is None,
+          f"a={a} b={b} c={c} d={d} e={e} n_d={n_d} n_a={n_a}")
 
 
 def r2():
@@ -100,18 +116,25 @@ def r2():
     partial = run([PART_1M_0930] + LATE_1M, [PRIOR_5M, PART_5M_0930] + LATE_5M, 10, 56, 51)
     five_part = run([PART_1M_0930] + TT_1M[1:] + LATE_1M, [PRIOR_5M, PART_5M_0930] + LATE_5M, 10, 57, 30)
     refilled = run(TT_1M + LATE_1M, [PRIOR_5M] + TT_5M + LATE_5M, 10, 58, 0)
-    early = run([PART_1M_0930], [PRIOR_5M, PART_5M_0930], 9, 35, 30)
+    early = run([PART_1M_0930], [PRIOR_5M, PART_5M_0930], 9, 35, 20)
     none = run(None, [PRIOR_5M], 10, 0, 0)
-    ok = (partial["status"] == "INCOMPLETE" and partial.get("reason") and G.EXIT_CODE["INCOMPLETE"] == 4
-          and not (partial["high"] == 244.43 and partial["low"] == 243.02)
-          and five_part["status"] == "INCOMPLETE" and "disagrees" in (five_part.get("reason") or "")
+    forming = run(None, [PRIOR_5M, PART_5M_0930], 9, 40, 0)
+    ok = (partial["status"] == "ESTABLISHED" and partial.get("source") == "5m" and G.EXIT_CODE["INCOMPLETE"] == 4
+          and partial["high"] == 244.43 and partial["low"] == 243.02 and "09:31" in (partial.get("reason") or "")
+          and five_part["status"] == "ESTABLISHED" and five_part.get("source") == "1m"
+          and five_part["high"] == 246.39 and five_part["low"] == 243.02 and "record only" in (five_part.get("note") or "")
           and refilled["status"] == "ESTABLISHED" and refilled["high"] == 246.39 and refilled["low"] == 242.28
-          and early["status"] == "IN_PROGRESS" and none["status"] == "EXPIRED")
-    check("R2 get_orb_range: partial store at 10:56:51 INCOMPLETE (exit 4, reason), never 243.02-244.43; five bars "
-          "with a partial 09:30 INCOMPLETE; refilled ESTABLISHED 242.28/246.39; 09:35:30 IN_PROGRESS; no tape EXPIRED",
-          ok, f"partial={partial['status']} {partial.get('reason')} H={partial['high']} | five={five_part['status']} "
-              f"{five_part.get('reason')} | refilled={refilled['status']} {refilled['low']}/{refilled['high']} | "
-              f"early={early['status']} | none={none['status']}")
+          and refilled.get("source") == "1m" and not refilled.get("note")
+          and early["status"] == "IN_PROGRESS" and none["status"] == "EXPIRED"
+          and forming["status"] == "INCOMPLETE" and forming.get("reason"))
+    check("R2 get_orb_range (r201): partial store at 10:56:51 ESTABLISHED from the closed 5m row as the BACKUP (source "
+          "5m, the missing 1m minutes named); five 1m bars with a partial 09:30 ESTABLISHED from the 1m bars (source 1m, "
+          "5m difference a note); refilled 242.28/246.39 source 1m; 09:35:20 IN_PROGRESS; no tape EXPIRED; a forming 5m "
+          "row and no 1m INCOMPLETE",
+          ok, f"partial={partial['status']} {partial.get('source')} {partial.get('reason')} H={partial['high']} | "
+              f"five={five_part['status']} {five_part.get('source')} {five_part['low']}/{five_part['high']} | "
+              f"refilled={refilled['status']} {refilled['low']}/{refilled['high']} | early={early['status']} | "
+              f"none={none['status']} | forming={forming['status']}")
 
 
 def r3():
@@ -156,6 +179,10 @@ def r3():
         calls.clear()
         feed.store = store(TT_1M, TT_5M)
         c = asyncio.run(feed._maybe_rescue_opening_range(S(), now=at(11, 0)))
+        feed.store = store(TT_1M, [PART_5M_0930])                  # r201: a disagreeing 5m row re-pulls nothing
+        c2 = asyncio.run(feed._maybe_rescue_opening_range(S(), now=at(11, 0)))
+        feed.store = store(TT_1M, [])                              # r201: no 5m row, five 1m bars: nothing
+        c3 = asyncio.run(feed._maybe_rescue_opening_range(S(), now=at(11, 0)))
         feed.store = store([PART_1M_0930], [PART_5M_0930])
         d = asyncio.run(feed._maybe_rescue_opening_range(S(), now=at(9, 35)))
         e = asyncio.run(feed._maybe_rescue_opening_range(S(), now=at(15, 0)))
@@ -164,10 +191,12 @@ def r3():
     ok = (a is True and first == [("unsub", "5m"), ("sub", "5m", "09:30", False),
                                   ("unsub", "1m"), ("sub", "1m", "09:30", False)]
           and b is False and n_after_b == 4 and tries == cf.ORB_RESCUE_MAX
-          and c is False and d is False and e is False and calls == [])
-    check("R3 feed rescue: partial tape at 10:57 re-pulls 5m and 1m from 09:30; none inside 120 s; at most "
-          "ORB_RESCUE_MAX a session; a complete tape, 09:35 and 15:00 pull nothing",
-          ok, f"a={a} first={first} b={b} tries={tries}/{cf.ORB_RESCUE_MAX} c={c} d={d} e={e} calls={calls}")
+          and c is False and c2 is False and c3 is False and d is False and e is False and calls == [])
+    check("R3 feed rescue: partial 1m tape at 10:57 re-pulls 5m and 1m from 09:30; none inside 120 s; at most "
+          "ORB_RESCUE_MAX a session; a complete 1m tape (5m agreeing, disagreeing or missing - r201), 09:35 and 15:00 "
+          "pull nothing",
+          ok, f"a={a} first={first} b={b} tries={tries}/{cf.ORB_RESCUE_MAX} c={c} c2={c2} c3={c3} d={d} e={e} "
+              f"calls={calls}")
 
 
 def r4():
@@ -197,6 +226,7 @@ def r4():
         pages_0937 = len(sent)
         df5 = _frame([PRIOR_5M, PART_5M_0930] + LATE_5M)
         held = M._opening_range({"df_5m": df5, "df_1m": None})
+        M._OR_BACKSTOP["paged"] = ""
         out.update(rc=0, line="ORB range [ESTABLISHED]: AMZN 2026-11-02 H=246.39 L=242.28 W=4.11")
         f4 = M._fetch_orb_range("AMZN")
         back = M._opening_range({"df_5m": df5, "df_1m": None})
@@ -208,13 +238,13 @@ def r4():
     st = types.SimpleNamespace(orb_range_established_today=True, _orb_print_day="")
     clock[0] = datetime(2026, 11, 2, 10, 56, 51, tzinfo=ET)
     v = M._verify_official_print(st, df_1m=_frame([PART_1M_0930] + LATE_1M))
-    ok = (f1 is False and f2 is False and f3 is False and pages_0936 == 0 and pages_0937 == 1
-          and "OPENING RANGE INCOMPLETE" in sent[0] and held == (None, None)
-          and f4 is True and pages_end == 2 and "ESTABLISHED late" in sent[1]
+    ok = (f1 is False and f2 is False and f3 is False and pages_0936 == 0 and pages_0937 == 0
+          and held == (None, None) and M._OR_INCOMPLETE["day"] == ""
+          and f4 is True and pages_end == 0
           and back == (244.43, 243.02) and v == "" and st._orb_print_day == "")
-    check("R4 main: exit 4 -> not established and _opening_range (None, None) despite the partial 5m bar; ONE page, "
-          "from 09:37; exit 0 later -> one 'ESTABLISHED late' note and the tape fallback returns; the print check "
-          "does not latch on 0.00-0.00",
+    check("R4 main (r201): exit 4 -> not established and _opening_range (None, None) despite the partial 5m bar; NO "
+          "page from _or_incomplete (the page is the 09:40 CRITICAL backstop); exit 0 later clears it without a page "
+          "(none went) and the tape fallback returns; the print check does not latch on 0.00-0.00",
           ok, f"f={f1, f2, f3, f4} pages={pages_0936, pages_0937, pages_end} held={held} back={back} v={v!r} "
               f"latched={st._orb_print_day!r}")
 

@@ -1,5 +1,12 @@
 """
-data/candle_feed.py  v5.14
+data/candle_feed.py  v5.15
+v5.15 2026-12-15  OTV5 r201 (ORP.4; REC-20261215-3) — THE OPENING-TAPE RESCUE RE-PULLS ONLY FOR MISSING 1m BARS. The
+      operator, 2026-12-15: the 1m candle is canonical and the 5m candle only its backup; "Nothing compares the 5m bar
+      against the 1m bars or blocks on a mismatch, ever". _maybe_rescue_opening_range now asks
+      analysis/opening_tape.problem() of the five 1m bars 09:30-09:34 alone: a 5m row that disagrees with them (12-15
+      QQQ, L 636.17 vs 636.15 - the vendor's two final aggregations: the 16:12 ET candles_full pull returned the same 5m bar, so no re-pull could reconcile them) or
+      a missing 09:30 5m row with five 1m bars present re-pulls nothing. A missing / degenerate 1m minute re-pulls BOTH
+      tenors from 09:30 as before (the 5m row is the backup get_orb_range falls to); window, cap and cadence unchanged.
 v5.14 2026-12-12  OTV5 r191 (PRE.7; record only) — THE FEED-SIDE COLUMNS OF THE PREPARED-PLAN RECORD (contract v1.1b
       s2.2 "Feed change", CTL-0023 P6). chain_marks gains q_rx, q_event_time, q_seq, bid_time, ask_time, bid_size,
       ask_size, g_rx, g_time, bid_present, ask_present (an in-place ALTER for an old store; old rows read NULL).
@@ -2803,26 +2810,27 @@ class CandleFeed:
                 "SELECT COUNT(*) FROM candles WHERE symbol=? AND interval='5m'"
                 " AND ts_epoch_ms >= ? AND ts_epoch_ms < ?",
                 (INSTRUMENT, _open_ms, _open_ms + 300_000)).fetchone()
-            if not (n5 and n5[0]):
-                why = "today's 09:30 5m bar is MISSING"
-            else:
-                row5 = con.execute(
-                    "SELECT high, low FROM candles WHERE symbol=? AND interval='5m'"
-                    " AND ts_epoch_ms >= ? AND ts_epoch_ms < ? ORDER BY ts_epoch_ms LIMIT 1",
-                    (INSTRUMENT, _open_ms, _open_ms + 300_000)).fetchone()
-                bars = {}
+            # r201 (ORP.4): the five 1m bars ALONE decide - the 5m row is their backup, never compared with them
+            bars = {}
+            n1 = con.execute(
+                "SELECT COUNT(*) FROM candles WHERE symbol=? AND interval='1m'"
+                " AND ts_epoch_ms >= ? AND ts_epoch_ms < ?",
+                (INSTRUMENT, _open_ms, _open_ms + 300_000)).fetchone()
+            if n1 and n1[0]:                    # the prices are read only when a 1m opening row exists
                 for ts, hi, lo in con.execute(
                         "SELECT ts_epoch_ms, high, low FROM candles WHERE symbol=? AND interval='1m'"
                         " AND ts_epoch_ms >= ? AND ts_epoch_ms < ?",
                         (INSTRUMENT, _open_ms, _open_ms + 300_000)).fetchall():
                     bars[30 + int((int(ts) - _open_ms) // 60_000)] = (hi, lo)
-                why = opening_tape.problem(bars, (row5[0], row5[1]))
-                if why is None:
-                    return False                # the tape is complete; nothing to do
+            why = opening_tape.problem(bars)
+            if why is None:
+                return False                    # the five 1m bars are on the feed; nothing to do
+            if not (n5 and n5[0]):
+                why += "; today's 09:30 5m bar is MISSING too"
             rec[1] += 1
             rec[2] = _time.monotonic()          # set BEFORE the attempt
             logger.warning("ORB RESCUE: %s at %s - re-pulling 1m and 5m from the open (attempt %d of %d). "
-                           "get_orb_range will not establish the range from this tape.",
+                           "get_orb_range uses the closed 09:30 5m row as the backup from 09:35:30 ET.",
                            why, now.strftime("%H:%M:%S"), rec[1], ORB_RESCUE_MAX)
             start = datetime.combine(now.date(), dtime(9, 30), tzinfo=ET)
             for tf in ("5m", "1m"):

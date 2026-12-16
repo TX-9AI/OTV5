@@ -1,5 +1,22 @@
 """
-main.py  v5.55
+main.py  v5.56
+v5.56  2026-12-15  OTV5 r201 (ORP.4; REC-20261215-3) — THE OPENING RANGE IS THE FIVE 1m BARS; THE 09:30 5m BAR IS ONLY THEIR
+      BACKUP; NO MISMATCH EVER HOLDS A BOX OUT. 2026-12-15 QQQ sat out the whole session ("opening range not established
+      yet", 09:35:05-16:06:51 ET) because its 09:30 5m bar (L 636.17) and its five 1m bars (L 636.15) disagreed by two
+      cents. The operator, 2026-12-15: "the 1-minute candle is canonical"; amended: "the 5m candle is a BACKUP, used only
+      when the 1m candles can't be had". With analysis/get_orb_range v5.3: (1) _fetch_orb_range passes the printed
+      source to NEW _or_note_source (one "[orb-range] source 1m" INFO line, or a "source 5m (BACKUP)" WARNING naming
+      why; any record-only 5m/1m difference is logged as it came, never acted on). (2) _or_incomplete only records
+      (its 09:37 MSG page is gone); NEW _or_backstop, called from handle_session_reset each tick the range is not
+      established: from OR_BACKSTOP_ET 09:40 ET, inside RTH on a full trading day and before the hard close, ONE
+      CRITICAL page a day ("... new entries HALTED ...": notifications/alert_route.CRITICAL_RE routes it critical, the
+      box sends it direct) and a CRITICAL log line; the tick keeps retrying get_orb_range. A later ESTABLISHED sends
+      the existing "ESTABLISHED late" note. (3) _verify_official_print: on a 5m-sourced range it keeps looking for the
+      five 1m bars all session (no 10:30 latch; one record line at 10:30) and, when they arrive and differ, corrects
+      the engine to them ONLY if no entry has been booked today by any rule (trade_logger.count_today, fails closed)
+      AND the ORB sequence has not started (orb_engine.correct_range, unchanged); otherwise it keeps the 5m range and
+      logs "KEPT (record only)". The corrected orb_range.json says "source": "1m". (4) _opening_range (ctx's range
+      when the engine has none) reads the five 1m bars first when the frame holds them, then the 5m row as before.
 v5.55  2026-12-15  OTV5 r200 (IVR.1 + LOG.2; record / log only) — (1) IVR.1 (REC-20261127-4): NEW _chain_iv_rank(chain) is
       what _capture_entry_contract records as chain_iv_rank: utils/iv_rank.current() (TastyTrade's /market-metrics IV
       rank x 100, fetched today within the hour), else a chain's real rank, else None (NULL) - never the 0.0 default
@@ -3697,7 +3714,16 @@ def _verify_official_print(state, df_1m=None) -> str:
         d = eng.data
         if not (d.orb_high and d.orb_low and d.orb_high > d.orb_low > 0):
             return ""      # r74 (ORP.3): the engine has not loaded the range yet (11-02 AMZN latched on 0.00-0.00)
+        _src5 = _or_source_today() == "5m"                     # r201 (ORP.4): standing on the 5m backup
         if pr is None:
+            if _src5:
+                # r201 (ORP.4): a 5m-sourced range keeps looking for the five 1m bars all session (no latch); once
+                # an entry has used it the switch is refused below anyway. One line at 10:30, record only.
+                if (_now.hour, _now.minute) >= (10, 30) and getattr(state, "_orb_5m_noted", "") != _day:
+                    state._orb_5m_noted = _day
+                    logger.warning("[orb-print] the five opening 1m bars still cannot be had - the range %.2f-%.2f "
+                                   "stands on the 09:30 5m bar (backup)", d.orb_low, d.orb_high)
+                return ""
             if (_now.hour, _now.minute) >= (10, 30):
                 state._orb_print_day = _day
                 logger.warning("[orb-print] the five opening 1m bars never all arrived - the range %.2f-%.2f "
@@ -3710,6 +3736,24 @@ def _verify_official_print(state, df_1m=None) -> str:
             logger.info("[orb-print] verified: the range %.2f-%.2f is the official print (five 1m bars)", lo, hi)
             return "verified"
         _old = (d.orb_low, d.orb_high)
+        if _src5:
+            # r201 (ORP.4): the operator, 2026-12-15 - "If the 1m bars arrive later, switch to the 1m range ONLY if no
+            # entry has used the range yet; otherwise keep it and log." An entry today by any rule (count_today fails
+            # closed: an unreadable DB counts 1) keeps the 5m range; correct_range below also refuses after a break.
+            try:
+                from database.trade_logger import get_trade_logger as _gtl
+                from execution.position_manager import rules as _pm_rules
+                _tl = _gtl()
+                _entered = sum(_tl.count_today(_n) for _n in list(_pm_rules()) + ["ADOPTED"])
+            except Exception as _cexc:                         # noqa: BLE001
+                logger.warning("[orb-print] today's entries unreadable (%s) - counted as used", _cexc)
+                _entered = 1
+            if _entered:
+                state._orb_print_day = _day
+                logger.warning("[orb-print] the five 1m bars arrived (%.2f-%.2f) but %d entr%s today already used the "
+                               "5m-sourced range %.2f-%.2f - KEPT (record only)", lo, hi, _entered,
+                               "y" if _entered == 1 else "ies", _old[0], _old[1])
+                return "differs-frozen"
         ok, why = eng.correct_range(hi, lo, source="five 1m bars 09:30-09:34")
         state._orb_print_day = _day
         if ok:
@@ -3718,13 +3762,16 @@ def _verify_official_print(state, df_1m=None) -> str:
                 from analysis import orb_engine as _oe
                 _payload = _json.dumps({"status": "ESTABLISHED", "date": _day, "high": round(hi, 4), "low": round(lo, 4),
                                "width": round(hi - lo, 4), "fetched_at": _now.strftime("%Y-%m-%d %H:%M:%S ET"),
-                               "symbol": INSTRUMENT, "source": "official print (five 1m bars), r222"}, indent=2)
+                               "symbol": INSTRUMENT, "source": "1m"}, indent=2)       # r201 (ORP.4): was "official print (five 1m bars), r222"
                 with open(_oe.ORB_RANGE_FILE, "w") as _f:      # serialised FIRST: a failed dump must not leave an empty file
                     _f.write(_payload)
             except Exception as _wexc:                         # noqa: BLE001
                 logger.warning("[orb-print] corrected in the engine but orb_range.json was not rewritten: %s", _wexc)
+            if _src5:
+                _OR_SOURCE.update(src="1m", why="the five 1m bars arrived after the 5m backup")
             logger.warning("[orb-print] UNUSUAL: the frozen range %.2f-%.2f did not match the official print "
-                           "%.2f-%.2f (a blind or partial open) - CORRECTED before any break", _old[0], _old[1], lo, hi)
+                           "%.2f-%.2f (%s) - CORRECTED before any break", _old[0], _old[1], lo, hi,
+                           "the 5m backup, the 1m bars now in" if _src5 else "a blind or partial open")
             return "corrected"
         logger.warning("[orb-print] UNUSUAL: the frozen range %.2f-%.2f does not match the official print %.2f-%.2f "
                        "and was NOT corrected: %s", _old[0], _old[1], lo, hi, why)
@@ -3779,7 +3826,11 @@ def _opening_range(ctx: dict):
         h0, m0 = RTH_OPEN_ET
         start = h0 * 60 + m0
         end = start + ORB_WINDOW_MINUTES              # exclusive
-        # ── 5m primary (TCS.3): today's aligned bars, available all day ──
+        # ── r201 (ORP.4): the five 1m bars FIRST when the frame holds them all (the 1m candle is canonical) ──
+        _pr = _official_print(ctx.get("df_1m"))
+        if _pr is not None and ORB_WINDOW_MINUTES == 5:
+            return _pr
+        # ── 5m (TCS.3; r201 the backup): today's aligned bars, available all day ──
         if ORB_WINDOW_MINUTES % 5 == 0:
             df5 = ctx.get("df_5m")
             if df5 is not None and not getattr(df5, "empty", True):
@@ -6117,6 +6168,7 @@ def handle_session_reset(state: BotState):
             # we keep polling across IN_PROGRESS/EXPIRED instead of locking in a
             # carried-over range for the session.
             state.orb_range_established_today = _fetch_orb_range()
+            _or_backstop(state.orb_range_established_today)   # r201 (ORP.4): ONE CRITICAL page from 09:40 ET
 
     _verify_official_print(state)          # r222 (ORP.1): the official print, once all five bars are in
 
@@ -7659,15 +7711,21 @@ def _recover_open_position(state: BotState, restart_type: str = ""):
 
 
 
-# r74 (ORP.3) — today's opening tape found INCOMPLETE by get_orb_range (exit 4). While `day` is today the range is not
-# established and _opening_range will not recompute one from the tape; one page per day once it has lasted past
-# OR_INCOMPLETE_PAGE_ET (a 5m row a few seconds behind its 1m bars at 09:35-09:36 is not worth a page).
+# r74 (ORP.3) — today's opening tape found INCOMPLETE by get_orb_range (exit 4). r201 (ORP.4): INCOMPLETE now means
+# NEITHER source can be had past 09:35:30 ET (not the five 1m bars, not a closed 09:30 5m row); a 5m row that disagrees
+# with the 1m bars is never INCOMPLETE again. While `day` is today _opening_range will not recompute a range from the
+# tape. The page moved to the backstop (_or_backstop): ONE CRITICAL page at OR_BACKSTOP_ET whatever the reason.
 _OR_INCOMPLETE = {"day": "", "reason": "", "paged": "", "since": 0.0}
-OR_INCOMPLETE_PAGE_ET = (9, 37)
+# r201 (ORP.4): which source today's ESTABLISHED range stands on ("1m" canonical, "5m" the backup) and its reason.
+_OR_SOURCE = {"day": "", "src": "", "why": ""}
+# r201 (ORP.4): no opening range by 09:40 ET -> ONE CRITICAL page a day ("HALTED" routes it as critical: the box sends
+# it direct, notifications/alert_route.CRITICAL_RE); handle_session_reset keeps retrying from the bars every tick.
+OR_BACKSTOP_ET = (9, 40)
+_OR_BACKSTOP = {"paged": ""}
 
 
 def _or_incomplete(line: str) -> None:
-    """Record today's INCOMPLETE verdict; page once a day from OR_INCOMPLETE_PAGE_ET. Never raises."""
+    """Record today's INCOMPLETE verdict (log only; the page is _or_backstop's). Never raises."""
     try:
         _now = now_et()
         _day = _now.strftime("%Y-%m-%d")
@@ -7675,30 +7733,80 @@ def _or_incomplete(line: str) -> None:
             _OR_INCOMPLETE.update(day=_day, since=time.time(), paged="")
             logger.warning("[orb-range] INCOMPLETE - the opening range is NOT established: %s", line)
         _OR_INCOMPLETE["reason"] = line
-        if _OR_INCOMPLETE["paged"] != _day and (_now.hour, _now.minute) >= OR_INCOMPLETE_PAGE_ET:
-            _OR_INCOMPLETE["paged"] = _day
-            get_alert_manager()._send(
-                f"\u26A0\uFE0F {os.environ.get('OT_INSTRUMENT', INSTRUMENT)} OPENING RANGE INCOMPLETE - the "
-                f"09:30-09:34 tape is short or disagrees ({line.split('|', 1)[-1].strip()}). The range is NOT "
-                f"established, so every plan that needs it is held; the feed is re-pulling the bars from 09:30 on its "
-                f"own session. {fmt_et_short()}")
     except Exception as exc:                                   # noqa: BLE001
-        logger.warning("[orb-range] incomplete-range page failed: %s", exc)
+        logger.warning("[orb-range] incomplete-range record failed: %s", exc)
+
+
+def _or_backstop(established: bool) -> bool:
+    """r201 (ORP.4) - True when it sent today's ONE CRITICAL page: no opening range at or after OR_BACKSTOP_ET, inside
+    RTH on a full trading day, before the hard close. Never raises."""
+    try:
+        if established:
+            return False
+        _now = now_et()
+        _day = _now.strftime("%Y-%m-%d")
+        if _OR_BACKSTOP["paged"] == _day or (_now.hour, _now.minute) < OR_BACKSTOP_ET:
+            return False
+        from utils.time_utils import close_anchored as _ca, no_entries_today as _net
+        if not is_rth() or _net(_now) or _now.time() >= _ca(HARD_CLOSE, _now):
+            return False                                       # no session, a no-entry half day, or past the close
+        _OR_BACKSTOP["paged"] = _day
+        _why = (_OR_INCOMPLETE["reason"].split("|", 1)[-1].strip() if _OR_INCOMPLETE["day"] == _day
+                else "get_orb_range has not returned ESTABLISHED")
+        _msg = (f"\U0001F6A8 {os.environ.get('OT_INSTRUMENT', INSTRUMENT)} NO OPENING RANGE at "
+                f"{_now.strftime('%H:%M')} ET - new entries HALTED on this box: every setup needs the range "
+                f"({_why}). Neither the five 1m bars 09:30-09:34 nor a closed 09:30 5m bar can be had; the box "
+                f"retries from the bars every tick. {fmt_et_short()}")
+        logger.critical("[orb-range] BACKSTOP: %s", _msg)
+        get_alert_manager()._send(_msg)
+        return True
+    except Exception as exc:                                   # noqa: BLE001
+        logger.warning("[orb-range] backstop page failed: %s", exc)
+        return False
+
+
+def _or_note_source(line: str) -> None:
+    """r201 (ORP.4) - record which source today's ESTABLISHED range stands on, from get_orb_range's printed line
+    ("| source 1m" / "| source 5m | <reason>"); a record-only "note" is logged as it came. Never raises."""
+    try:
+        _day = now_et().strftime("%Y-%m-%d")
+        _parts = [p.strip() for p in str(line).split("|")]
+        _src = next((p.split()[1] for p in _parts if p.startswith("source ") and len(p.split()) > 1), "1m")
+        _why = next((p for p in _parts[1:] if p and not p.startswith("source ") and not p.startswith("record only")), "")
+        _OR_SOURCE.update(day=_day, src=_src, why=_why)
+        if _src == "5m":
+            logger.warning("[orb-range] source 5m (BACKUP): the opening range stands on the 09:30 5m bar - %s; "
+                           "it moves to the five 1m bars if they arrive before any entry uses it", _why or "1m bars missing")
+        else:
+            logger.info("[orb-range] source 1m: the five 1m bars 09:30-09:34 set the opening range")
+        for _p in _parts:
+            if _p.startswith("record only"):
+                logger.info("[orb-range] %s", _p)
+    except Exception as exc:                                   # noqa: BLE001
+        logger.debug("[orb-range] source note failed: %s", exc)
+
+
+def _or_source_today() -> str:
+    try:
+        return _OR_SOURCE["src"] if _OR_SOURCE["day"] == now_et().strftime("%Y-%m-%d") else ""
+    except Exception:                                          # noqa: BLE001
+        return ""
 
 
 def _or_complete(line: str) -> None:
-    """A range ESTABLISHED after an INCOMPLETE verdict today: say so once (the page, if one went), clear. Never raises."""
+    """A range ESTABLISHED after an INCOMPLETE verdict or the backstop page today: say so once (a page only if the
+    backstop paged), clear. Never raises."""
     try:
         _day = now_et().strftime("%Y-%m-%d")
-        if _OR_INCOMPLETE["day"] != _day:
+        _was_paged = _OR_BACKSTOP["paged"] == _day
+        if _OR_INCOMPLETE["day"] != _day and not _was_paged:
             return
-        _was_paged = _OR_INCOMPLETE["paged"] == _day
         _OR_INCOMPLETE.update(day="", reason="", paged="")
-        logger.warning("[orb-range] ESTABLISHED LATE from a complete opening tape: %s", line)
+        logger.warning("[orb-range] ESTABLISHED LATE: %s", line)
         if _was_paged:
             get_alert_manager()._send(
-                f"\u2705 {os.environ.get('OT_INSTRUMENT', INSTRUMENT)} opening range ESTABLISHED late from a complete "
-                f"tape ({line.split(':', 1)[-1].strip()}); the plans that need it can act from now. {fmt_et_short()}")
+                f"\u2705 {os.environ.get('OT_INSTRUMENT', INSTRUMENT)} opening range ESTABLISHED late "
+                f"({line.split(':', 1)[-1].strip()}); the plans that need it can act from now. {fmt_et_short()}")
     except Exception as exc:                                   # noqa: BLE001
         logger.warning("[orb-range] late-range note failed: %s", exc)
 
@@ -7741,6 +7849,7 @@ def _fetch_orb_range(instrument: str = "") -> bool:
         if _result.returncode == 0:
             _line = _result.stdout.splitlines()[0] if _result.stdout.strip() else ""
             logger.info(f"ORB range: {_line}")
+            _or_note_source(_line)                                    # r201 (ORP.4): 1m, or the 5m backup
             _or_complete(_line)                                       # r74 (ORP.3)
             return True
         if _result.returncode == 4:                                   # r74 (ORP.3)

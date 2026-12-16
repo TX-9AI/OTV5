@@ -1,5 +1,20 @@
 """
-analysis/get_orb_range.py  v5.2
+analysis/get_orb_range.py  v5.3
+v5.3  2026-12-15  OTV5 r201 (ORP.4; REC-20261215-3) — THE FIVE 1m BARS SET THE RANGE; THE 09:30 5m ROW IS ONLY THEIR BACKUP;
+      NOTHING COMPARES THE TWO. 2026-12-15 QQQ's five 1m bars (H 639.23 L 636.15) and its 09:30 5m row (L 636.17) were
+      both final vendor bars that disagree by two cents; opening_tape.problem() called that a partial capture, every
+      tick from 09:35:05 returned INCOMPLETE, a re-pull fetches the same two bars (the 16:12 ET candles_full pull
+      returned the same 5m L 636.17), and Runaway and PARK
+      were held all session. The operator, 2026-12-15: "the 1-minute candle is canonical ... Nothing compares the 5m bar
+      against the 1m bars or blocks on a mismatch, ever"; amended: "the 5m candle is a BACKUP, used only when the 1m
+      candles can't be had". Now: (1) ESTABLISHED from the five 1m bars 09:30-09:34 once all five are on the feed, a 1m
+      row at 09:35 or later exists (the 09:34 bar is done) and the clock is SETTLE_S past 09:35:00 - SETTLE_S is now 3 s,
+      utils.time_utils.BAR_FINAL_GRACE_S, the repo's one "a bar is final" grace (it was 10 s; the 12-14 QQQ range
+      established 09:35:18). "source": "1m". (2) From FIVE_M_BACKUP_FROM 09:35:30 ET, when the five 1m bars still
+      cannot be had, ESTABLISHED from today's 09:30 5m row once a later 5m row exists (proof it closed): "source": "5m",
+      "reason" names why the 1m bars were not used. (3) Neither: IN_PROGRESS before 09:35:30, INCOMPLETE (exit 4) from
+      it. (4) When both exist and disagree, opening_tape.differs() writes a record-only "note"; it never decides. The
+      printed line ends "| source 1m" or "| source 5m (...)" so main can tell which one the engine stands on.
 v5.2  2026-11-04  OTV5 r74 (ORP.3) — NEVER ESTABLISHED FROM A PARTIAL TAPE: NEW STATE INCOMPLETE (exit 4). 2026-11-02 the
       AMZN feed was refused 09:31-10:55 ET; at 10:56:51 the five 1m bars were not all on the feed, so the v5.1 fallback
       ESTABLISHED the range from the lone 09:30 5m row - captured when the socket dropped (243.02-244.43 against the
@@ -72,7 +87,8 @@ YAHOO-FINANCE PURGE / data stream mapping optimization
         tape the bot trades on. Docstring scrubbed.
 Exit codes (consumed by main._fetch_orb_range):
     0 = ESTABLISHED   1 = hard error (no data / write failure)
-    2 = IN_PROGRESS   3 = EXPIRED   4 = INCOMPLETE (r74, ORP.3: today's opening tape is short or disagrees)
+    2 = IN_PROGRESS   3 = EXPIRED   4 = INCOMPLETE (r201, ORP.4: past 09:35:30 ET neither the five 1m bars nor a
+    closed 09:30 5m row can be had; until r201 also "the 5m row disagrees with the 1m bars")
 """
 
 import json
@@ -101,7 +117,11 @@ EXIT_CODE = {
     STATUS_EXPIRED:     3,
     STATUS_INCOMPLETE:  4,
 }
-INCOMPLETE_FROM = (9, 36)               # r74 (ORP.3): before this a short tape is still IN_PROGRESS
+# r201 (ORP.4): the 5m backup's deadline, and INCOMPLETE's start. The 09:35 1m row lands within a few seconds of
+# 09:35:00 on a live feed; 30 s is ten bar-final graces of slack for it. Nothing can be judged against the range before
+# 09:36:00 (the first 1m close beyond it is the 09:35 bar's), so a backup range at 09:35:30 costs no entry.
+FIVE_M_BACKUP_FROM = (9, 35, 30)
+INCOMPLETE_FROM = FIVE_M_BACKUP_FROM    # r74 (ORP.3) was (9, 36); r201 (ORP.4) the backup deadline
 
 # Enough 5m candles to always include at least one prior trading day's open
 # (for the EXPIRED/IN_PROGRESS carry) even across a weekend.
@@ -130,7 +150,8 @@ def _candle_to_range(ts, row, status: str, symbol: str, now: datetime) -> dict:
     }
 
 
-SETTLE_S = 10          # r40 (ORP.2): seconds past 09:35:00 before the 09:34 bar is taken as final
+from utils.time_utils import BAR_FINAL_GRACE_S                         # r201 (ORP.4)
+SETTLE_S = BAR_FINAL_GRACE_S  # r40 (ORP.2) 10 s; r201 (ORP.4) the repo's bar-final grace (3 s) past 09:35:00
 
 
 def _closed_print(df_1m, today, now):
@@ -195,14 +216,30 @@ def resolve_orb_range(symbol: str, now: datetime = None) -> dict:
                 bars[t.minute] = (float(r1["high"]), float(r1["low"]))
         b5 = (float(todays[-1][1]["high"]), float(todays[-1][1]["low"])) if todays else None
         pr = _closed_print(df1, today, now)
-        why = opening_tape.problem(bars, b5)
-        if pr is not None and why is None:
+        why = opening_tape.problem(bars)                  # r201 (ORP.4): the five 1m bars alone, never against 5m
+        if pr is not None and why is None:                # (1) the canonical source: the five 1m bars
             ts = todays[-1][0] if todays else min(day1)
-            return _candle_to_range(ts, {"high": pr[0], "low": pr[1]}, STATUS_ESTABLISHED, symbol, now)
-        # r74 (ORP.3): no fallback to the lone 5m row - a partial capture is exactly what it would freeze
-        status = STATUS_INCOMPLETE if (now.hour, now.minute) >= INCOMPLETE_FROM else STATUS_IN_PROGRESS
-        if status == STATUS_INCOMPLETE and why is None:
+            out = _candle_to_range(ts, {"high": pr[0], "low": pr[1]}, STATUS_ESTABLISHED, symbol, now)
+            out["source"] = "1m"
+            note = opening_tape.differs(bars, b5)         # record only
+            if note:
+                out["note"] = note
+            return out
+        if why is None:
             why = "no 1m row at 09:35 or later yet (the 09:34 bar is not proven closed)"
+        past_deadline = (now.hour, now.minute, now.second) >= FIVE_M_BACKUP_FROM
+        # (2) r201 (ORP.4): the BACKUP - today's 09:30 5m row, closed (a later 5m row of today exists), past the deadline
+        if past_deadline and todays and float(todays[-1][1]["high"]) > float(todays[-1][1]["low"]) > 0 and any(
+                ts.date() == today and (ts.hour, ts.minute) >= (9, 35) for ts in df.index):
+            out = _candle_to_range(todays[-1][0], todays[-1][1], STATUS_ESTABLISHED, symbol, now)
+            out["source"] = "5m"
+            out["reason"] = "the five 1m bars cannot be had: " + why
+            return out
+        status = STATUS_INCOMPLETE if past_deadline else STATUS_IN_PROGRESS
+        if status == STATUS_INCOMPLETE and not todays:
+            why += "; and no closed 09:30 5m row today"
+        elif status == STATUS_INCOMPLETE:
+            why += "; and the 09:30 5m row is not proven closed (no later 5m row)"
         pv = last_valid_prior()
         out = (_candle_to_range(pv[0], pv[1], status, symbol, now) if pv is not None else
                {"status": status, "date": today.strftime("%Y-%m-%d"), "high": 0.0, "low": 0.0, "width": 0.0,
@@ -236,9 +273,12 @@ def main():
         print(f"ERROR writing {OUTPUT_PATH}: {e}", file=sys.stderr)
         sys.exit(1)
 
+    _src = result.get("source")                                  # r201 (ORP.4)
     print(f"ORB range [{result['status']}]: {result['symbol']} {result['date']} "
           f"H={result['high']} L={result['low']} W={result['width']}"
-          + (f" | {result['reason']}" if result.get("reason") else ""))
+          + (f" | source {_src}" if _src else "")
+          + (f" | {result['reason']}" if result.get("reason") else "")
+          + (f" | {result['note']}" if result.get("note") else ""))
     print(f"Written to: {OUTPUT_PATH}")
     sys.exit(EXIT_CODE.get(result["status"], 1))
 

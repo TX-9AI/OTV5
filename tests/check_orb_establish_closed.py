@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """
-tests/check_orb_establish_closed.py  v5.1
+tests/check_orb_establish_closed.py  v5.2
+v5.2  2026-12-15  OTV5 r201 (ORP.4) — C3 AND C4 RE-POINTED TO THE OPERATOR'S 2026-12-15 RULING, NOT DROPPED. "The 1-minute
+      candle is canonical"; "the 5m candle is a BACKUP, used only when the 1m candles can't be had". C3: SETTLE_S is now
+      utils.time_utils.BAR_FINAL_GRACE_S (3 s; the range must stand by 09:35:05), so the inside-SETTLE_S probe moves from
+      09:35:04 to 09:35:02 - same assertion (IN_PROGRESS), new grace - and 09:35:04 now ESTABLISHES (asserted). C4: with
+      no 1m frame the CLOSED 5m row (a 09:35 5m row exists) is ESTABLISHED from 09:35:30 ET with "source": "5m"; before
+      09:35:30 it is IN_PROGRESS; a FORMING 5m row (no later 5m row) is never ESTABLISHED (INCOMPLETE from 09:35:30) -
+      r40's closure rule holds on the backup too. C1, C2 and C5 are unchanged; C2 also asserts "source": "1m".
 v5.1  2026-11-04  OTV5 r74 (ORP.3) — C4 RE-POINTED, NOT LOOSENED: A LONE 5m ROW NO LONGER ESTABLISHES THE RANGE. 2026-11-02
       AMZN's range was ESTABLISHED at 10:56:51 ET from a 09:30 5m row captured when the feed dropped at 09:31
       (243.02-244.43 against the true 242.28-246.39); that is the path C4 pinned. With no 1m frame, the 5m row is now
@@ -13,9 +20,9 @@ v5.0  2026-10-27  OTV5 r40 (ORP.2) — THE OPENING RANGE IS ESTABLISHED ONLY ONC
 
   C1  09:35:01, the 09:34 1m bar still forming (high 250.14 so far), no 09:35 row: IN_PROGRESS, not ESTABLISHED
   C2  09:35:12, 09:34 final (250.38) and a 09:35 1m row: ESTABLISHED at the official print 250.38 / 247.76
-  C3  the five bars and a 09:35 row but only 09:35:04 (inside SETTLE_S): IN_PROGRESS
-  C4  no 1m frame at all: the 5m row alone is NEVER ESTABLISHED - IN_PROGRESS before 09:36, INCOMPLETE from 09:36
-      (r74, ORP.3; until r74 it was ESTABLISHED once a later 5m row existed and it was 09:36)
+  C3  the five bars and a 09:35 row but only 09:35:02 (inside SETTLE_S = 3 s since r201): IN_PROGRESS; 09:35:04 ESTABLISHED
+  C4  no 1m frame at all: the CLOSED 5m row is the backup, ESTABLISHED (source 5m) from 09:35:30; IN_PROGRESS before;
+      a forming 5m row is never ESTABLISHED (r201, ORP.4; r74 made it never ESTABLISHED at all)
   C5  pre-open is EXPIRED and inside the opening window is IN_PROGRESS, both carrying the prior range (unchanged)
 
 Born red on f3e3072 at C1 (established 250.14 at 09:35:01), C3 and C4.
@@ -79,17 +86,23 @@ def main():
     check("C1 09:35:01, 09:34 still forming, no 09:35 row: IN_PROGRESS (carrying the prior)",
           r["status"] == "IN_PROGRESS" and r["date"] == "2026-10-23", f"{r['status']} {r['date']} H={r['high']}")
     r = run(final_1m, final_5m, 9, 35, 12)
-    check("C2 09:35:12 with 09:34 final and a 09:35 row: ESTABLISHED at the official print 250.38 / 247.76",
-          r["status"] == "ESTABLISHED" and r["date"] == day and r["high"] == 250.38 and r["low"] == 247.76,
-          f"{r['status']} {r['date']} H={r['high']} L={r['low']}")
-    r = run(final_1m, final_5m, 9, 35, 4)
-    check("C3 09:35:04 (inside SETTLE_S): IN_PROGRESS", r["status"] == "IN_PROGRESS", r["status"])
-    r1 = run(None, final_5m, 9, 35, 30)
-    r2 = run(None, final_5m, 9, 36, 5)
+    check("C2 09:35:12 with 09:34 final and a 09:35 row: ESTABLISHED at the official print 250.38 / 247.76, source 1m",
+          r["status"] == "ESTABLISHED" and r["date"] == day and r["high"] == 250.38 and r["low"] == 247.76
+          and r.get("source") == "1m",
+          f"{r['status']} {r['date']} H={r['high']} L={r['low']} source={r.get('source')}")
+    r = run(final_1m, final_5m, 9, 35, 2)
+    r4 = run(final_1m, final_5m, 9, 35, 4)
+    check("C3 09:35:02 (inside SETTLE_S = BAR_FINAL_GRACE_S 3 s): IN_PROGRESS; 09:35:04: ESTABLISHED (r201)",
+          r["status"] == "IN_PROGRESS" and r4["status"] == "ESTABLISHED" and r4["high"] == 250.38,
+          f"{r['status']} {r4['status']}")
+    r1 = run(None, final_5m, 9, 35, 20)
+    r2 = run(None, final_5m, 9, 35, 30)
     r3 = run(None, forming_5m, 9, 40, 0)
-    check("C4 no 1m: the 5m row is never ESTABLISHED - IN_PROGRESS before 09:36, INCOMPLETE from 09:36 (r74)",
-          r1["status"] == "IN_PROGRESS" and r2["status"] == "INCOMPLETE" and r3["status"] == "INCOMPLETE",
-          f"{r1['status']} {r2['status']} {r3['status']}")
+    check("C4 no 1m: the closed 5m row is the BACKUP - IN_PROGRESS before 09:35:30, ESTABLISHED source 5m from it; "
+          "a forming 5m row (no later 5m row) is never ESTABLISHED (r201)",
+          r1["status"] == "IN_PROGRESS" and r2["status"] == "ESTABLISHED" and r2.get("source") == "5m"
+          and r2["high"] == 250.38 and r2["low"] == 247.76 and r3["status"] == "INCOMPLETE",
+          f"{r1['status']} {r2['status']} {r2.get('source')} {r2['low']}/{r2['high']} {r3['status']}")
     r1 = run(None, [PRIOR_5M], 9, 10, 0)                       # pre-open: only the prior day is on the feed
     r2 = run(final_1m[:2], [PRIOR_5M, forming_5m[1]], 9, 32, 0)
     check("C5 pre-open EXPIRED, inside the window IN_PROGRESS, both the prior range",
