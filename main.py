@@ -1,5 +1,12 @@
 """
-main.py  v5.58
+main.py  v5.59
+v5.59  2026-12-17  OTV5 r206 (BOXF.8; REC-20261217-2, the operator 2026-12-17: "Yes to the cap") — A BOX'S CONTRACT CAP
+      FOR A SETUP: _execute_entry_signal, right after the sizer's answer is accepted (sizing.allowed) and before
+      signal.contracts / COMMIT.2 / the order, applies risk_manager.apply_contract_cap(sizing, box_flags.cap_for(name)):
+      min(sized, cap). Only PARK has a cap key (utils/box_flags CAPS `park_max_contracts`); only deploy/box_flags/SPX
+      sets it (1). One INFO "[size] box cap binds: ..." line when it binds. Runaway, the armed matrix (_size_rows),
+      every other setup and every box without the line size exactly as before; paper, live and the wall all book the
+      capped `sizing`.
 v5.58  2026-12-17  OTV5 r205 (ARMED; the operator 2026-12-16: "There should be no calculation when it fires, if you
       worked out the multi-point matrix ahead of it." / "That IS precisely the PURPOSE of having a PLAN.") — THE
       RUNAWAY'S STAGED ORDER IS FIRED FROM THE OBSERVER SLICE. (1) every tick drops the matrix in force before anything
@@ -6049,6 +6056,19 @@ def _execute_entry_signal(signal, ctx, ms, state, _sigj=None, *, additive: bool 
             except Exception:
                 pass
         return
+
+    # r206 (BOXF.8) — THE BOX'S CONTRACT CAP, AFTER THE RISK SIZING: min(sized, cap) from this box's flag file
+    # (utils/box_flags CAPS: `park_max_contracts`, deploy/box_flags/SPX = 1; the operator 2026-12-17: "Yes to the cap").
+    # No line = no cap = the size above, unchanged; every setup without a CAPS key (Runaway) is untouched. Paper, live
+    # and the wall book the capped size (one `sizing` reaches every engine). The sizer's refusal under 1 stands above.
+    from utils import box_flags as _bf_cap
+    from risk.risk_manager import apply_contract_cap as _apply_cap
+    _box_cap = _bf_cap.cap_for(getattr(signal, "strategy_name", ""))
+    sizing, _cap_wanted = _apply_cap(sizing, _box_cap)
+    if _box_cap is not None and _cap_wanted > sizing.contracts:
+        logger.info("[size] box cap binds: %s sized %d contract(s) ($%.0f), box flag caps it at %d ($%.0f)",
+                    getattr(signal, "strategy_name", "?"), _cap_wanted, _cap_wanted * float(sizing.cost_per_contract or 0),
+                    sizing.contracts, float(sizing.total_cost or 0))
 
     # r192 — the sizer's answer is the ONLY answer. The r181 geometry
     # override that lived here is GONE: it wrote `signal.contracts`, which

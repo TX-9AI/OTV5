@@ -1,5 +1,12 @@
 """
-risk/risk_manager.py  v5.9
+risk/risk_manager.py  v5.10
+v5.10 2026-12-17  OTV5 r206 (BOXF.8; REC-20261217-2, the operator 2026-12-17: "Yes to the cap") — NEW apply_contract_cap(sizing,
+      cap): a PURE min(sized, cap) on a SizingResult the sizer already answered. A cap that binds returns a NEW result
+      (dataclasses.replace; the sizer's own object is never mutated) with contracts = cap, total_cost and max_loss scaled
+      to the cap (per-contract figures unchanged) and rule "<rule>+box_cap"; no cap, an unsized / refused result, or a
+      cap at or above the size returns the SAME object. The cap is a box flag (utils/box_flags CAPS,
+      `park_max_contracts`), read and applied by main._execute_entry_signal after size_for; nothing in size_for or
+      _size_budget changes (the refusal under 1 contract stands).
 v5.9  2026-11-22  OTV5 r151 (CAP.11) — ON A PAPER BOX THE DAILY CATASTROPHIC CAP IS RECORD ONLY. The operator, 2026-11-22: "Is there any way we can make the catastrophic cap only apply to cash? As in, there's no harm in letting paper run & we can just note if the breaker would have popped." and "Yes" to the design. is_halted() on a paper box (self._paper_trading is True) does the r137 CAP.10 arithmetic unchanged (realized net <= -limit, re-arming) and NEVER halts: at the would-be trip it writes ONE circuit_breaker_events row (reason daily_cap_would_pop, notes "breaker would have popped at HH:MM ET, day net -$X ...", which s3_push sends to raw/circuit_breaker) and ONE bot.log INFO line, pages nothing, and returns False; the data/CAP_PAGED stamp keeps it once per episode across a restart, as the cash page. after_cap_tag() (read by EntryEngine._book_fill) is True on a paper box while the cap stands tripped, so every paper trade opened then carries after_cap = 1. The paper cap counts the AS-CASH day: day_realized_pnl and the restart seed pass exclude_after_cap on a paper box (a trade cash would never have opened cannot move or re-arm it), so the breaker re-arms, as cash would, only when the trades opened before it close the loss back under the limit. Before a would-be trip nothing differs from r150 (no tagged row exists, so every number is the same and is_halted is False as before). A LIVE box is unchanged from r150: it halts cash entries, pages once per episode and counts the cash rows only; the walled OGAP is unaffected. No config key, no env key, no broker call.
 v5.8  2026-11-21  OTV5 r137 (CAP.10) — the two CAP_EXCLUDED_STRATEGIES getattr defaults (day_realized_pnl, _ensure_seeded) are () - config's value now (was ("PARK",)): PARK and OGAP count toward the daily catastrophic cap. The operator, 2026-11-21: "both trades should fall under the catastrophic cap". The limit (DAILY_LOSS_LIMIT_USD / OT_DAILY_LOSS_LIMIT, else the risk per trade) is unchanged.
 v5.7  2026-11-15  OTV5 r125 (HYG.28) — the BUDGET rule reads config.BREAKOUT_BUDGET_USD (was ORB_BUDGET_USD; key OT_BREAKOUT_BUDGET_USD, the old key read as a fallback in config). Same number, same sizing.
@@ -226,7 +233,7 @@ import logging
 import math
 import os
 from datetime import datetime
-from dataclasses import dataclass
+from dataclasses import dataclass, replace as _dc_replace
 from typing import Optional
 
 import config
@@ -272,6 +279,24 @@ class SizingResult:
     # data already banked. Same shape as r198's wing_stretch.
     geometry_wanted:    int   = 0
     budget_allowed:     int   = 0
+
+
+def apply_contract_cap(sizing, cap):
+    """r206 (BOXF.8) — (result, wanted): min(sizing.contracts, cap) AFTER the risk sizing. PURE. `cap` None (or not a
+    whole number >= 1) is no cap. Returns the SAME object when nothing binds (no cap, a refused / unsized result, or a
+    size already at or under the cap); else a NEW SizingResult at `cap` contracts with total_cost / max_loss scaled
+    per contract and rule "+box_cap". `wanted` is what the sizer asked for (the log names it when the cap binds)."""
+    wanted = int(getattr(sizing, "contracts", 0) or 0)
+    try:
+        c = int(cap) if cap is not None and not isinstance(cap, bool) else None
+    except (TypeError, ValueError):
+        c = None
+    if c is None or c < 1 or not getattr(sizing, "allowed", False) or wanted <= c:
+        return sizing, wanted
+    per_cost = float(sizing.total_cost or 0.0) / wanted
+    per_loss = float(sizing.max_loss or 0.0) / wanted
+    return _dc_replace(sizing, contracts=c, total_cost=round(per_cost * c, 10), max_loss=round(per_loss * c, 10),
+                       rule=(str(sizing.rule or "") + "+box_cap")), wanted
 
 
 def cap_cf_path() -> str:

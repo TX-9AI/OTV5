@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tools/box_flags_show.py  v5.0
+tools/box_flags_show.py  v5.1
+v5.1  2026-12-17  OTV5 r206 (BOXF.8) — each box also carries "caps" ({key: n}, the utils/box_flags CAPS keys its file sets)
+      and the document carries "caps_schema"; "values" stays the lanes only, so control's daily recap compares exactly
+      what it compared before. The text form already names a cap in its differs part.
 v5.0  2026-11-22  OTV5 r148 (BOXF.1) — new. THE BOX FLAGS, AS THIS TREE WOULD LOAD THEM, FOR EVERY BOX OR ONE. The same
       parser the bot runs (utils/box_flags.load), so control never keeps a copy of it (the design, §0 rule 3): control's
       daily recap runs it on ~/OTV5 HEAD and compares its answer with each box's [flags] start line (the EFFECTIVE value)
@@ -27,10 +30,13 @@ def rows(symbols, root=""):
     for s in syms:
         f = BF.load(s, path=BF.path_for(s, root))
         out.append({"symbol": f.symbol, "source": f.source, "sha256": f.sha256, "status": f.status,
-                    "values": dict(f.values), "differs": list(f.differs), "problems": list(f.problems)})
+                    "values": dict(f.values), "differs": list(f.differs), "problems": list(f.problems),
+                    "caps": dict(getattr(f, "caps", {}) or {})})
     return {"schema_version": BF.SCHEMA_VERSION,
             "schema": {k: {"setup": r.setup, "allowed": list(r.allowed), "default": r.default}
                        for k, r in sorted(BF.SCHEMA.items())},
+            "caps_schema": {k: {"setup": r.setup, "minimum": r.minimum, "default": None}
+                            for k, r in sorted(getattr(BF, "CAPS", {}).items())},
             "boxes": out}
 
 

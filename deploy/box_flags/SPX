@@ -1,3 +1,5 @@
 # SPX goes cash last (after QQQ, ~2026-12-07); its PARK stays on the paper wall until the operator enables it on the cash side (the operator, 2026-11-25: "I want park paperwalled until we enable it on the cash side, which is potentially January, if ever").
 # On a paper box paper_only trades exactly as on (no change while SPX is paper); on the live box PARK paper-trades behind the wall. OTV5 r172 (BOXF.6); docs/ROUTING.md.
 park = paper_only  # SPX: PARK paper on the wall (zero broker calls, outside the cash cap) until the operator enables it
+# SPX PARK is held to ONE contract per entry (the operator, 2026-12-17: "Yes to the cap"; SPX contracts are dear - 12-17 PARK sized 3 lots, about $4,700 at risk). Applied as min(sized, cap) after the risk sizing, paper and cash alike; Runaway is not capped. OTV5 r206 (BOXF.8).
+park_max_contracts = 1  # SPX: PARK at most 1 contract per entry, so a win or a loss is never outsized

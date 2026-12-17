@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """
-tests/check_park_paper_wall.py  v5.4
+tests/check_park_paper_wall.py  v5.5
+v5.5  2026-12-17  OTV5 r206 (BOXF.8) — W7 RE-POINTED, NOT WEAKENED, FOR A BOX FILE THAT ALSO CARRIES A CONTRACT CAP. The real
+      deploy/box_flags/SPX now holds `park_max_contracts = 1` beside `park = paper_only` (the operator 2026-12-17: "Yes
+      to the cap"). W7 proves the LANE: paper_only books what on books. Its `on` side is now the same file with only the
+      park lane line removed (every other line - the cap - kept), so the two runs differ by the lane alone; on QQQ (no
+      cap) that is no file, exactly as before. NEW in W7: when the file sets a cap, every booked row's contracts is at
+      most the cap (the SPX child: 1). Every other check unchanged.
 v5.4  2026-12-13  OTV5 r195 (BOXF.7) — W11 RE-POINTED: PARK IS PAPER ONLY ON ALL NINE ROSTER BOXES (the operator,
       2026-12-13: "All boxes run the PARK setup, paper only until the edge is reconfirmed"). The real
       deploy/box_flags/QQQ now reads park = paper_only (r165's cash PARK on QQQ is lifted), so W11 reads QQQ and SPX
@@ -88,6 +94,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sqlite3
 import sys
 import tempfile
@@ -916,12 +923,17 @@ def main():
             return dg([rw, [a for a in ALERTS if a[0] in ("entry", "exit")], TALLY, CALLS, SPY]), rw, untouched
         # the paper box's own hard close reads the spot (a quote, never an order); its first run in a process warms a
         # cache, so the comparison is on / paper_only / on with paper_only between two warm runs of on
-        on0 = paper_day(None)
+        # v5.5 (r206): the `on` side is the same file minus its park lane line (a cap line stays), None when nothing is left
+        _on_lines = [ln for ln in PAPER_ONLY.splitlines(True) if not re.match(r"^\s*park\s*=", ln)]
+        ON_TEXT = "".join(_on_lines) if any(ln.strip() and not ln.strip().startswith("#") for ln in _on_lines) else None
+        _cap = flags(PAPER_ONLY).cap("PARK")                   # None on QQQ; 1 in the SPX child
+        on0 = paper_day(ON_TEXT)
         po = paper_day(PAPER_ONLY)
-        on = paper_day(None)
+        on = paper_day(ON_TEXT)
+        capped = _cap is None or all(int(r.get("contracts") or 0) <= _cap for r in po[1] + on[1])
         ok7 = (on[0] == po[0] and on[1] and on[1][0]["status"] == "closed" and on[1] == on0[1] and on0[2] and on[2]
-               and po[2])
-        d7 = f"on={on} paper_only={po} first_on={on0[0]}"
+               and po[2] and capped)
+        d7 = f"cap={_cap} capped={capped} on={on} paper_only={po} first_on={on0[0]}"
     except Exception as exc:                                    # noqa: BLE001
         import traceback
         d7 = f"{type(exc).__name__}: {exc} {traceback.format_exc()[-900:]}"

@@ -1,4 +1,9 @@
-deploy/box_flags/README  v5.1
+deploy/box_flags/README  v5.2
+v5.2  2026-12-17  OTV5 r206 (BOXF.8) — CONTRACT CAPS: a second kind of line, "park_max_contracts = N  # reason" (N a whole
+      number >= 1), holds PARK on this box to at most N contracts per entry, applied as min(sized, cap) after the risk
+      sizing (paper, cash and the wall alike). The default is NO CAP, so only a box that wants one has the line
+      (deploy/box_flags/SPX = 1). Caps live in utils/box_flags.py CAPS, apart from the lanes; a cap below 1, a non-number
+      or a duplicate turns PARK off on that box, named, and is refused at land. The operator, 2026-12-17: "Yes to the cap".
 v5.1  2026-11-26  OTV5 r161 (LANE.1) — the values are LANES: on | off | paper_only (paper_only allowed for every key). On a
       paper box paper_only trades as on; on a LIVE box the setup paper-trades behind the paper wall (zero broker calls,
       outside the cash cap). Which engine takes each order: execution/order_router.py, mapped in docs/ROUTING.md (the
@@ -13,6 +18,7 @@ ONE FILE PER BOX, NAMED FOR ITS SYMBOL (deploy/box_flags/QQQ, deploy/box_flags/S
     roster. A file overrides it for one box; a file never restates it (a line equal to the default is refused at land,
     so a default changed in SCHEMA reaches every box). A box with no file runs on the defaults.
   - Format: blank lines, "# comment" lines, and "key = value  # reason" lines. One key per line, lowercase.
+  - Caps (r206): park_max_contracts = N (N >= 1; default none = no cap). It never changes a lane.
   - Values: on | off | paper_only (r161). on = the box's own account (cash on a live box); paper_only = paper on every
     box (the paper wall on a live box); off = never asked. A bad value reads off. docs/ROUTING.md is the map.
   - Switching a setup between paper and live is ONE line here + a land + a fleet bake. An open position finishes in

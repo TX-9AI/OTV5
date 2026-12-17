@@ -1,5 +1,17 @@
 """
-utils/box_flags.py  v5.4
+utils/box_flags.py  v5.5
+v5.5  2026-12-17  OTV5 r206 (BOXF.8; REC-20261217-2, the operator 2026-12-17: "Yes to the cap") — A SECOND, SEPARATE ROSTER:
+      CAPS, PER-SETUP CONTRACT CAPS. One key, `park_max_contracts` (setup PARK, a whole number >= 1, DEFAULT NONE = no
+      cap), so a box file can hold PARK to N contracts (deploy/box_flags/SPX: `park_max_contracts = 1`; SPX contracts
+      are dear - 12-17 sized 3 lots, about $4,700 at risk). main._execute_entry_signal applies it as min(sized, cap)
+      AFTER the risk sizing (risk/risk_manager.apply_contract_cap), paper and live and the wall alike; the sizer's own
+      refusal under 1 contract is unchanged. CAPS is kept apart from SCHEMA on purpose: SCHEMA is the LANE roster
+      (execution/order_router and strategy/plan_state map ONE key per setup to a lane), so a cap is never a lane and the
+      [flags] line's values part stays lanes only; a cap that binds a box is named in its differs part
+      ("park_max_contracts(1, default none)"). Fail closed like a lane: a cap below 1, not a whole number, a duplicate
+      or a malformed cap line turns THAT setup's lane OFF (a typo must never raise a size), named, and the land gate
+      (tests/check_box_flags F4, tests/check_box_flag_park_cap) refuses each. Flags gains `caps` ({key: int}, only the
+      keys a file sets); NEW cap_for(setup). Not a config / env / configure.sh key. Schema v1 keeps its number.
 v5.4  2026-11-26  OTV5 r161 (LANE.1) — EVERY SCHEMA KEY IS A LANE: on | off | paper_only. The operator, 2026-11-25: "I want
       park paperwalled until we enable it on the cash side, which is potentially January, if ever"; "Be deliberate. We
       should be able to switch between paper & live anytime we are fielding a new strategy for a few weeks." The value
@@ -82,6 +94,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FLAGS_REL = "deploy/box_flags"
 FLAGS_DIR = os.path.join(ROOT, *FLAGS_REL.split("/"))
 README = "README"                          # the format note in FLAGS_DIR; never a symbol file
+CAP_MIN = 1                                # r206 (BOXF.8): a cap below one contract is refused (that setup reads off)
 _LINE = re.compile(r"^([A-Za-z0-9_]+)[ \t]*=[ \t]*([A-Za-z0-9_]+)[ \t]*(#.*)?$")
 
 
@@ -101,6 +114,32 @@ SCHEMA: Dict[str, Key] = {
                                                  # r161 (LANE.1): or paper_only (the paper wall on a live box)
 }
 
+
+
+@dataclass(frozen=True)
+class Cap:
+    """r206 (BOXF.8) — one CAPS row: the key a file may set, the setup it caps, its smallest allowed value. The default is
+    always NO CAP (a box without the line sizes exactly as before), so F6's "restates the default" cannot arise."""
+    key: str
+    setup: str
+    minimum: int = CAP_MIN
+
+
+# THE CAP ROSTER (r206, BOXF.8). Kept apart from SCHEMA (the lanes): a cap is a whole number of contracts, never a lane.
+CAPS: Dict[str, Cap] = {
+    "park_max_contracts": Cap("park_max_contracts", "PARK"),   # r206: PARK's contracts per entry, at most N
+}
+
+
+def cap_value(text: str, row: Cap) -> Optional[int]:
+    """r206 — the cap `text` names, or None when it is not a whole number >= row.minimum (refused). PURE."""
+    t = str(text or "").strip()
+    if not t.isdigit() or (len(t) > 1 and t[0] == "0"):
+        return None
+    n = int(t)
+    return n if n >= int(row.minimum) else None
+
+
 # r155 (M4) — the env keys a schema key replaced. NOT READ: only their presence in the process environment is reported
 # (stale_env), so a stale unit line is named on the [flags] start line instead of being thought obeyed.
 REPLACED_ENV: Dict[str, str] = {"OT_PARK": "park"}
@@ -116,9 +155,17 @@ class Flags:
     values: Dict[str, str] = field(default_factory=dict)
     problems: Tuple[str, ...] = ()
     differs: Tuple[str, ...] = ()          # "key(value, default d)" for each key off its default
+    caps: Dict[str, int] = field(default_factory=dict)   # r206 (BOXF.8): the CAPS keys this file sets, {key: n}
 
     def value(self, key: str) -> str:
         return self.values.get(key, "")
+
+    def cap(self, setup: str) -> Optional[int]:
+        """r206 — the contract cap this file sets for `setup` (None = no cap)."""
+        for k, row in CAPS.items():
+            if row.setup == str(setup or "") and k in self.caps:
+                return int(self.caps[k])
+        return None
 
 
 def path_for(symbol: str, root: str = "") -> str:
@@ -135,15 +182,27 @@ def files(root: str = "") -> Tuple[str, ...]:
         return ()
 
 
-def parse(text: str, schema: Optional[Dict[str, Key]] = None):
+def _lane_of(setup: str, schema: Dict[str, Key]) -> str:
+    """r206 — the schema (lane) key of `setup` ("" when the schema has none)."""
+    for k, row in schema.items():
+        if row.setup == setup:
+            return k
+    return ""
+
+
+def parse(text: str, schema: Optional[Dict[str, Key]] = None, caps_out: Optional[Dict[str, int]] = None):
     """(set_values, problems, lines). PURE. set_values = {key: value} for the keys this text sets (a bad, duplicate or
     malformed known key reads OFF); problems = what was refused, by line; lines = [(lineno, key, value)] of every
-    well-formed key line, known or not (the gate's F5 / F6 read them)."""
+    well-formed key line, known or not (the gate's F5 / F6 read them). r206 (BOXF.8): a CAPS key's good value goes into
+    `caps_out` (when given) as an int, never into set_values; a bad, duplicate or malformed CAPS line turns its
+    setup's LANE off (set_values[<lane key>] = off, after every line is read, so a later lane line cannot undo it)."""
     schema = SCHEMA if schema is None else schema
     out: Dict[str, str] = {}
     problems = []
     lines = []
     seen = set()
+    caps_got: Dict[str, int] = {}
+    cap_off = []                                                # r206: lane keys a refused cap line turns off
     for n, raw in enumerate(str(text).splitlines(), 1):
         s = raw.strip()
         if not s or s.startswith("#"):
@@ -154,14 +213,34 @@ def parse(text: str, schema: Optional[Dict[str, Key]] = None):
             if first in schema:
                 out[first] = OFF
                 problems.append("line %d malformed (%r): %s reads off" % (n, s[:60], first))
+            elif first in CAPS:                                 # r206: a malformed cap line - its setup reads off
+                lk = _lane_of(CAPS[first].setup, schema)
+                cap_off.append(lk)
+                problems.append("line %d malformed (%r): %s reads off" % (n, s[:60], lk or CAPS[first].setup))
             else:
                 problems.append("line %d malformed (%r): ignored" % (n, s[:60]))
             continue
         k, v = m.group(1), m.group(2)
         lines.append((n, k, v))
+        if k in CAPS and k not in schema:                       # r206 (BOXF.8): a contract cap, never a lane
+            row = CAPS[k]
+            lk = _lane_of(row.setup, schema)
+            if k in seen:
+                cap_off.append(lk)
+                problems.append("line %d duplicate key %r: %s reads off" % (n, k, lk or row.setup))
+                continue
+            seen.add(k)
+            c = cap_value(v, row)
+            if c is None:
+                cap_off.append(lk)
+                problems.append("line %d %s = %r is not a whole number of contracts >= %d: %s reads off"
+                                % (n, k, v, row.minimum, lk or row.setup))
+                continue
+            caps_got[k] = c
+            continue
         if k not in schema:
             problems.append("line %d unknown key %r: ignored (schema v%d: %s)"
-                            % (n, k, SCHEMA_VERSION, ", ".join(sorted(schema)) or "no keys"))
+                            % (n, k, SCHEMA_VERSION, ", ".join(sorted(schema) + sorted(CAPS)) or "no keys"))
             continue
         if k in seen:
             out[k] = OFF
@@ -174,6 +253,13 @@ def parse(text: str, schema: Optional[Dict[str, Key]] = None):
                             % (n, k, v, "/".join(schema[k].allowed), k))
             continue
         out[k] = v
+    for lk in cap_off:                                          # r206: a refused cap fails its setup CLOSED
+        if lk:
+            out[lk] = OFF
+    for k in [k for k in caps_got if _lane_of(CAPS[k].setup, schema) in cap_off]:
+        caps_got.pop(k, None)
+    if caps_out is not None:
+        caps_out.update(caps_got)
     return out, problems, lines
 
 
@@ -201,12 +287,14 @@ def load(symbol: str = "", path: str = "", schema: Optional[Dict[str, Key]] = No
         return Flags(sym, rel, "-", "unreadable", {k: OFF for k in schema},
                      ("%s UNREADABLE (%s: %s): every setup reads off" % (rel, type(exc).__name__, exc),))
     try:
-        got, problems, _lines = parse(text, schema)
+        caps: Dict[str, int] = {}
+        got, problems, _lines = parse(text, schema, caps)
         vals = dict(defaults)
         vals.update(got)
         differs = tuple("%s(%s, default %s)" % (k, vals[k], defaults[k])
                         for k in sorted(schema) if vals[k] != defaults[k])
-        return Flags(sym, rel, hashlib.sha256(blob).hexdigest()[:12], "ok", vals, tuple(problems), differs)
+        differs += tuple("%s(%d, default none)" % (k, caps[k]) for k in sorted(caps))   # r206: a cap always differs
+        return Flags(sym, rel, hashlib.sha256(blob).hexdigest()[:12], "ok", vals, tuple(problems), differs, caps)
     except Exception as exc:                                    # noqa: BLE001
         return Flags(sym, rel, "-", "unreadable", {k: OFF for k in schema},
                      ("%s UNPARSEABLE (%s: %s): every setup reads off" % (rel, type(exc).__name__, exc),))
@@ -227,6 +315,15 @@ def effective() -> Flags:
 def value(key: str) -> str:
     """The effective value of schema key `key` for this process ("" for a key not in the schema)."""
     return effective().value(key)
+
+
+def cap_for(setup: str) -> Optional[int]:
+    """r206 (BOXF.8) — this process's contract cap for `setup` (None = no cap; also None when the flags cannot be read,
+    which already reads every lane off). Never raises."""
+    try:
+        return effective().cap(setup)
+    except Exception:                                           # noqa: BLE001
+        return None
 
 
 def commit() -> str:

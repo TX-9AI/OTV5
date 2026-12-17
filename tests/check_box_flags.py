@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """
-tests/check_box_flags.py  v5.2
+tests/check_box_flags.py  v5.3
+v5.3  2026-12-17  OTV5 r206 (BOXF.8) — CONTRACT CAPS ARE A SECOND ROSTER (utils/box_flags CAPS, `park_max_contracts`): F3
+      accepts a CAPS key as known; F4 holds a cap line to a whole number >= its minimum (1); F5 counts a cap key's
+      duplicates like a lane's; F6 cannot arise for a cap (its default is "no cap", which no line can state). F11's
+      show tool also prints each box's caps, equal to the loader's. F8's allowed readers gain
+      tests/check_box_flag_park_cap.py (it copies the folder to scratch to run F3 / F4 on a bad SPX line; a test, never
+      the bot). Everything else unchanged; the cap's own behaviour
+      (parse, bind 3 -> 1, no cap, Runaway untouched, below 1 / unknown refused) is tests/check_box_flag_park_cap.py.
 v5.2  2026-11-26  OTV5 r161 (LANE.1) — paper_only IS A LANE: F4 allows it for every real key (utils/box_flags.LANES);
       F7's real-schema case `park = paper_only` now reads paper_only with nothing refused and differs
       "park(paper_only, default on)" and the start line keeps its pinned shape (" · park=paper_only · "; the stand-in
@@ -135,6 +142,7 @@ def main():
     bad1 = [n for n in names if n not in listed or not os.path.isfile(os.path.join(folder, n))]
     check("F1", not bad1, f"not a listed symbol (or not a plain file): {bad1}")
     schema = getattr(BF, "SCHEMA", {}) if BF else {}
+    caps = getattr(BF, "CAPS", {}) if BF else {}                # r206 (BOXF.8): the cap roster
     bad2, bad3, bad4, bad5, bad6 = [], [], [], [], []
     for n in names:
         try:
@@ -152,6 +160,13 @@ def main():
                 bad2.append(f"{n}:{i} {s[:50]!r}")
                 continue
             k, v = m.group(1), m.group(2)
+            if k in caps and k not in schema:                   # r206: a cap line - F4 / F5 only (no default to restate)
+                if BF.cap_value(v, caps[k]) is None:
+                    bad4.append(f"{n}:{i} {k}={v} (a whole number of contracts >= {caps[k].minimum})")
+                if k in seen:
+                    bad5.append(f"{n}:{i} {k}")
+                seen.add(k)
+                continue
             if k not in schema:
                 bad3.append(f"{n}:{i} {k}")
                 continue
@@ -243,7 +258,8 @@ def main():
     check("F7", ok7, d7)
 
     # ── F8 one reader ───────────────────────────────────────────────────────
-    allowed8 = {"utils/box_flags.py", "tests/check_box_flags.py"}
+    # r206 (BOXF.8): check_box_flag_park_cap reads a scratch COPY of the folder to run this gate's own F3 / F4 rules on it
+    allowed8 = {"utils/box_flags.py", "tests/check_box_flags.py", "tests/check_box_flag_park_cap.py"}
     bad8 = []
     for rel in _code_files():
         if rel in allowed8:
@@ -414,8 +430,8 @@ def main():
             r = subprocess.run([sys.executable, "-I", tool, "--json", "--symbol", "QQQ", "--symbol", "SPX"],
                                capture_output=True, text=True, timeout=60, env=env, cwd=_TD)
             doc = json.loads(r.stdout)
-            mine = {b["symbol"]: b["values"] for b in doc["boxes"]}
-            want = {s: dict(BF.load(s).values) for s in ("QQQ", "SPX")}
+            mine = {b["symbol"]: (b["values"], b.get("caps")) for b in doc["boxes"]}
+            want = {s: (dict(BF.load(s).values), dict(BF.load(s).caps)) for s in ("QQQ", "SPX")}   # r206: + caps
             tsrc = open(tool, encoding="utf-8").read()
             ok11 = (r.returncode == 0 and mine == want and doc["schema_version"] == BF.SCHEMA_VERSION
                     and set(doc["schema"]) == set(BF.SCHEMA) and "environ" not in tsrc and "getenv" not in tsrc)
