@@ -1,5 +1,7 @@
 # SPX goes cash last (after QQQ, ~2026-12-07); its PARK stays on the paper wall until the operator enables it on the cash side (the operator, 2026-11-25: "I want park paperwalled until we enable it on the cash side, which is potentially January, if ever").
 # On a paper box paper_only trades exactly as on (no change while SPX is paper); on the live box PARK paper-trades behind the wall. OTV5 r172 (BOXF.6); docs/ROUTING.md.
 park = paper_only  # SPX: PARK paper on the wall (zero broker calls, outside the cash cap) until the operator enables it
-# SPX PARK is held to ONE contract per entry (the operator, 2026-12-17: "Yes to the cap"; SPX contracts are dear - 12-17 PARK sized 3 lots, about $4,700 at risk). Applied as min(sized, cap) after the risk sizing, paper and cash alike; Runaway is not capped. OTV5 r206 (BOXF.8).
-park_max_contracts = 1  # SPX: PARK at most 1 contract per entry, so a win or a loss is never outsized
+# SPX TRADES ARE A NUMBER OF CONTRACTS, NOT A RISK BUDGET (the operator, 2026-12-17: "Make 1 contract the default for SPX trades on paper & cash. With the option to increase it later." / "SPX will be number of contracts. Make sure the cash risk limit doesn't conflict with or override it." / "When we start to scale, we'll go to 2, 3, 4..."). OTV5 r207 (BOXF.9; r206's park_max_contracts replaced).
+# Each line below is the EXACT contract count per entry for its setup, paper, cash and the wall alike: the OT_RISK_USD risk sizer neither resizes it nor refuses it (a $5,500 contract against $5,000 still buys N). The daily loss cap still halts new entries and a broker buying-power reject still refuses an order. To scale, edit N (2, 3, 4...) here and land.
+park_contracts = 1  # SPX: PARK is exactly 1 contract per entry; scale by editing N (2, 3, 4...)
+runaway_contracts = 1  # SPX: Runaway is exactly 1 contract per entry (the tick path and the armed matrix); scale by editing N (2, 3, 4...)

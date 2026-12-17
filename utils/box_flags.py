@@ -1,5 +1,18 @@
 """
-utils/box_flags.py  v5.5
+utils/box_flags.py  v5.6
+v5.6  2026-12-17  OTV5 r207 (BOXF.9; REC-20261217-7; the operator 2026-12-17: "Make 1 contract the default for SPX trades on
+      paper & cash. With the option to increase it later." / "SPX will be number of contracts. Make sure the cash risk
+      limit doesn't conflict with or override it." / "When we start to scale, we'll go to 2, 3, 4...") — r206's CAPS
+      roster becomes COUNTS, the EXACT contract count of a setup on a box (not a maximum): `park_contracts` (PARK) and
+      NEW `runaway_contracts` (RunawayContinuation), each a whole number >= 1, DEFAULT NONE = the risk sizer's count
+      (OT_RISK_USD), unchanged on every box without the line. r206's `park_max_contracts` is GONE (an unknown key now).
+      main._execute_entry_signal and the r205 armed matrix's _size_rows take risk_manager.box_count_sizing(sizing, N,
+      premium): the order is N, full stop - the sizer neither resizes it nor refuses it under 1 contract. Same fail-
+      closed rules: a count below 1, not a whole number, a duplicate or a malformed count line turns THAT setup's lane
+      OFF, named. Renamed with it: Count / COUNTS / count_value / Flags.counts / Flags.count / count_for / COUNT_MIN.
+      NEW lane key `runaway` (setup RunawayContinuation, on | off | paper_only, default on - every box as today): a box
+      file can put Runaway behind the paper wall (`runaway = paper_only`) exactly as `park = paper_only`; no file sets
+      it yet (Friday's cash-gate read decides SPX). The [flags] values part now names both lanes ("park=.. runaway=..").
 v5.5  2026-12-17  OTV5 r206 (BOXF.8; REC-20261217-2, the operator 2026-12-17: "Yes to the cap") — A SECOND, SEPARATE ROSTER:
       CAPS, PER-SETUP CONTRACT CAPS. One key, `park_max_contracts` (setup PARK, a whole number >= 1, DEFAULT NONE = no
       cap), so a box file can hold PARK to N contracts (deploy/box_flags/SPX: `park_max_contracts = 1`; SPX contracts
@@ -94,7 +107,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FLAGS_REL = "deploy/box_flags"
 FLAGS_DIR = os.path.join(ROOT, *FLAGS_REL.split("/"))
 README = "README"                          # the format note in FLAGS_DIR; never a symbol file
-CAP_MIN = 1                                # r206 (BOXF.8): a cap below one contract is refused (that setup reads off)
+COUNT_MIN = 1                              # r206 (BOXF.8) / r207 (BOXF.9): a count below one contract is refused (that setup reads off)
 _LINE = re.compile(r"^([A-Za-z0-9_]+)[ \t]*=[ \t]*([A-Za-z0-9_]+)[ \t]*(#.*)?$")
 
 
@@ -112,27 +125,32 @@ class Key:
 SCHEMA: Dict[str, Key] = {
     "park": Key("park", "PARK", LANES, ON),      # r155: on every box unless its file says off (the operator, 2026-11-24)
                                                  # r161 (LANE.1): or paper_only (the paper wall on a live box)
+    "runaway": Key("runaway", "RunawayContinuation", LANES, ON),   # r207 (BOXF.9): on every box unless its file says
+                                                 # off or paper_only (the paper wall on a live box), exactly as park
 }
 
 
 
 @dataclass(frozen=True)
-class Cap:
-    """r206 (BOXF.8) — one CAPS row: the key a file may set, the setup it caps, its smallest allowed value. The default is
-    always NO CAP (a box without the line sizes exactly as before), so F6's "restates the default" cannot arise."""
+class Count:
+    """r206 (BOXF.8) / r207 (BOXF.9) — one COUNTS row: the key a file may set, the setup whose EXACT contract count it
+    sets, its smallest allowed value. The default is always NONE (the risk sizer's count, as before), so F6's "restates
+    the default" cannot arise."""
     key: str
     setup: str
-    minimum: int = CAP_MIN
+    minimum: int = COUNT_MIN
 
 
-# THE CAP ROSTER (r206, BOXF.8). Kept apart from SCHEMA (the lanes): a cap is a whole number of contracts, never a lane.
-CAPS: Dict[str, Cap] = {
-    "park_max_contracts": Cap("park_max_contracts", "PARK"),   # r206: PARK's contracts per entry, at most N
+# THE COUNT ROSTER (r207, BOXF.9; r206's CAPS). Kept apart from SCHEMA (the lanes): a count is a whole number of
+# contracts, never a lane. To scale a box: edit N in its file (2, 3, 4 ...) and land.
+COUNTS: Dict[str, Count] = {
+    "park_contracts": Count("park_contracts", "PARK"),                      # r207: PARK's contracts per entry, exactly N
+    "runaway_contracts": Count("runaway_contracts", "RunawayContinuation"),  # r207: Runaway's, exactly N
 }
 
 
-def cap_value(text: str, row: Cap) -> Optional[int]:
-    """r206 — the cap `text` names, or None when it is not a whole number >= row.minimum (refused). PURE."""
+def count_value(text: str, row: Count) -> Optional[int]:
+    """r206 / r207 — the count `text` names, or None when it is not a whole number >= row.minimum (refused). PURE."""
     t = str(text or "").strip()
     if not t.isdigit() or (len(t) > 1 and t[0] == "0"):
         return None
@@ -155,16 +173,16 @@ class Flags:
     values: Dict[str, str] = field(default_factory=dict)
     problems: Tuple[str, ...] = ()
     differs: Tuple[str, ...] = ()          # "key(value, default d)" for each key off its default
-    caps: Dict[str, int] = field(default_factory=dict)   # r206 (BOXF.8): the CAPS keys this file sets, {key: n}
+    counts: Dict[str, int] = field(default_factory=dict)   # r207 (BOXF.9; r206 caps): the COUNTS keys set, {key: n}
 
     def value(self, key: str) -> str:
         return self.values.get(key, "")
 
-    def cap(self, setup: str) -> Optional[int]:
-        """r206 — the contract cap this file sets for `setup` (None = no cap)."""
-        for k, row in CAPS.items():
-            if row.setup == str(setup or "") and k in self.caps:
-                return int(self.caps[k])
+    def count(self, setup: str) -> Optional[int]:
+        """r207 — the exact contract count this file sets for `setup` (None = the risk sizer's count)."""
+        for k, row in COUNTS.items():
+            if row.setup == str(setup or "") and k in self.counts:
+                return int(self.counts[k])
         return None
 
 
@@ -190,19 +208,19 @@ def _lane_of(setup: str, schema: Dict[str, Key]) -> str:
     return ""
 
 
-def parse(text: str, schema: Optional[Dict[str, Key]] = None, caps_out: Optional[Dict[str, int]] = None):
+def parse(text: str, schema: Optional[Dict[str, Key]] = None, counts_out: Optional[Dict[str, int]] = None):
     """(set_values, problems, lines). PURE. set_values = {key: value} for the keys this text sets (a bad, duplicate or
     malformed known key reads OFF); problems = what was refused, by line; lines = [(lineno, key, value)] of every
-    well-formed key line, known or not (the gate's F5 / F6 read them). r206 (BOXF.8): a CAPS key's good value goes into
-    `caps_out` (when given) as an int, never into set_values; a bad, duplicate or malformed CAPS line turns its
+    well-formed key line, known or not (the gate's F5 / F6 read them). r206 (BOXF.8) / r207 (BOXF.9): a COUNTS key's good value goes into
+    `counts_out` (when given) as an int, never into set_values; a bad, duplicate or malformed COUNTS line turns its
     setup's LANE off (set_values[<lane key>] = off, after every line is read, so a later lane line cannot undo it)."""
     schema = SCHEMA if schema is None else schema
     out: Dict[str, str] = {}
     problems = []
     lines = []
     seen = set()
-    caps_got: Dict[str, int] = {}
-    cap_off = []                                                # r206: lane keys a refused cap line turns off
+    counts_got: Dict[str, int] = {}
+    count_off = []                                                # r206: lane keys a refused cap line turns off
     for n, raw in enumerate(str(text).splitlines(), 1):
         s = raw.strip()
         if not s or s.startswith("#"):
@@ -213,34 +231,34 @@ def parse(text: str, schema: Optional[Dict[str, Key]] = None, caps_out: Optional
             if first in schema:
                 out[first] = OFF
                 problems.append("line %d malformed (%r): %s reads off" % (n, s[:60], first))
-            elif first in CAPS:                                 # r206: a malformed cap line - its setup reads off
-                lk = _lane_of(CAPS[first].setup, schema)
-                cap_off.append(lk)
-                problems.append("line %d malformed (%r): %s reads off" % (n, s[:60], lk or CAPS[first].setup))
+            elif first in COUNTS:                               # r206/r207: a malformed count line - its setup reads off
+                lk = _lane_of(COUNTS[first].setup, schema)
+                count_off.append(lk)
+                problems.append("line %d malformed (%r): %s reads off" % (n, s[:60], lk or COUNTS[first].setup))
             else:
                 problems.append("line %d malformed (%r): ignored" % (n, s[:60]))
             continue
         k, v = m.group(1), m.group(2)
         lines.append((n, k, v))
-        if k in CAPS and k not in schema:                       # r206 (BOXF.8): a contract cap, never a lane
-            row = CAPS[k]
+        if k in COUNTS and k not in schema:                     # r207 (BOXF.9): a contract count, never a lane
+            row = COUNTS[k]
             lk = _lane_of(row.setup, schema)
             if k in seen:
-                cap_off.append(lk)
+                count_off.append(lk)
                 problems.append("line %d duplicate key %r: %s reads off" % (n, k, lk or row.setup))
                 continue
             seen.add(k)
-            c = cap_value(v, row)
+            c = count_value(v, row)
             if c is None:
-                cap_off.append(lk)
+                count_off.append(lk)
                 problems.append("line %d %s = %r is not a whole number of contracts >= %d: %s reads off"
                                 % (n, k, v, row.minimum, lk or row.setup))
                 continue
-            caps_got[k] = c
+            counts_got[k] = c
             continue
         if k not in schema:
             problems.append("line %d unknown key %r: ignored (schema v%d: %s)"
-                            % (n, k, SCHEMA_VERSION, ", ".join(sorted(schema) + sorted(CAPS)) or "no keys"))
+                            % (n, k, SCHEMA_VERSION, ", ".join(sorted(schema) + sorted(COUNTS)) or "no keys"))
             continue
         if k in seen:
             out[k] = OFF
@@ -253,13 +271,13 @@ def parse(text: str, schema: Optional[Dict[str, Key]] = None, caps_out: Optional
                             % (n, k, v, "/".join(schema[k].allowed), k))
             continue
         out[k] = v
-    for lk in cap_off:                                          # r206: a refused cap fails its setup CLOSED
+    for lk in count_off:                                          # r206: a refused cap fails its setup CLOSED
         if lk:
             out[lk] = OFF
-    for k in [k for k in caps_got if _lane_of(CAPS[k].setup, schema) in cap_off]:
-        caps_got.pop(k, None)
-    if caps_out is not None:
-        caps_out.update(caps_got)
+    for k in [k for k in counts_got if _lane_of(COUNTS[k].setup, schema) in count_off]:
+        counts_got.pop(k, None)
+    if counts_out is not None:
+        counts_out.update(counts_got)
     return out, problems, lines
 
 
@@ -287,14 +305,14 @@ def load(symbol: str = "", path: str = "", schema: Optional[Dict[str, Key]] = No
         return Flags(sym, rel, "-", "unreadable", {k: OFF for k in schema},
                      ("%s UNREADABLE (%s: %s): every setup reads off" % (rel, type(exc).__name__, exc),))
     try:
-        caps: Dict[str, int] = {}
-        got, problems, _lines = parse(text, schema, caps)
+        counts: Dict[str, int] = {}
+        got, problems, _lines = parse(text, schema, counts)
         vals = dict(defaults)
         vals.update(got)
         differs = tuple("%s(%s, default %s)" % (k, vals[k], defaults[k])
                         for k in sorted(schema) if vals[k] != defaults[k])
-        differs += tuple("%s(%d, default none)" % (k, caps[k]) for k in sorted(caps))   # r206: a cap always differs
-        return Flags(sym, rel, hashlib.sha256(blob).hexdigest()[:12], "ok", vals, tuple(problems), differs, caps)
+        differs += tuple("%s(%d, default none)" % (k, counts[k]) for k in sorted(counts))   # r206/r207: a count always differs
+        return Flags(sym, rel, hashlib.sha256(blob).hexdigest()[:12], "ok", vals, tuple(problems), differs, counts)
     except Exception as exc:                                    # noqa: BLE001
         return Flags(sym, rel, "-", "unreadable", {k: OFF for k in schema},
                      ("%s UNPARSEABLE (%s: %s): every setup reads off" % (rel, type(exc).__name__, exc),))
@@ -317,11 +335,11 @@ def value(key: str) -> str:
     return effective().value(key)
 
 
-def cap_for(setup: str) -> Optional[int]:
-    """r206 (BOXF.8) — this process's contract cap for `setup` (None = no cap; also None when the flags cannot be read,
-    which already reads every lane off). Never raises."""
+def count_for(setup: str) -> Optional[int]:
+    """r207 (BOXF.9; r206 cap_for) — this process's exact contract count for `setup` (None = the risk sizer's count;
+    also None when the flags cannot be read, which already reads every lane off). Never raises."""
     try:
-        return effective().cap(setup)
+        return effective().count(setup)
     except Exception:                                           # noqa: BLE001
         return None
 

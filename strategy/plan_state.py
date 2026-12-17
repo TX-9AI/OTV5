@@ -1,5 +1,9 @@
 """
-strategy/plan_state.py  v5.14
+strategy/plan_state.py  v5.15
+v5.15  2026-12-17  OTV5 r207 (BOXF.9) — A SWITCHED PLAN WITH A LANE KEY: RunawayContinuation keeps its OT_RUNAWAY switch
+      (active / log / off, unset = active) and gains utils/box_flags' `runaway` lane (default on). state() reads the lane
+      FIRST: off (or a bad / unreadable flag, fail closed) is DORMANT, named on the [plans] line as a flagged plan's;
+      on or paper_only hands the answer to the switch exactly as before (paper_only is asked; the router walls it).
 v5.14  2026-11-26  OTV5 r161 (LANE.1) — A FLAGGED PLAN IS ACTIVE ON `on` AND ON `paper_only`: plan_state answers only
       "is this plan asked" (ACTIVE / DORMANT); WHICH LANE its order takes (the box's account or the paper wall) is
       execution/order_router's, never this module's. off, a bad value or an unreadable flag still read DORMANT.
@@ -215,6 +219,8 @@ def state(name: str) -> str:
         key, dflt, _cat = TABLE[n]
         if dflt == FLAG:                                        # r149 (OGAP.4): the box flag decides
             return _flagged_state(n)
+        if _flag_key(n) and _flagged_state(n) == DORMANT:       # r207 (BOXF.9): a switched plan with a lane key
+            return DORMANT                                      # (Runaway's `runaway`): off is dormant, then its switch
         if not key:
             return dflt
         raw = _raw(key)

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-tools/box_flags_show.py  v5.1
+tools/box_flags_show.py  v5.2
+v5.2  2026-12-17  OTV5 r207 (BOXF.9) — "caps" / "caps_schema" become "counts" / "counts_schema" (utils/box_flags COUNTS: the
+      exact contract count a box file sets per setup); "values" stays the lanes only (now park and runaway).
 v5.1  2026-12-17  OTV5 r206 (BOXF.8) — each box also carries "caps" ({key: n}, the utils/box_flags CAPS keys its file sets)
       and the document carries "caps_schema"; "values" stays the lanes only, so control's daily recap compares exactly
       what it compared before. The text form already names a cap in its differs part.
@@ -31,12 +33,12 @@ def rows(symbols, root=""):
         f = BF.load(s, path=BF.path_for(s, root))
         out.append({"symbol": f.symbol, "source": f.source, "sha256": f.sha256, "status": f.status,
                     "values": dict(f.values), "differs": list(f.differs), "problems": list(f.problems),
-                    "caps": dict(getattr(f, "caps", {}) or {})})
+                    "counts": dict(getattr(f, "counts", {}) or {})})
     return {"schema_version": BF.SCHEMA_VERSION,
             "schema": {k: {"setup": r.setup, "allowed": list(r.allowed), "default": r.default}
                        for k, r in sorted(BF.SCHEMA.items())},
-            "caps_schema": {k: {"setup": r.setup, "minimum": r.minimum, "default": None}
-                            for k, r in sorted(getattr(BF, "CAPS", {}).items())},
+            "counts_schema": {k: {"setup": r.setup, "minimum": r.minimum, "default": None}
+                              for k, r in sorted(getattr(BF, "COUNTS", {}).items())},
             "boxes": out}
 
 

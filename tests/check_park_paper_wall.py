@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """
-tests/check_park_paper_wall.py  v5.5
+tests/check_park_paper_wall.py  v5.6
+v5.6  2026-12-17  OTV5 r207 (BOXF.9) — W7 RE-POINTED TO THE COUNT, NOT WEAKENED: the real deploy/box_flags/SPX holds
+      `park_contracts = 1` and `runaway_contracts = 1` (r206's `park_max_contracts` replaced; the order is EXACTLY N).
+      W7's `on` side is still the same file minus its park lane line (the count lines kept); when the file sets a PARK
+      count every booked row's contracts EQUALS it (r206: at most the cap). W1 reads the [flags] / [route] lines with
+      r207's `runaway` lane beside park (" · park=paper_only runaway=on · "; "· runaway=on -> LIVE"), every other W1
+      assertion unchanged (Runaway still routes LIVE on a live box). Every other check unchanged.
 v5.5  2026-12-17  OTV5 r206 (BOXF.8) — W7 RE-POINTED, NOT WEAKENED, FOR A BOX FILE THAT ALSO CARRIES A CONTRACT CAP. The real
       deploy/box_flags/SPX now holds `park_max_contracts = 1` beside `park = paper_only` (the operator 2026-12-17: "Yes
       to the cap"). W7 proves the LANE: paper_only books what on books. Its `on` side is now the same file with only the
@@ -448,9 +454,9 @@ def main():
                and RT.walled_setups(False) == ("OGAP", "PARK") and RT.walled_setups(True) == ()
                and RT.route("RunawayContinuation", False) == RT.LIVE
                and " · park=paper_only (walled on a live box)" in b_live
-               and " · park=paper_only · " in line
+               and " · park=paper_only runaway=on · " in line                      # v5.6 (r207): + runaway
                and route_lines == [f"[route] {SYM} LIVE box: park=paper_only -> PAPER (walled on a live box) "
-                                   "(execution/order_router; docs/ROUTING.md)"])
+                                   "· runaway=on -> LIVE (execution/order_router; docs/ROUTING.md)"])
         d1 = f"state={PS.state('PARK')} live={b_live[-120:]} line={line[-160:]} route={route_lines}"
     except Exception as exc:                                    # noqa: BLE001
         d1 = f"{type(exc).__name__}: {exc}"
@@ -923,17 +929,18 @@ def main():
             return dg([rw, [a for a in ALERTS if a[0] in ("entry", "exit")], TALLY, CALLS, SPY]), rw, untouched
         # the paper box's own hard close reads the spot (a quote, never an order); its first run in a process warms a
         # cache, so the comparison is on / paper_only / on with paper_only between two warm runs of on
-        # v5.5 (r206): the `on` side is the same file minus its park lane line (a cap line stays), None when nothing is left
+        # v5.5 (r206) / v5.6 (r207): the `on` side is the same file minus its park lane line (the count lines stay), None
+        # when nothing is left
         _on_lines = [ln for ln in PAPER_ONLY.splitlines(True) if not re.match(r"^\s*park\s*=", ln)]
         ON_TEXT = "".join(_on_lines) if any(ln.strip() and not ln.strip().startswith("#") for ln in _on_lines) else None
-        _cap = flags(PAPER_ONLY).cap("PARK")                   # None on QQQ; 1 in the SPX child
+        _cap = flags(PAPER_ONLY).count("PARK")                 # r207: None on QQQ; 1 in the SPX child (the exact count)
         on0 = paper_day(ON_TEXT)
         po = paper_day(PAPER_ONLY)
         on = paper_day(ON_TEXT)
-        capped = _cap is None or all(int(r.get("contracts") or 0) <= _cap for r in po[1] + on[1])
+        capped = _cap is None or all(int(r.get("contracts") or 0) == _cap for r in po[1] + on[1])   # r207: == N
         ok7 = (on[0] == po[0] and on[1] and on[1][0]["status"] == "closed" and on[1] == on0[1] and on0[2] and on[2]
                and po[2] and capped)
-        d7 = f"cap={_cap} capped={capped} on={on} paper_only={po} first_on={on0[0]}"
+        d7 = f"count={_cap} exact={capped} on={on} paper_only={po} first_on={on0[0]}"
     except Exception as exc:                                    # noqa: BLE001
         import traceback
         d7 = f"{type(exc).__name__}: {exc} {traceback.format_exc()[-900:]}"

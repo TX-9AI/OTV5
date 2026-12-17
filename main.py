@@ -1,5 +1,15 @@
 """
-main.py  v5.59
+main.py  v5.60
+v5.60  2026-12-17  OTV5 r207 (BOXF.9; REC-20261217-7; the operator 2026-12-17: "Make 1 contract the default for SPX trades on
+      paper & cash. With the option to increase it later." / "SPX will be number of contracts. Make sure the cash risk
+      limit doesn't conflict with or override it.") — A BOX'S EXACT CONTRACT COUNT FOR A SETUP (r206's cap, replaced):
+      _execute_entry_signal, right after size_for answers and BEFORE its refusal is read, takes
+      risk_manager.box_count_sizing(sizing, box_flags.count_for(name), signal.entry_premium): with the line, the order
+      is N whatever the sizer said (more, fewer, or refused under 1 contract); one INFO "[size] box count: SPX PARK|
+      Runaway N contract(s) (...), risk sizer bypassed (it would have sized X)" line per entry. Without the line
+      everything is as r206 (the sizer's answer and its refusal). The r205 ARMED matrix's _size_rows does the same per
+      row AT STAGING (the row carries N and its note); _post_armed_row logs the staged note at the fire and computes
+      nothing. deploy/box_flags/SPX: park_contracts = 1, runaway_contracts = 1 (scale by editing N).
 v5.59  2026-12-17  OTV5 r206 (BOXF.8; REC-20261217-2, the operator 2026-12-17: "Yes to the cap") — A BOX'S CONTRACT CAP
       FOR A SETUP: _execute_entry_signal, right after the sizer's answer is accepted (sizing.allowed) and before
       signal.contracts / COMMIT.2 / the order, applies risk_manager.apply_contract_cap(sizing, box_flags.cap_for(name)):
@@ -6045,6 +6055,13 @@ def _execute_entry_signal(signal, ctx, ms, state, _sigj=None, *, additive: bool 
         scaled              = _scaling_on(signal),        # r161: OFF = flat
     )
 
+    # r207 (BOXF.9) — THE BOX'S EXACT CONTRACT COUNT (r206's cap, replaced): with a COUNTS line in this box's flag file
+    # (deploy/box_flags/SPX: park_contracts = 1, runaway_contracts = 1) the order is N, full stop - the risk sizer
+    # above neither resizes it nor refuses it under 1 contract (the operator 2026-12-17: "SPX will be number of
+    # contracts. Make sure the cash risk limit doesn't conflict with or override it."). No line = the sizer's answer
+    # and its refusal, unchanged. Paper, live and the wall book the same `sizing`. One INFO line per entry.
+    sizing = _apply_box_count(signal, sizing)
+
     if not sizing.allowed:
         logger.info(f"Sizing rejected: {sizing.reject_reason}")
         if _sigj is not None:
@@ -6056,19 +6073,6 @@ def _execute_entry_signal(signal, ctx, ms, state, _sigj=None, *, additive: bool 
             except Exception:
                 pass
         return
-
-    # r206 (BOXF.8) — THE BOX'S CONTRACT CAP, AFTER THE RISK SIZING: min(sized, cap) from this box's flag file
-    # (utils/box_flags CAPS: `park_max_contracts`, deploy/box_flags/SPX = 1; the operator 2026-12-17: "Yes to the cap").
-    # No line = no cap = the size above, unchanged; every setup without a CAPS key (Runaway) is untouched. Paper, live
-    # and the wall book the capped size (one `sizing` reaches every engine). The sizer's refusal under 1 stands above.
-    from utils import box_flags as _bf_cap
-    from risk.risk_manager import apply_contract_cap as _apply_cap
-    _box_cap = _bf_cap.cap_for(getattr(signal, "strategy_name", ""))
-    sizing, _cap_wanted = _apply_cap(sizing, _box_cap)
-    if _box_cap is not None and _cap_wanted > sizing.contracts:
-        logger.info("[size] box cap binds: %s sized %d contract(s) ($%.0f), box flag caps it at %d ($%.0f)",
-                    getattr(signal, "strategy_name", "?"), _cap_wanted, _cap_wanted * float(sizing.cost_per_contract or 0),
-                    sizing.contracts, float(sizing.total_cost or 0))
 
     # r192 — the sizer's answer is the ONLY answer. The r181 geometry
     # override that lived here is GONE: it wrote `signal.contracts`, which
@@ -7535,7 +7539,9 @@ def _stage_runaway_armed(ctx, ms, state, _sigj=None) -> None:
 def _size_rows(rows, risk_mgr, _struct) -> None:
     """r205 (ARMED) — each priced row's size: risk_manager.size_for exactly as _execute_entry_signal calls it for a
     Runaway signal (the budget rule: no geometry, the signal's stop premium, the scaling switch) on the row's own
-    projected premium (entry_premium = m*). An invalid signal or a refused size leaves size_ok False with the reason."""
+    projected premium (entry_premium = m*). An invalid signal or a refused size leaves size_ok False with the reason.
+    r207 (BOXF.9): then _apply_box_count exactly as the tick path - a box's `runaway_contracts = N` makes every row N
+    (its note staged with it), here at staging, so the fire computes nothing."""
     for r in rows:
         if not r.signal.is_valid:
             r.size_ok, r.why = False, "invalid signal"
@@ -7543,6 +7549,7 @@ def _size_rows(rows, risk_mgr, _struct) -> None:
         z = risk_mgr.size_for(_struct, premium=r.signal.entry_premium, budget_usd=None,
                               stop_premium=_sizing_stop_premium(r.signal), grade="UNGRADED",
                               noise_floor=0.0, scaled=_scaling_on(r.signal))   # no geometry: the budget rule
+        z = _apply_box_count(r.signal, z, log=False)          # r207 (BOXF.9): N at staging; the note rides the row
         r.sizing = z
         r.size_ok = bool(z.allowed and int(z.contracts or 0) > 0)
         if r.size_ok:
@@ -7552,11 +7559,35 @@ def _size_rows(rows, risk_mgr, _struct) -> None:
             r.why = r.why or f"sizing rejected: {z.reject_reason}"
 
 
+def _apply_box_count(signal, sizing, log=True):
+    """r207 (BOXF.9) — the box flag's EXACT contract count for this signal's setup (utils/box_flags.count_for; None = the
+    sizer's answer, returned as the same object): risk_manager.box_count_sizing on the signal's entry premium. With
+    log, the one "[size] box count: ..." INFO line. Never raises (an error returns `sizing` unchanged and says so)."""
+    try:
+        from utils import box_flags as _bf_n
+        from risk.risk_manager import box_count_sizing as _bcs
+        name = getattr(signal, "strategy_name", "") or ""
+        n = _bf_n.count_for(name)
+        if n is None:
+            return sizing
+        label = "%s %s" % (str(getattr(_bf_n.effective(), "symbol", "") or INSTRUMENT or "?").upper(),
+                           "Runaway" if name == "RunawayContinuation" else name)
+        out, _would = _bcs(sizing, n, _sig_num(signal, "entry_premium"), label)
+        if log and getattr(out, "box_note", ""):
+            logger.info(out.box_note)
+        return out
+    except Exception as exc:                                   # noqa: BLE001
+        logger.warning("[size] box count NOT applied (%s: %s) - the sizer's answer stands", type(exc).__name__, exc)
+        return sizing
+
+
 def _post_armed_row(row, ctx, state, _sigj, entry_eng, _walled):
     """r205 (ARMED) — the poster: the row's own signal and sizing through entry_engine.enter (the one-shot posts the
     row's staged price), the post-fill path as _execute_entry_signal wires it. Record only, after the order is out:
     COMMIT.2's commit_gate row (the same predicate the row carried). Returns the booked record, else None."""
     sig, z = row.signal, row.sizing
+    if getattr(z, "box_note", ""):                             # r207 (BOXF.9): the note staged with the row, logged
+        logger.info("%s (armed row, staged)", z.box_note)      # as is - nothing is computed at the fire
     _x1_arm(entry_eng)
     entry_eng._post_fill_hook = (lambda rec, _s=sig, _c=ctx, _z=z, _j=_sigj, _w=_walled:
                                  _post_entry_fill(rec, _s, _c, state, _z, _j, True, _w))

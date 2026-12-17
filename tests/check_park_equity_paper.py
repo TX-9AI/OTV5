@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-tests/check_park_equity_paper.py  v5.0
+tests/check_park_equity_paper.py  v5.1
+v5.1  2026-12-17  OTV5 r207 (BOXF.9) — E2 RE-POINTED, NOTHING DROPPED: the [flags] start line's values part now names every
+      lane key, park and r207's `runaway` (default on, no file sets it), so E2 reads " · park=paper_only runaway=on · ".
 v5.0  2026-12-13  OTV5 r195 (BOXF.7) — new. PARK RUNS ON ALL NINE ROSTER BOXES, ON PAPER ONLY, WHATEVER THE BOX'S ACCOUNT
       MODE. The operator, 2026-12-13: "PARK stays on paper until we see it start winning trades again. I want the setup
       turned back on for our non-index symbols"; then "All boxes run the PARK setup, paper only until the edge is
@@ -17,7 +19,7 @@ v5.0  2026-12-13  OTV5 r195 (BOXF.7) — new. PARK RUNS ON ALL NINE ROSTER BOXES
   E2  EACH BOX, IN ITS OWN FRESH INTERPRETER (OT_INSTRUMENT = the symbol, the real file as its flags): PARK is ACTIVE
       (asked), order_router routes an opening PARK order PAPER on a LIVE box (walled; walled_setups lists PARK) and PAPER
       on a paper box (not walled), never LIVE; the Service words read "paper_only (walled on a live box)", the [flags]
-      start line reads " · park=paper_only · ", and a closing order of a paper row (paper_trade 1) on a live box is
+      start line reads " · park=paper_only runaway=on · " (v5.1), and a closing order of a paper row (paper_trade 1) on a live box is
       PAPER; Runaway stays ACTIVE
   E3  THE GATES STAY: on the seven equities park_plan.is_index is False (the r72 commitment gate and the QQQ pair
       agreement are asked) and the candle feed subscribes the QQQ pair tape; on QQQ and SPX is_index is True and no
@@ -134,7 +136,7 @@ def main():
                and o["route_live"] == "PAPER" and o["walled_live"] is True and "PARK" in o["walled_setups"]
                and o["route_paper"] == "PAPER" and o["walled_paper"] is False
                and o["describe"] == "paper_only (walled on a live box)"
-               and " · park=paper_only · " in o["start_line"] and o["close_live_paper_row"] == "PAPER"
+               and " · park=paper_only runaway=on · " in o["start_line"] and o["close_live_paper_row"] == "PAPER"
                and o["runaway"] == "active")
         if not ok2:
             e2[s] = {k: o.get(k) for k in ("park", "source", "state", "route_live", "walled_live", "route_paper",

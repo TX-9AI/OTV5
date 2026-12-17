@@ -1,5 +1,13 @@
 """
-risk/risk_manager.py  v5.10
+risk/risk_manager.py  v5.11
+v5.11 2026-12-17  OTV5 r207 (BOXF.9; REC-20261217-7; the operator 2026-12-17: "SPX will be number of contracts. Make sure the
+      cash risk limit doesn't conflict with or override it.") — r206's apply_contract_cap (a min(sized, cap)) is REPLACED
+      by NEW box_count_sizing(sizing, n, premium): a box flag's EXACT count. n None returns the SAME object (the sizer's
+      answer, unchanged); else a NEW SizingResult at exactly n contracts whatever the sizer said - more, fewer, or a
+      refusal (insufficient_capital under 1 contract: a $5,500 contract against $5,000 still buys n = 1) - with
+      cost_per_contract = premium x 100, total_cost = max_loss = n x that, allowed True, rule "box_count", reject_reason
+      "" and box_note = the one "[size] box count: ..." text the caller logs. The ONLY refusal kept is a premium that is
+      not a positive number (zero_premium: no order can be priced). size_for / _size_budget are unchanged.
 v5.10 2026-12-17  OTV5 r206 (BOXF.8; REC-20261217-2, the operator 2026-12-17: "Yes to the cap") — NEW apply_contract_cap(sizing,
       cap): a PURE min(sized, cap) on a SizingResult the sizer already answered. A cap that binds returns a NEW result
       (dataclasses.replace; the sizer's own object is never mutated) with contracts = cap, total_cost and max_loss scaled
@@ -233,7 +241,7 @@ import logging
 import math
 import os
 from datetime import datetime
-from dataclasses import dataclass, replace as _dc_replace
+from dataclasses import dataclass
 from typing import Optional
 
 import config
@@ -279,24 +287,45 @@ class SizingResult:
     # data already banked. Same shape as r198's wing_stretch.
     geometry_wanted:    int   = 0
     budget_allowed:     int   = 0
+    # r207 (BOXF.9) — set only by box_count_sizing: the one "[size] box count: ..." line its caller logs per entry
+    # (the armed matrix stages it with the row, so its fire logs a staged string and computes nothing).
+    box_note:           str   = ""
 
 
-def apply_contract_cap(sizing, cap):
-    """r206 (BOXF.8) — (result, wanted): min(sizing.contracts, cap) AFTER the risk sizing. PURE. `cap` None (or not a
-    whole number >= 1) is no cap. Returns the SAME object when nothing binds (no cap, a refused / unsized result, or a
-    size already at or under the cap); else a NEW SizingResult at `cap` contracts with total_cost / max_loss scaled
-    per contract and rule "+box_cap". `wanted` is what the sizer asked for (the log names it when the cap binds)."""
-    wanted = int(getattr(sizing, "contracts", 0) or 0)
+def box_count_sizing(sizing, n, premium, label=""):
+    """r207 (BOXF.9) — (result, would): the box flag's EXACT contract count. PURE. `n` None (or not a whole number >= 1)
+    returns the SAME `sizing`. Else a NEW SizingResult at exactly `n` contracts whatever `sizing` said (more, fewer, or
+    refused under 1 contract: the risk sizer neither resizes nor refuses it), priced on `premium` (x 100 per contract;
+    total_cost = max_loss = n x that, the full debit), rule "box_count", allowed True; a premium that is not a positive
+    number keeps a refusal (zero_premium). `would` is what the sizer said (its contracts, 0 when it refused). box_note
+    is the one log line: "[size] box count: <label> N contract(s) ($p x N x 100 = $T), risk sizer bypassed (it would
+    have sized X)". The sizer's own object is never mutated."""
+    allowed = bool(getattr(sizing, "allowed", False))
+    would = int(getattr(sizing, "contracts", 0) or 0) if allowed else 0
     try:
-        c = int(cap) if cap is not None and not isinstance(cap, bool) else None
+        c = int(n) if n is not None and not isinstance(n, bool) and float(n) == int(n) else None
     except (TypeError, ValueError):
         c = None
-    if c is None or c < 1 or not getattr(sizing, "allowed", False) or wanted <= c:
-        return sizing, wanted
-    per_cost = float(sizing.total_cost or 0.0) / wanted
-    per_loss = float(sizing.max_loss or 0.0) / wanted
-    return _dc_replace(sizing, contracts=c, total_cost=round(per_cost * c, 10), max_loss=round(per_loss * c, 10),
-                       rule=(str(sizing.rule or "") + "+box_cap")), wanted
+    if c is None or c < 1:
+        return sizing, would
+    try:
+        prem = float(premium)
+    except (TypeError, ValueError):
+        prem = 0.0
+    why = "" if allowed else (" - refused: %s" % (getattr(sizing, "reject_reason", "") or "?"))
+    if not (prem > 0.0) or prem != prem or prem == float("inf"):
+        return SizingResult(contracts=0, grade=getattr(sizing, "grade", "UNGRADED"), allowed=False,
+                            reject_reason="zero_premium", rule="box_count",
+                            box_note="[size] box count: %s %d contract(s) REFUSED - no positive premium (%r)"
+                                     % (label or "?", c, premium)), would
+    cpc = prem * CONTRACT_MULTIPLIER
+    note = ("[size] box count: %s %d contract(s) ($%.2f x %d x 100 = $%.0f), risk sizer bypassed (it would have sized "
+            "%d%s)" % (label or "?", c, prem, c, cpc * c, would, why))
+    return SizingResult(contracts=c, cost_per_contract=cpc, risk_per_contract=cpc, total_cost=round(cpc * c, 10),
+                        max_loss=round(cpc * c, 10), grade=getattr(sizing, "grade", "UNGRADED"),
+                        grade_multiplier=1.0, allowed=True, deploy_capped=False, reject_reason="", rule="box_count",
+                        geometry_wanted=int(getattr(sizing, "geometry_wanted", 0) or 0),
+                        budget_allowed=int(getattr(sizing, "budget_allowed", 0) or 0), box_note=note), would
 
 
 def cap_cf_path() -> str:

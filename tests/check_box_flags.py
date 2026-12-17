@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """
-tests/check_box_flags.py  v5.3
+tests/check_box_flags.py  v5.4
+v5.4  2026-12-17  OTV5 r207 (BOXF.9) — RE-POINTED, NOTHING DROPPED: r206's CAPS roster is COUNTS (utils/box_flags: the exact
+      contract count `park_contracts` / `runaway_contracts`, count_value), so F3 / F4 / F5 read COUNTS keys exactly as
+      they read CAPS keys (F4: a whole number >= 1); F11 compares the show tool's "counts" with the loader's. NEW lane
+      key `runaway` (RunawayContinuation): F12 keeps park's row and every key's TABLE row, and accepts for a SWITCHED
+      plan (a TABLE row with its own switch, Runaway's OT_RUNAWAY, default active) a lane key whose default is on - the
+      switch's own default, so there is still one copy of each default - and asserts the switched row reads the lane
+      first (plan_state.state: runaway = off -> dormant). F8's allowed readers gain tests/check_box_flag_runaway.py.
 v5.3  2026-12-17  OTV5 r206 (BOXF.8) — CONTRACT CAPS ARE A SECOND ROSTER (utils/box_flags CAPS, `park_max_contracts`): F3
       accepts a CAPS key as known; F4 holds a cap line to a whole number >= its minimum (1); F5 counts a cap key's
       duplicates like a lane's; F6 cannot arise for a cap (its default is "no cap", which no line can state). F11's
@@ -142,7 +149,7 @@ def main():
     bad1 = [n for n in names if n not in listed or not os.path.isfile(os.path.join(folder, n))]
     check("F1", not bad1, f"not a listed symbol (or not a plain file): {bad1}")
     schema = getattr(BF, "SCHEMA", {}) if BF else {}
-    caps = getattr(BF, "CAPS", {}) if BF else {}                # r206 (BOXF.8): the cap roster
+    caps = getattr(BF, "COUNTS", {}) if BF else {}              # r206 (BOXF.8) CAPS / r207 (BOXF.9) COUNTS: the count roster
     bad2, bad3, bad4, bad5, bad6 = [], [], [], [], []
     for n in names:
         try:
@@ -161,7 +168,7 @@ def main():
                 continue
             k, v = m.group(1), m.group(2)
             if k in caps and k not in schema:                   # r206: a cap line - F4 / F5 only (no default to restate)
-                if BF.cap_value(v, caps[k]) is None:
+                if BF.count_value(v, caps[k]) is None:
                     bad4.append(f"{n}:{i} {k}={v} (a whole number of contracts >= {caps[k].minimum})")
                 if k in seen:
                     bad5.append(f"{n}:{i} {k}")
@@ -231,6 +238,7 @@ def main():
                 r_dup = BF.load("QQQ", path=put("RD", "park = off\npark = off\n"))
                 r_pap = BF.load("QQQ", path=put("RP", "park = paper_only\n"))
                 r_ogap = BF.load("QQQ", path=put("RG", "ogap = on\n"))
+                r_rpap = BF.load("QQQ", path=put("RR", "runaway = paper_only\n"))   # r207 (BOXF.9)
                 checks.update({
                     "park missing": r_miss.values.get("park") == "on" and not r_miss.problems,
                     "park off": (r_off.values.get("park") == "off" and not r_off.problems
@@ -239,7 +247,10 @@ def main():
                     "park duplicate": r_dup.values.get("park") == "off" and "duplicate" in " ".join(r_dup.problems),
                     "park paper_only": (r_pap.values.get("park") == "paper_only" and not r_pap.problems   # r161
                                         and r_pap.differs == ("park(paper_only, default on)",)
-                                        and " · park=paper_only · " in BF.start_line(r_pap, "c")),
+                                        and " · park=paper_only runaway=on · " in BF.start_line(r_pap, "c")),   # r207
+                    "runaway paper_only": (r_rpap.values == {"park": "on", "runaway": "paper_only"}           # r207
+                                           and not r_rpap.problems
+                                           and r_rpap.differs == ("runaway(paper_only, default on)",)),
                     "stray ogap": (r_ogap.values.get("park") == "on"
                                    and "unknown key 'ogap'" in " ".join(r_ogap.problems)),
                 })
@@ -259,7 +270,8 @@ def main():
 
     # ── F8 one reader ───────────────────────────────────────────────────────
     # r206 (BOXF.8): check_box_flag_park_cap reads a scratch COPY of the folder to run this gate's own F3 / F4 rules on it
-    allowed8 = {"utils/box_flags.py", "tests/check_box_flags.py", "tests/check_box_flag_park_cap.py"}
+    allowed8 = {"utils/box_flags.py", "tests/check_box_flags.py", "tests/check_box_flag_park_cap.py",
+                "tests/check_box_flag_runaway.py"}                      # r207 (BOXF.9): the same scratch-copy use
     bad8 = []
     for rel in _code_files():
         if rel in allowed8:
@@ -430,8 +442,8 @@ def main():
             r = subprocess.run([sys.executable, "-I", tool, "--json", "--symbol", "QQQ", "--symbol", "SPX"],
                                capture_output=True, text=True, timeout=60, env=env, cwd=_TD)
             doc = json.loads(r.stdout)
-            mine = {b["symbol"]: (b["values"], b.get("caps")) for b in doc["boxes"]}
-            want = {s: (dict(BF.load(s).values), dict(BF.load(s).caps)) for s in ("QQQ", "SPX")}   # r206: + caps
+            mine = {b["symbol"]: (b["values"], b.get("counts")) for b in doc["boxes"]}
+            want = {s: (dict(BF.load(s).values), dict(BF.load(s).counts)) for s in ("QQQ", "SPX")}   # r207: counts
             tsrc = open(tool, encoding="utf-8").read()
             ok11 = (r.returncode == 0 and mine == want and doc["schema_version"] == BF.SCHEMA_VERSION
                     and set(doc["schema"]) == set(BF.SCHEMA) and "environ" not in tsrc and "getenv" not in tsrc)
@@ -449,10 +461,29 @@ def main():
             row_ok = pk is not None and (pk.key, pk.setup, tuple(pk.allowed), pk.default) == ("park", "PARK",
                                                                                              ("on", "off", "paper_only"), "on")
             flag = getattr(PS, "FLAG", "flag")
+            # r207 (BOXF.9): a SWITCHED row (its own switch, default active - Runaway's OT_RUNAWAY) may carry a lane
+            # key whose default is on (the switch's own default: still one copy); every other row is FLAG
+            def _row_ok(k, r):
+                t = PS.TABLE.get(r.setup, ("", "", ""))
+                return r.key == k and (t[1] == flag or (t[0] and t[1] == PS.ACTIVE and r.default == "on"))
             bad12 = [f"{k} -> {r.setup}: TABLE {PS.TABLE.get(r.setup)}" for k, r in BF.SCHEMA.items()
-                     if r.key != k or PS.TABLE.get(r.setup, ("", "", ""))[1] != flag]
-            ok12 = row_ok and not bad12
-            d12 = f"park={pk} not-flag rows={bad12}"
+                     if not _row_ok(k, r)]
+            ra = BF.SCHEMA.get("runaway")
+            ra_ok = ra is not None and (ra.key, ra.setup, tuple(ra.allowed), ra.default) == (
+                "runaway", "RunawayContinuation", ("on", "off", "paper_only"), "on")
+            _saved = dict(BF._EFFECTIVE)
+            try:                                                # the switched row reads its lane first
+                st = {}
+                for v in ("off", "paper_only", "on"):
+                    BF.reset()
+                    BF._EFFECTIVE["flags"] = BF.Flags("SPX", "x", "0", "ok", {"park": "on", "runaway": v})
+                    st[v] = PS.state("RunawayContinuation")
+            finally:
+                BF.reset()
+                BF._EFFECTIVE.update(_saved)
+            lane_first = st == {"off": "dormant", "paper_only": "active", "on": "active"}
+            ok12 = row_ok and not bad12 and ra_ok and lane_first
+            d12 = f"park={pk} runaway={ra} rows not flag/switched={bad12} lane_first={st}"
         except Exception as exc:                                # noqa: BLE001
             d12 = f"{type(exc).__name__}: {exc}"
     check("F12", ok12, d12)

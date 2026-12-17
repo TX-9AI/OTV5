@@ -1,5 +1,7 @@
 # ROUTING.md — which engine takes every order: paper or live
 
+**`ROUTING.md` v5.2 · 2026-12-17 · r207 (BOXF.9) — Runaway gets its own lane key, `runaway` (RunawayContinuation; on | off | paper_only, default on): `runaway = paper_only` walls Runaway on a live box exactly as `park = paper_only` walls PARK (no box file sets it yet). Contract COUNTS (`park_contracts`, `runaway_contracts`) are order sizes, never lanes: no route changes.**
+
 **`ROUTING.md` v5.1 · 2026-11-26 · r166 (PARK.6) — the order table's floor row names PARK's X1 underlying stop (`park_stop`): a stop, so the r139 escalation on a cash box, the mark on a paper box and on the wall. No route changes.**
 
 **`ROUTING.md` v5.0 · 2026-11-26 · r161 (LANE.1) — new. The operator, 2026-11-25: "There should be a clean routing map between paper orders & live orders that is cleanly separated"; "I want park paperwalled until we enable it on the cash side, which is potentially January, if ever"; "Be deliberate. We should be able to switch between paper & live anytime we are fielding a new strategy for a few weeks." The decision lives in ONE function, `execution/order_router.py`; this page is its map, and `tests/check_order_routing.py` holds the code to the table in section 1.**
@@ -32,7 +34,7 @@ No other module decides paper versus live for a setup. Box-mode reads that remai
 - On a **paper box** `PAPER` is the box's own paper engines, and `paper_only` is `on` byte for byte (`tests/check_park_paper_wall.py` W7).
 - On a **live box** `PAPER` is **the paper wall** (`execution/paper_wall.py`): `PaperWallEntry` (a paper `EntryEngine`) and `PaperWallBook` (a paper `PositionManager` with its own paper `ExitEngine`).
 - `order_router.PAPER_ALWAYS` = `OGAP` (no flag key; retired r153, never asked; an open OGAP row still closes paper).
-- A setup with no schema key reads `on` (Runaway today).
+- A setup with no schema key reads `on`. (r207: Runaway now has its key, `runaway`, default `on`, so nothing routes differently until a box file says otherwise.)
 
 ## 2. Every order type: engine, and what sees it
 
@@ -75,7 +77,7 @@ Gate: `tests/check_park_paper_wall.py` W9.
 
 ## 4. Switching a setup between paper and live
 
-1. **One line** in `deploy/box_flags/<SYM>`: `park = paper_only` (walled on a live box), `park = on` (the box's account; cash on a live box), or `park = off`. A comment line quotes the operator's words. Default `on` needs no line (a line restating the default is refused, `check_box_flags` F6).
+1. **One line** in `deploy/box_flags/<SYM>`: `park = paper_only` (walled on a live box), `park = on` (the box's account; cash on a live box), or `park = off`; for Runaway the same with `runaway` (r207). A comment line quotes the operator's words. Default `on` needs no line (a line restating the default is refused, `check_box_flags` F6).
 2. **A land** (the lander, with the operator's yes): git is the audit trail; `tests/check_box_flags.py` refuses a bad value, a duplicate or an unknown key.
 3. **A fleet bake**: the box reads its file **once at start** (`[flags]` line: the value, the file's sha256, the commit); the change takes effect at the next start (the 09:15 wake or a restart). An open position finishes in its own lane (section 3).
 
