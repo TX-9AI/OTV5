@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """
-tests/check_paper_strict.py  v5.4
+tests/check_paper_strict.py  v5.5
+v5.5  2026-12-16  OTV5 r203 (PAPER.4) — RE-POINTED TO THE LIQUID-CHAIN MODEL, NONE DROPPED (paper_fill v5.3: a paper close
+      fills no later than its 3rd post, at that post's price; the operator 2026-12-16). P2a: on the static 1.00 / 1.20
+      book posts 1 and 2 at 1.10 stay unfilled (filled = 0) and post 3 fills at 1.10 ("liquid-chain"); was: never
+      confirmed. P5d: paper posts live's prices order for order up to its fill, and fills as live wherever live fills
+      within two posts; where live is still unfilled at its 3rd post, paper fills that post at its own price or better
+      (was: misses as live). Entries (P1, P3, P5c) are unchanged.
 v5.4  2026-12-12  OTV5 r192 (REC.3; record only) — P4a RE-PINS EntryEngine._suspect_booking (its closure hands the
       guard's fill ids to _book_fill) and execution/order_guard.py (_book_order puts the order's fill ids on the
       booking). Every price, order, poll, cancel and return is unchanged (tests/check_record_fills.py F6).
@@ -282,10 +288,11 @@ def p2():
     rec = H.record()
     res = paper_close(rec, "runaway_fizzle: x", [(0, 1.00, 1.20)])
     rows = rows_since(m0)
-    check("P2a a paper SELL at 1.10 on a static 1.00 / 1.20 book is NOT confirmed (the position stays open); every "
-          "order posted 1.10, filled = 0",
-          res and not res[-1].confirmed and len(rows) >= 2
-          and all(x["posted"] == 1.10 and x["filled"] == 0 and x["kind"] == "exit" for x in rows),
+    check("P2a a paper SELL at 1.10 on a static 1.00 / 1.20 book: posts 1 and 2 are NOT filled (filled = 0); r203 "
+          "(PAPER.4) post 3 fills at its posted 1.10 (liquid-chain model)",
+          res and res[-1].confirmed and res[-1].fill_price == 1.10 and "liquid-chain" in str(res[-1].detail)
+          and len(rows) == 3 and all(x["posted"] == 1.10 and x["kind"] == "exit" for x in rows)
+          and [x["filled"] for x in rows] == [0, 0, 1],
           f"{[(r.confirmed, r.detail) for r in res]} rows {[(x['posted'], x['filled']) for x in rows]}")
     setup(H.EXIT_ET)
     rec = H.record()
@@ -487,9 +494,15 @@ def p5():
         lp = H.posts(lb)
         pf = (pres[-1].confirmed, pres[-1].fill_price)
         lf = (lres[-1].confirmed, lres[-1].fill_price)
-        if pp != lp or pf != lf:
+        live_early = lf[0] and len(lp) <= 2                     # live filled at its 1st or 2nd post
+        if live_early:
+            ok = pp == lp and pf == lf
+        else:                                                   # r203: paper fills its 3rd post at its price or better
+            ok = (len(pp) == 3 and pp == lp[:3] and pf[0] and pf[1] is not None and pf[1] >= pp[2] - 1e-9)
+        if not ok:
             bad.append((name, pp, pf, lp, lf))
-    check("P5d closes: on every tape paper posts live's prices and fills / misses as live (static, rising bid, "
+    check("P5d closes: on every tape paper posts live's prices order for order and fills as live where live fills within "
+          "two posts; r203 (PAPER.4) otherwise paper fills its 3rd post at that price or better (static, rising bid, "
           "one-tick, falling)", not bad, f"{bad}")
 
 

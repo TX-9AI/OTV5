@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-tests/check_exit_latch.py  v5.0
+tests/check_exit_latch.py  v5.1
+v5.1  2026-12-16  OTV5 r203 (PAPER.4) — THE RIG PINS THE STRICT PAPER CLOSE: PF.FORCED_KINDS = frozenset() at import (the
+      r178 / r181 precedent: a check that uses the paper engine as a harness pins the model its scenario needs - a close
+      that stays unfilled across ticks). paper_fill v5.3 fills a paper close at its 3rd post, which would end every latch
+      scenario on tick 1; the latch logic under test is unchanged. Also covers tests/check_fizzle_floor_label (imports
+      this rig). The liquid-chain model itself is tests/check_paper_liquid.
 v5.0  2026-12-11  OTV5 r189 (EXIT.8) — new. A FIRED EXIT STAYS WORKING UNTIL IT FILLS.
 
   THE DEFECT (OTV5 r187 cd79a9a; 12-10 CVX d4d288e4, reviews/studies/CVX_1210_FORENSIC): runaway_thesis_dead fired at
@@ -66,6 +71,7 @@ except SystemExit:
     sys.exit(2)
 XE, TL, MO = H.XE, H.TL, H.MO
 from execution import paper_fill as PF                          # noqa: E402
+PF.FORCED_KINDS = frozenset()   # r203 (PAPER.4): the rig's closes must stay unfilled across ticks (strict touch only)
 import execution.position_manager as PM                         # noqa: E402
 import strategy.management as MG                                # noqa: E402
 

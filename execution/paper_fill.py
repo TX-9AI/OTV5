@@ -1,5 +1,21 @@
 """
-execution/paper_fill.py  v5.2
+execution/paper_fill.py  v5.3
+v5.3  2026-12-16  OTV5 r203 (PAPER.4) — A PAPER CLOSE FILLS NO LATER THAN ITS 3rd POST, AT THAT POST'S OWN PRICE (the
+      liquid-chain model). The operator, 2026-12-16: "These chains are liquid... It probably would've closed on the very
+      first mark posting... I guarantee we would probably get it by the second or the third. There's no way we would
+      chase it all the way to the bid." / "I don't want inflated results, but I don't want inherently bad ones
+      either." 12-15 GOOGL 4430d048: the close posted 108 mark orders over five minutes (2.33 / 2.37 / 2.37 / ... /
+      2.09) and the strict touch test filled it at 2.09, near the bid; 12-10 CVX posted 1,869. Evidence for EXITS ONLY
+      (LIVE_PAPER_GAP_20261204: live closes on wide quotes filled within ~3 posts and ~30 s, while live ENTRIES did
+      miss and arrive late - the reason r181 exists), so ENTRIES ARE UNCHANGED. THE SPLIT: FORCED_POST = 3 and
+      FORCED_KINDS = {"exit"} (module constants, no config / env / configure.sh key); forced(kind, post_n) is the one
+      test; rest(..., post_n=, kind=) applies it. A close's posts 1 and 2 keep the touch test exactly; its post 3 (and
+      any later) rests one read (LIVE_FILL_POLL_SECONDS, the normal paper latency): a quote that reaches it there, or
+      the previous order's cancel race, fills by the touch rule as before (never worse than posted, possibly better);
+      otherwise it fills AT ITS POSTED PRICE, seconds = that read, rule "liquid_chain_post3", detail "paper fill at
+      post <n> @ <price> (liquid-chain model; ...)". Never worse than posted: the forced price IS the posted price.
+      post_n is the caller's count of posts for one close (exit_engine counts per position across passes). An entry
+      passes no kind and never forces. Adding entries later = adding "entry" to FORCED_KINDS (and a count there).
 v5.2  2026-12-10  OTV5 r186 (PAPER.2) — A MARKETABLE PAPER ORDER FILLS AT THE MARKET, NOT AT ITS LIMIT. r185's one-shot
       entry posts the predicted arrival ask plus a q90 cushion, so its limit is usually ABOVE the ask; v5.1 booked the
       fill at the posted limit, overstating cost (12-10: QQQ limit 2.40 vs ask 2.33 at the fill, UNH 3.90 vs 3.70, TSLA
@@ -24,7 +40,7 @@ v5.0  2026-12-04  OTV5 r181 (PAPER.1) — new. PAPER FILLS ONLY WHEN THE MARKET 
       because paper filled every order at once at its own price (LIVE_PAPER_GAP_20261204). r178 (MARK.2) made paper
       book the PRICE live posts; this makes paper fill only when the market actually trades through that price.
 
-THE RULE (every paper order: entries and exits, every strategy, single leg):
+THE RULE (every paper order: entries and exits, every strategy, single leg; r203: a close's 3rd post - below):
   * a BUY posted at P fills only when an ASK <= P is seen at or after the post; a SELL posted at P fills only when a
     BID >= P is seen at or after the post - strict_fills(). v5.2 (r186): the fill price is that triggering quote's
     ask (buy) / bid (sell), capped at P - fill_price(): min(P, ask) / max(P, bid). (v5.0 / v5.1 booked P itself.)
@@ -45,6 +61,11 @@ THE RULE (every paper order: entries and exits, every strategy, single leg):
   * NOT MODELLED, stated plainly: partial fills (a paper order fills whole or not at all), queue position (a buy
     resting AT the bid is not filled by a seller hitting it - only the ask reaching it fills it) and size at the touch.
     The end-of-day 15:55 cross (EOD.1, the operator's 2026-09-26 paper rule) still books its mark / settled best case.
+  * r203 (PAPER.4) THE LIQUID-CHAIN MODEL, EXITS ONLY: a paper close's posts 1 and 2 take the rule above unchanged; its
+    3rd post (FORCED_POST, counted per position across passes by exit_engine) fills on its first read: by the touch if a
+    quote reaches it (or post 2 filled in its cancel race), else AT ITS OWN POSTED PRICE (never worse), seconds = that
+    read (LIVE_FILL_POLL_SECONDS after the post). paper_orders has no rule column: the rule is in detail ("paper fill
+    at post 3 @ ... (liquid-chain model; ...)" vs "paper strict fill @ ..."). Entries are untouched (no kind passed).
 
 RECORD (so the scoreboard can show the paper fill rate): one trades.db paper_orders row per paper order -
 database/trade_logger.log_paper_order: posted price, the quote at the post (bid / ask / why), filled 0 / 1, seconds
@@ -76,6 +97,22 @@ STRICT_EPS = 1e-9                 # float tolerance on the price comparison (pri
 # mark_order.PLAN_MODULE = {} pins the ladder); entry_engine._paper_fill_instant / the old simulated close then run.
 INSTANT = False
 PAPER_KEY_PREFIX = "PAPER:"       # a paper ladder walk's ladder_registry key never collides with a live walk's
+# r203 (PAPER.4) THE LIQUID-CHAIN MODEL: a paper order of a FORCED_KINDS kind fills no later than its FORCED_POST-th post,
+# at that post's own price. Exits only (the operator's 2026-12-16 ruling, scoped to closes the same day). No config, env
+# or configure.sh key: a fill model, not a dial.
+FORCED_POST = 3
+FORCED_KINDS = frozenset({"exit"})
+RULE_TOUCH = "touch"
+RULE_FORCED = "liquid_chain_post3"
+
+
+def forced(kind, post_n) -> bool:
+    """r203 (PAPER.4): True when this post of this kind fills at its own price if no quote reaches it on its first read -
+    kind in FORCED_KINDS (exits) and post_n >= FORCED_POST. Unreadable post_n / any other kind: False (the touch test)."""
+    try:
+        return str(kind or "") in FORCED_KINDS and post_n is not None and int(post_n) >= FORCED_POST
+    except (TypeError, ValueError):
+        return False
 
 _WARNED: set = set()
 
@@ -196,6 +233,18 @@ def _filled(side, posted, t_post, ts, b, a, how) -> SimpleNamespace:
     px = fill_price(side, posted, b, a)
     return SimpleNamespace(filled=True, seconds=round(max(0.0, float(ts) - float(t_post)), 3), fill_bid=b, fill_ask=a,
                            fill_price=px, detail=f"paper strict fill @ {px:.2f} (limit {float(posted):.2f}; {how})",
+                           t_post=t_post, window=None, prior_hit=None, rule=RULE_TOUCH)
+
+
+def _forced_fill(posted, t_post, ts, b, a, post_n) -> SimpleNamespace:
+    """r203 (PAPER.4): the liquid-chain fill of post `post_n` - AT THE POSTED PRICE (never worse), at `ts` (its first
+    read). fill_bid / fill_ask: the newest quote seen (else the quote at the post), for the record."""
+    p = float(posted)
+    return SimpleNamespace(filled=True, seconds=round(max(0.0, float(ts) - float(t_post)), 3), fill_bid=b, fill_ask=a,
+                           fill_price=p, rule=RULE_FORCED,
+                           detail=(f"paper fill at post {int(post_n)} @ {p:.2f} (liquid-chain model; no quote reached "
+                                   f"it in {max(0.0, float(ts) - float(t_post)):.1f} s; quote {float(b or 0):.2f} / "
+                                   f"{float(a or 0):.2f})"),
                            t_post=t_post, window=None, prior_hit=None)
 
 
@@ -223,7 +272,7 @@ def settle(window, clock=None, wait: bool = True, db_path: Optional[str] = None)
 def rest(side: str, posted: float, quote_at_post: Tuple[float, float], deadline_s: float,
          streamer_symbol: str = "", clock=None, reread: Optional[Callable[[], Optional[Tuple[float, float]]]] = None,
          db_path: Optional[str] = None, touch: Optional[Callable[[], None]] = None,
-         prior=None) -> SimpleNamespace:
+         prior=None, post_n: Optional[int] = None, kind: Optional[str] = None) -> SimpleNamespace:
     """Rest ONE paper order on live's clock and say whether the market reached it.
 
     Live's grid (order_confirm.confirm_order_fill / the close's poll loop): read at the post, then every
@@ -237,7 +286,11 @@ def rest(side: str, posted: float, quote_at_post: Tuple[float, float], deadline_
     Returns SimpleNamespace(filled, seconds, fill_bid, fill_ask, detail, t_post, window, prior_hit) and, on a fill,
     fill_price (v5.2: min(posted, ask) for a buy / max(posted, bid) for a sell, of the triggering quote). `clock` supplies
     monotonic / time / sleep (the calling engine's `time`, so a test's fake clock drives both); `reread` is the
-    current quote when the contract has no streamer symbol (each read sees it as a quote arriving at that instant)."""
+    current quote when the contract has no streamer symbol (each read sees it as a quote arriving at that instant).
+
+    r203 (PAPER.4): post_n / kind - when forced(kind, post_n) (a close's 3rd post or later), the FIRST read decides: the
+    previous order's cancel race and a touch fill as always, else the liquid-chain fill at the posted price
+    (_forced_fill, rule "liquid_chain_post3"). Without them (every entry) nothing changes."""
     clk = clock if clock is not None else _time
     poll = _poll_s() or 0.5                                    # a 0 s grid would spin; live's is 2 s
     t_post = float(clk.time())
@@ -272,6 +325,9 @@ def rest(side: str, posted: float, quote_at_post: Tuple[float, float], deadline_
         if hit is not None:
             return _filled(side, posted, t_post, hit[0], hit[1], hit[2],
                            f"the market reached it: {hit[1]:.2f} / {hit[2]:.2f}")
+        if forced(kind, post_n):                               # r203 (PAPER.4): the liquid-chain fill, at the posted price
+            last = max(qs, key=lambda r: float(r[0])) if qs else (now, b0, a0)
+            return _forced_fill(posted, t_post, now, last[1], last[2], post_n)
         if float(clk.monotonic()) >= deadline:
             break
     t_cancel = float(clk.time())                               # cancelled here and read dead at once, as live

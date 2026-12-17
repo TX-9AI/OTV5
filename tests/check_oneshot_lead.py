@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-tests/check_oneshot_lead.py  v5.5
+tests/check_oneshot_lead.py  v5.6
+v5.6  2026-12-16  OTV5 r203 (PAPER.4) — O13j's version pin follows paper_fill to v5.3 (the liquid-chain close); its
+      content pins are unchanged.
 v5.5  2026-12-15  OTV5 r199 — TEST CLOCK ONLY: setup() pins the fake clock's epoch (CLOCK.base) to the scenario's ET start,
       as now_et() already was. It was the real wall clock, so O5c went red whenever the suite ran inside the open bump
       (09:30-09:45 ET real time: the bump widened the limit past the RAN tape). No assertion changed or dropped.
@@ -624,7 +626,7 @@ def o13():
           "return r.limit, r.oid, r.contracts" not in ee and "net_price=r.limit" not in ee
           and "return float(o.limit), o.oid" not in ee and "return o.fill_price, r.oid, r.contracts" in ee
           and "fill_price=float(o.posted)" not in xe and "fill_price=px" in xe
-          and '"posted": float(posted)' in pf and "execution/paper_fill.py  v5.2" in pf)
+          and '"posted": float(posted)' in pf and "execution/paper_fill.py  v5.3" in pf)
 
 
 # ── O14 ── (r187 LEAD.3: a resting fill is booked within one ~2 s observer slice, not the 15 s tick)

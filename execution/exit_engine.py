@@ -1,5 +1,13 @@
 """
-execution/exit_engine.py  v5.42
+execution/exit_engine.py  v5.43
+v5.43  2026-12-16  OTV5 r203 (PAPER.4; PAPER ONLY) — A PAPER CLOSE FILLS NO LATER THAN ITS 3rd POST, AT THAT POST'S PRICE
+      (paper_fill v5.3, the liquid-chain model; the operator 2026-12-16: "I guarantee we would probably get it by the
+      second or the third. There's no way we would chase it all the way to the bid."). _paper_close_strict counts its
+      posts per position across passes (record["_paper_close_posts"], in memory, cleared when the close books; a
+      restart starts the count again) and hands each to paper_fill.rest as post_n with kind "exit": posts 1 and 2 keep
+      the touch test; post 3 fills on its first read at its posted price unless a quote reaches it first. The FillResult
+      detail reads "paper liquid-chain fill: ..." for that rule. Live closes are byte-identical (check_paper_liquid L6:
+      the r179-pinned live digests plus every other ExitEngine method but _paper_close_strict).
 v5.42  2026-12-15  OTV5 r200 (LOG.7 (c); label only; REC-20261214-2) — A FLOOR EXIT THAT FINISHES A LATCHED FIZZLE BOOKS
       THE FIZZLE'S REASON. 12-14 GOOGL 25f428e0: runaway_fizzle fired and latched (r189), its mark closes missed, then the
       -35% floor fired and its close filled - the row read "runaway_floor_35 pnl=-36.4%", so the fizzle's exits were
@@ -5698,7 +5706,8 @@ class ExitEngine:
     def _paper_close_strict(self, record: TradeRecord, reason: str, mark_price: Optional[float]) -> FillResult:
         """r181 (PAPER.1) — post at live's price, rest on live's clock, fill only when the market reaches the price
         (execution/paper_fill). A mark plan re-posts at once inside this pass under _mark_close_loop's limits; a ladder
-        plan posts one order per pass. Unfilled: confirmed=False, the position stays open. Never posts on a stale quote."""
+        plan posts one order per pass. Unfilled: confirmed=False, the position stays open. Never posts on a stale quote.
+        r203 (PAPER.4): the close's 3rd post (counted across passes) fills at its posted price unless touched first."""
         tid = str(record.get("trade_id", ""))[:8]
         side = "buy" if record.get("is_short_position") else "sell"
         mk = self._mark_priced(record)
@@ -5729,10 +5738,14 @@ class ExitEngine:
         def _booked(o, outcome):
             _row(o, outcome)
             self._exit_walk_done(record)
+            record.pop("_paper_close_posts", None)              # r203 (PAPER.4): the close is done
             px = float(getattr(outcome, "fill_price", None) or o.posted)   # r186: the touch, capped at the limit
+            _rule = getattr(outcome, "rule", _PF.RULE_TOUCH)
             logger.info(f"[PAPER] close {tid} filled @ {px:.2f} (limit {o.posted:.2f}), {outcome.seconds:.1f} s "
                         f"after its post ({outcome.detail})")
-            return FillResult(confirmed=True, fill_price=px, detail=f"paper strict fill: {outcome.detail}")
+            return FillResult(confirmed=True, fill_price=px,
+                              detail=(f"paper liquid-chain fill: {outcome.detail}" if _rule == _PF.RULE_FORCED
+                                      else f"paper strict fill: {outcome.detail}"))
 
         def _missed(detail):
             """The pass ends unfilled: the last order's cancel race is settled first (it may have filled)."""
@@ -5767,11 +5780,15 @@ class ExitEngine:
                                   deadline=(0.0 if crossing else deadline),
                                   oid=f"PAPER-{uuid.uuid4().hex[:8].upper()}", window=None, out=None)
             record["_exit_last_limit"] = posted
+            post_n = int(record.get("_paper_close_posts") or 0) + 1     # r203 (PAPER.4): this close's posts, all passes
+            record["_paper_close_posts"] = post_n
             logger.info(f"[PAPER] single CLOSE {tid} {side.upper()} @ {posted:.2f} — {why} (bid {qb:.2f} / ask "
-                        f"{qa:.2f})" + (f" [order {n} of this pass]" if n > 1 else ""))
+                        f"{qa:.2f})" + (f" [order {n} of this pass]" if n > 1 else "")
+                        + (f" [post {post_n} of this close: fills at its price unless touched first (liquid-chain "
+                           f"model)]" if _PF.forced("exit", post_n) else ""))
             out = _PF.rest(side, posted, (qb, qa), cur.deadline, streamer_symbol=sym, clock=time,
                            reread=lambda: self._exit_quote(record), touch=lambda: _hb_touch("paper close"),
-                           prior=pending.window if pending is not None else None)
+                           prior=pending.window if pending is not None else None, post_n=post_n, kind="exit")
             if pending is not None:
                 ph = out.prior_hit or _PF.settle(pending.window, time, wait=True)
                 if ph is not None:      # live filled the last order in its cancel race: this one was never posted
