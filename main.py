@@ -1,5 +1,16 @@
 """
-main.py  v5.56
+main.py  v5.57
+v5.57  2026-12-16  OTV5 r204 (BLIND.3; alert only; REC-20261216-6) — THE PRE-OPEN BLINDNESS RECORD IS CLEARED AT
+      THE RTH SESSION RESET. 2026-12-16 (and 12-14) CVX: the 09:15:30 pre-open observation pass read the store before
+      candle-feed's first heartbeat and left record_blindness("HEARTBEAT_STALE", ...); nothing reads or clears that record
+      outside RTH (_check_blindness runs only in the RTH branch, and a successful read never clears it), so the 09:30
+      tick's latch opened its episode on a 15-minute-old record and paged "BOT IS BLIND | CVX | HEARTBEAT_STALE on 1m".
+      handle_session_reset's once-a-day block now calls clear_blindness() (one INFO line naming the record it dropped,
+      when there was one) before the tick's _check_blindness reads it; the first RTH tick starts from a clean slate and
+      every later fetch records exactly as before. A feed that is really down at the open records HEARTBEAT_STALE again
+      on the first RTH tick's own reads and pages on the same latch (3 ticks, 45 s), one tick later than a stale record
+      would have started it. With data/market_data v5.2 (BARS_STALE waits for the session's first trade). No entry,
+      exit, order or sizing change.
 v5.56  2026-12-15  OTV5 r201 (ORP.4; REC-20261215-3) — THE OPENING RANGE IS THE FIVE 1m BARS; THE 09:30 5m BAR IS ONLY THEIR
       BACKUP; NO MISMATCH EVER HOLDS A BOX OUT. 2026-12-15 QQQ sat out the whole session ("opening range not established
       yet", 09:35:05-16:06:51 ET) because its 09:30 5m bar (L 636.17) and its five 1m bars (L 636.15) disagreed by two
@@ -6143,11 +6154,32 @@ def _rnd4(v):
 
 
 
+def _blind_reset_at_open() -> Optional[str]:
+    """r204 (BLIND.3; REC-20261216-6) — drop the blindness record left by the PRE-OPEN passes, once, at the RTH session
+    reset (handle_session_reset's once-a-day block, which runs before the tick's _check_blindness). Outside RTH nothing
+    reads or clears that record, so a 09:15 read before candle-feed's first heartbeat (CVX 2026-12-16: HEARTBEAT_STALE
+    at 09:15:30) became the 09:30 latch's first blind tick and paged. -> the dropped record's cause, or None. Logs one
+    INFO line when it drops one. Never raises; touches nothing but market_data's record."""
+    try:
+        rec = last_blindness()
+        clear_blindness()
+        if rec:
+            cause = str(rec.get("cause", "?"))
+            age = max(0.0, time.time() - float(rec.get("at") or time.time()))
+            logger.info("[blind] RTH open - cleared the pre-open blindness record (%s on %s, %.0fs old); the latch "
+                        "reads this session's own fetches only", cause, rec.get("timeframe", "?"), age)
+            return cause
+    except Exception as exc:                                    # noqa: BLE001
+        logger.debug("pre-open blindness reset skipped: %s", exc)
+    return None
+
+
 def handle_session_reset(state: BotState):
     """Reset session-level state at the start of each RTH day."""
     if not state.session_reset_done:
         logger.info("RTH open — resetting session state")
         get_risk_manager().reset_session()
+        _blind_reset_at_open()                    # r204 (BLIND.3): the pre-open record never reaches the RTH latch
         state.session_reset_done = True
         state.orb_reset_done     = False
         state.orb_range_established_today = False

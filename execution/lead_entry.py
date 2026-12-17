@@ -1,5 +1,18 @@
 """
-execution/lead_entry.py  v5.2
+execution/lead_entry.py  v5.3
+v5.3  2026-12-16  OTV5 r204 (ENTRY.9 A; the operator 2026-12-16: "Get a fucking fresh quote to align with our trigger.") —
+      A RUNAWAY FIRE WHOSE STREAMED QUOTE IS NOT FRESH TAKES A FRESH ONE AT THAT MOMENT: one TastyTrade REST market-data
+      read of the contract (GET /market-data/Equity Option/`occ` - the SDK's get_market_data, the call the bot already
+      makes for the underlying every minute in data/market_data.fetch_quote), bounded by REST_QUOTE_TIMEOUT_S 1.0 s; the
+      fire posts off it in the same tick. 12-16 UNH 09:41:05: the 340C's own newest streamed quote was 4.7 s old
+      (QUOTE_HARD_CAP_S 3 s) and the fire posted nothing. The stream does resend UNCHANGED quotes (UNH 12-16, four
+      strikes: 74-84% of consecutive quote events are identical, on a ~1.5 s lattice), so a 4.7 s silence is a gap in
+      delivery, not "no change" - the age test stands and the answer is a snapshot, not a wait. NEW REST_QUOTE_STRATEGIES
+      ("RunawayContinuation"), REST_QUOTE_TIMEOUT_S, rest_quote(occ) -> (bid, ask, latency) or (None, why), and
+      snapshot_book(): the stored book (its greeks and the underlying) with the REST bid / ask received NOW (q_rx = known =
+      the reply time, u_at_q = the newest underlying) - a crossed, locked, zero-ask or missing reply is refused. No reply
+      within 1 s -> no post this tick (the fire is not spent). fresh(), FRESH_WAIT_S, QUOTE_HARD_CAP_S and every other
+      caller (PARK, RAN) are unchanged.
 v5.2  2026-12-11  OTV5 r188 (LEAD.4) — THE HYBRID ONE-SHOT: r185 ON TIGHT QUOTES, THE PRICE MAP + TAPE SPEED x QUOTE WIDTH
       ON WIDER ONES; NEVER THE ASK ON A WIDE QUOTE. The operator, 2026-12-10: "Bidding the ask on a wide quote is wholly
       unacceptable. That's not even a fitted solution--it's ass." / "Lead it based on the speed of the tape & the width
@@ -67,6 +80,7 @@ CUSHION_MIN, CUSHION_MAX, SPEED_FULL, VELOCITY_GAIN, ATR_WINDOW_S, CAP_AT_ASK_TI
 from __future__ import annotations
 
 import logging
+import time
 import sqlite3
 from types import SimpleNamespace
 from typing import Optional
@@ -77,6 +91,8 @@ MAX_QUOTE_AGE_S = 0.5        # the operator's spec: never price an entry on a qu
 QUOTE_HARD_CAP_S = 3.0       # backstop: the contract's own newest receipt (upstream lattice ~1.5 s)
 FRESH_WAIT_S = 1.0           # how long to wait for a fresh quote (4 marks writes at 0.25 s), then post nothing
 FRESH_POLL_S = 0.05          # re-read step while waiting (local sqlite read)
+REST_QUOTE_STRATEGIES = ("RunawayContinuation",)   # r204 (ENTRY.9 A): a stale stream -> one REST snapshot at the fire
+REST_QUOTE_TIMEOUT_S = 1.0   # r204: the snapshot's bound; no reply inside it -> no post this tick (not spent)
 ORDER_LATENCY_S = 2.0        # post -> book L: no recorded post->ack on a paper week, so the 2 s paper value
 VELOCITY_GAIN = 1.0          # r188: THE MAP's underlying at arrival = the newest underlying at send + this x v x L (the
                              # operator: "map out a properly led quote"); 0.0 = L-64's LM1 exactly (the underlying at
@@ -286,6 +302,52 @@ def fresh(book, now: float):
     if a > MAX_QUOTE_AGE_S:
         return False, f"quote {a:.2f} s old (over {MAX_QUOTE_AGE_S:.2f} s; store current to {float(now) - book.known:.2f} s ago)"
     return True, f"quote {a:.2f} s old (received {own:.2f} s ago)"
+
+
+def rest_quote(occ: str, timeout_s: float = None):
+    """r204 (ENTRY.9 A) - ONE TastyTrade REST market-data read of an equity option: ((bid, ask), latency_s) or (None, why).
+    The SDK's get_market_data on the bot's OPEN session (never a login) and loop (data/tasty_client), bounded by REST_QUOTE_TIMEOUT_S; a
+    timeout cancels the request. A crossed / locked / zero-ask / missing quote is refused. Never raises."""
+    import asyncio
+    t0 = time.time()
+    fut = None
+    try:
+        from tastytrade.market_data import get_market_data
+        from tastytrade.order import InstrumentType
+        from data import tasty_client as _tc
+        session = _tc._session                                  # the bot's OPEN session only: never a login here
+        if session is None:
+            return None, "no TastyTrade session open (no REST snapshot)"
+        get_loop = _tc.get_loop
+        fut = asyncio.run_coroutine_threadsafe(get_market_data(session, str(occ), InstrumentType.EQUITY_OPTION),
+                                               get_loop())
+        md = fut.result(timeout=REST_QUOTE_TIMEOUT_S if timeout_s is None else float(timeout_s))
+        b = float(md.bid) if getattr(md, "bid", None) is not None else None
+        a = float(md.ask) if getattr(md, "ask", None) is not None else None
+        lat = time.time() - t0
+        if b is None or a is None or a <= 0 or b < 0 or a <= b:
+            return None, f"REST quote unusable ({b} / {a}, {lat:.2f} s)"
+        return (b, a), lat
+    except Exception as exc:                                   # noqa: BLE001
+        if fut is not None:
+            try:
+                fut.cancel()
+            except Exception:                                  # noqa: BLE001
+                pass
+        return None, f"REST quote failed after {time.time() - t0:.2f} s ({type(exc).__name__}: {exc})"
+
+
+def snapshot_book(base, sym: str, bid: float, ask: float, rx: float):
+    """r204 (ENTRY.9 A) - a book whose quote is the REST snapshot received at rx: the stored book's greeks and underlying
+    (base may be None: no greeks, no underlying -> the map moves nothing), bid / ask from the snapshot, q_rx = known =
+    rx, the underlying at the quote = the newest underlying."""
+    if base is None:
+        return SimpleNamespace(sym=sym, bid=float(bid), ask=float(ask), q_rx=float(rx), delta=0.0, gamma=0.0,
+                               known=float(rx), u=None, u_rx=None, u_at_q=None, v=0.0, atr_s=None)
+    out = SimpleNamespace(**vars(base))
+    out.bid, out.ask, out.q_rx, out.known = float(bid), float(ask), float(rx), float(rx)
+    out.u_at_q = base.u
+    return out
 
 
 def _shift(book, gain: Optional[float] = None):

@@ -1,5 +1,16 @@
 """
-data/market_data.py  v5.1
+data/market_data.py  v5.2
+v5.2  2026-12-16  OTV5 r204 (BLIND.3; alert only; REC-20261216-6) — A QUIET FIRST MINUTE IS NOT BLINDNESS. BARS_STALE is
+      not recorded on a symbol in RTH until the session's first valid trade has reached the store (a 1m bar of this
+      symbol stamped at or after today's SESSION_OPEN_HM, poison-filtered like every read), for at most
+      FIRST_TRADE_GRACE_S (300 s) after the open. 2026-12-16 (and 12-14) CVX: from 09:30:05 to 09:30:33 every 1m frame
+      still ended on the prior session's 15:59 bar (CVX's first trade printed 09:30:43, its first 1m bar 09:30:46), so
+      BARS_STALE was recorded every tick and the latch paged BOT IS BLIND. NEW FIRST_TRADE_GRACE_S and
+      NEW _awaiting_first_trade(symbol, now) (one read-only MAX(ts_epoch_ms) of the symbol's 1m rows, made only when
+      a frame is already past its stale limit in RTH; an unreadable store answers False, i.e. records as before). Once
+      the first trade is in, or past the grace, BARS_STALE is recorded and paged exactly as before, on every
+      timeframe; HEARTBEAT_STALE, STORE_MISSING, NO_BARS, ALL_NAN and EMPTY_SESSION are untouched. The frame returned
+      is the same in every case (OT_BLIND_REFUSE refuses only a recorded BARS_STALE, as before).
 v5.1  2026-12-12  OTV5 r191 (PRE.7; record only) — fetch_quote leaves WHERE its price came from in LAST_QUOTE (src
       candle_1m_close / rest_mark / rest_mid / rest_last, rx, price; contract v1.1b s2.5 u_used_src / u_used_rx): for the
       store's 1m close, rx is feed_meta.last_write_epoch for (symbol, '1m') read on the same connection right after the
@@ -135,6 +146,13 @@ TF_SECONDS = {"1m": 60, "5m": 300, "15m": 900, "1h": 3600, "1d": 86400}
 # tolerates one missed bar plus jitter without crying wolf; a genuine 15-minute
 # delay on a 5m frame is 3x over even at this setting.
 STALE_BAR_MULTIPLE = float(os.environ.get("OT_STALE_BAR_MULTIPLE", "3.0"))
+# r204 (BLIND.3; REC-20261216-6) — A QUIET FIRST MINUTE IS NOT BLINDNESS. Until a symbol's first trade of the session
+# reaches the store, its newest bar is the prior session's last one (CVX 2026-12-16: 15:59, ~48,667 s old at 09:30:05,
+# first trade 09:30:43) and every frame is "stale" by arithmetic, not by fault. BARS_STALE is therefore not recorded
+# until a 1m bar of this symbol stamped at or after today's open exists - for at most this many seconds after the
+# open. Past it, a symbol with no bar of today is recorded BARS_STALE as before (a subscription dead from the open
+# still pages; r201's 09:40 NO OPENING RANGE page is the second net). A module constant: no env key, no config.
+FIRST_TRADE_GRACE_S = 300.0
 # Ships OFF. True makes a stale frame return None (refuse to serve) instead of
 # serving it with a WARNING. This CHANGES TRADING BEHAVIOUR — a false positive
 # halts the tick loop — so it is opt-in and wants evidence before it is enabled.
@@ -187,6 +205,34 @@ def clear_blindness():
 def _bar_age_s(df) -> float:
     """Seconds since the newest bar in the frame closed."""
     return _time.time() - (df.index[-1].timestamp())
+
+
+def _awaiting_first_trade(symbol: str, now: Optional[float] = None) -> bool:
+    """r204 (BLIND.3) — True while `symbol`'s session has not had its first valid trade yet: no 1m bar of the symbol
+    stamped at or after today's SESSION_OPEN_HM (ET) is in the store (the poison filter of fetch_candles applies), and
+    `now` is within FIRST_TRADE_GRACE_S of that open. False otherwise - before the open, past the grace, once the
+    first trade is in, or when the store cannot be read (fail toward recording: the page goes out as before).
+    One read-only query, made only when a frame is already past its stale limit in RTH. Never raises."""
+    try:
+        now = _time.time() if now is None else float(now)
+        open_dt = datetime.combine(datetime.fromtimestamp(now, ET).date(), dtime(*SESSION_OPEN_HM), tzinfo=ET)
+        open_s = open_dt.timestamp()
+        if not (open_s <= now <= open_s + FIRST_TRADE_GRACE_S):
+            return False
+        conn = _connect_ro()
+        if conn is None:
+            return False
+        try:
+            row = conn.execute(
+                "SELECT MAX(ts_epoch_ms) FROM candles WHERE symbol=? AND interval='1m' "
+                "AND close > 0 AND open > 0 AND ts_epoch_ms <= ?",
+                (symbol, int((now + 172_800) * 1000))).fetchone()
+        finally:
+            conn.close()
+        newest_ms = row[0] if row else None
+        return newest_ms is None or float(newest_ms) < open_s * 1000.0
+    except Exception:                                           # noqa: BLE001
+        return False
 
 
 def _connect_ro() -> Optional[sqlite3.Connection]:
@@ -305,7 +351,11 @@ def fetch_candles(symbol: str, timeframe: str, count: int) -> Optional[pd.DataFr
     if width and is_rth():
         age = _bar_age_s(df)
         limit = width * STALE_BAR_MULTIPLE
-        if age > limit:
+        if age > limit and _awaiting_first_trade(symbol):
+            # r204 (BLIND.3): no trade of this session yet - the prior session's bars, not blindness
+            logger.debug("%s %s: newest bar %s (%.0fs) - the session's first trade is not in yet; not BARS_STALE",
+                         symbol, timeframe, df.index[-1], age)
+        elif age > limit:
             record_blindness("BARS_STALE", symbol, timeframe,
                              newest_bar=str(df.index[-1]),
                              age_s=f"{age:.0f}", limit_s=f"{limit:.0f}",

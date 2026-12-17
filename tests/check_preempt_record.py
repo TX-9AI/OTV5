@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-tests/check_preempt_record.py  v5.0
+tests/check_preempt_record.py  v5.1
+v5.1  2026-12-16  OTV5 r204 (ENTRY.9) — R6's _lead_book stub accepts the fire's strategy (entry_engine v5.28 passes it so a
+      Runaway fire can take a REST snapshot); the stub's book and every assertion are unchanged.
 v5.0  2026-12-12  OTV5 r191 (PRE.7; record only) — new. THE PREPARED-PLAN RECORD (contract v1.1b, OTVpro
       PREPARED_PLAN_RECORD.md v1.4 at bef69ae; CTL-0033 s2 C1 bar_outcome timing; REC-20261128-16, the operator
       2026-11-28: "Agree") IS WRITTEN AS AGREED, NEVER RAISES, SHIPS BY ROWID, AND CHANGES NO DECISION.
@@ -1312,7 +1314,7 @@ def _r6(PR, CF, OC, set_dbs):
         # price are stubbed (this check records, check_oneshot_lead prices); the record must see each post's fate.
         saved.update({"EE._lead_book": EE._lead_book, "LE.lead_limit": EE._LE.lead_limit,
                       "LE.read_book": EE._LE.read_book})
-        def _stub_book(c):
+        def _stub_book(c, strategy=""):                         # r204 (ENTRY.9): _lead_book takes the fire's strategy
             q = _rows(fdb, "SELECT bid, ask, q_rx FROM chain_marks WHERE streamer_symbol = '%s'" % STREAM)[0]
             return SimpleNamespace(sym=STREAM, bid=q[0], ask=q[1], q_rx=q[2]), "fresh (stub)"
         EE._lead_book = _stub_book

@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """
-tests/check_paper_liquid.py  v5.0
+tests/check_paper_liquid.py  v5.1
+v5.1  2026-12-16  OTV5 r204 (LOG.8 + ENTRY.9) — L5c RE-PINNED: r204 changes entry_engine.py on purpose - LOG.8's log-only
+      notice (noquote_note and the lines tagged "r204 (LOG.8)", removed by unlog8 as before) and ENTRY.9, the operator
+      order 2026-12-16 18:46 ET (the Runaway one-shot's REST snapshot, thesis-judged cancels, unspent non-thesis cancels,
+      the paper mark-hold entry fill; tests/check_runaway_entry_thesis E1-E7). L5c's question - did PAPER.4 touch an entry
+      path - is unchanged: entry_engine.py still passes no post_n / kind to paper_fill, and the file (without its header
+      and LOG.8's notice) is pinned to r204's digest R204_EE instead of r201's 436f7645672c7b92, which r204 replaces by
+      design. No other check changes.
 v5.0  2026-12-16  OTV5 r203 (PAPER.4) — new. A PAPER CLOSE FILLS NO LATER THAN ITS 3rd POST, AT THAT POST'S OWN PRICE (the
       liquid-chain model); ENTRIES AND LIVE ARE UNCHANGED.
 
@@ -63,6 +70,7 @@ if PF is None:
     print("NOT RUN - execution/paper_fill does not import")
     sys.exit(2)
 
+R204_EE = "3729ceeee3b4da6e"   # r204: sha256(unlog8(entry_engine.py) without its header docstring)[:16] - ENTRY.9 changes entries
 R201 = {   # sha256(source without its header docstring [and without _paper_close_strict])[:16] at r201 e6937dc
     "execution/entry_engine.py": "436f7645672c7b92",
     "execution/exit_engine.py": "bf98a496d8662477",
@@ -82,6 +90,21 @@ def digest(src, drop=()):
             cut.append((n.lineno - len(n.decorator_list), n.end_lineno))
     keep = [ln for i, ln in enumerate(lines, 1) if not any(a <= i <= b for a, b in cut)]
     return hashlib.sha256("".join(keep).encode()).hexdigest()[:16]
+
+
+def unlog8(src):
+    """r204 (LOG.8) — entry_engine.py without its log-only LOG.8 notice: the noquote_note function (and the blank lines
+    after it) and every line tagged "r204 (LOG.8)". What is left must be r201's file (L5c)."""
+    tree = ast.parse(src)
+    lines = src.splitlines(keepends=True)
+    cut = set()
+    fn = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "noquote_note"]
+    if fn:
+        a, b = fn[0].lineno, fn[0].end_lineno
+        while b < len(lines) and not lines[b].strip():
+            b += 1
+        cut = set(range(a, b + 1))
+    return "".join(ln for i, ln in enumerate(lines, 1) if i not in cut and "r204 (LOG.8)" not in ln)
 
 
 def _rows(m0):
@@ -256,11 +279,12 @@ def l5():
         outs.append(PF.rest("buy", 1.10, (1.00, 1.20), 2.0, streamer_symbol=S.STREAM, clock=H.CLOCK, post_n=n).filled)
     check("L5b rest() without a kind (every entry) never forces, even at post_n 3 / 9", outs == [False, False], f"{outs}")
     src = open(os.path.join(ROOT, "execution", "entry_engine.py")).read()
-    got = digest(src, _DROP["execution/entry_engine.py"])
-    check("L5c entry_engine.py passes no post_n / kind to paper_fill and, but for its header docstring, is "
-          "byte-identical to r201 (every paper and live entry path)",
-          "post_n" not in src and "kind=\"exit\"" not in src and got == R201["execution/entry_engine.py"],
-          f"digest {got} pinned {R201['execution/entry_engine.py']}")
+    got = digest(unlog8(src), _DROP["execution/entry_engine.py"])     # r204 (LOG.8): its log-only notice removed
+    check("L5c entry_engine.py passes no post_n / kind to paper_fill and, but for its header docstring and r204's "
+          "log-only LOG.8 notice, is byte-identical to r204's pin (every paper and live entry path; r204 ENTRY.9 "
+          "re-pinned it from r201's)",
+          "post_n" not in src and "kind=\"exit\"" not in src and got == R204_EE,
+          f"digest {got} pinned {R204_EE} (r204; r201 was {R201['execution/entry_engine.py']})")
     S.setup()
     m0 = S.last_id()
     pr = S.paper_enter([(0, 3.40, 3.50), (0.5, 3.70, 3.80)])    # the led limit (~3.60) is left below the ask

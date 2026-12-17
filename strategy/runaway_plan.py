@@ -1,5 +1,12 @@
 """
-strategy/runaway_plan.py  v5.5
+strategy/runaway_plan.py  v5.6
+v5.6  2026-12-16  OTV5 r204 (ENTRY.9 B; the operator order 2026-12-16 18:46 ET) — prepare() REPORTS ITS THESIS EVERY TICK to
+      execution/entry_engine.thesis_note (NEW _thesis): False with the reason on each early return that ends it - the
+      window (clock unreadable, past the cutoff, before the open window), no break direction, the break not re-validated,
+      the 50 not accepted, the 50 accepted but not held now; True once the 50 is accepted AND held now, whatever the
+      contract, leverage or R gates say after it. The entry engine keeps a resting order while that report holds (a
+      contract-gate flicker is not a thesis failure; 12-16 UNH 09:41-10:08 flipped 11 times). Every check, verdict,
+      hold text, gate and value is unchanged; a data-starved tick reports nothing.
 v5.5  2026-12-13  OTV5 r198 (RUN.14; REC-20261208-2) — DOCS ONLY: the arm is ONE 1m close beyond the 50 (the
       engine's latch, single close as traded) plus the live price beyond at the firing tick (fifty_held_now). The
       plan_tick hold text is kept byte-identical (its "held" is the fifty_held_now half; tests/check_preempt_record R10
@@ -185,6 +192,16 @@ class RunawayPreparation:
                 f"acceptance {_n(self.acceptance)})  50% {_n(self.tp50)}")
 
 
+def _thesis(direction, ok, why) -> None:
+    """r204 (ENTRY.9 B) - this tick's thesis report to the entry engine (a resting order is kept while it holds).
+    Never raises; changes nothing the plan decides."""
+    try:
+        from execution.entry_engine import thesis_note
+        thesis_note("RunawayContinuation", direction, ok, why)
+    except Exception:                                           # noqa: BLE001
+        pass
+
+
 class RunawayPlan:
     name = "RunawayContinuation"
     PLAN_CHECKS = ("entry_window", "price", "atr_pct", "orb_direction", "fifty_accepted",
@@ -305,11 +322,13 @@ class RunawayPlan:
         hm = _hm(now_et)
         if hm is None:                                           # r220: a window that cannot be checked is not open
             t.dormant("entry_window", "the clock could not be read — no trade")
+            _thesis("", False, "the clock could not be read")
             return prep
         # r254 (OBS.1) - observed past the end: the plan keeps looking, nothing it fires executes.
         _obs = bool(hm is not None and hm >= _cutoff_hm() and _observe.is_active("RunawayContinuation"))
         if hm is not None and hm >= _cutoff_hm() and not _obs:
             t.dormant("entry_window", f"past the {CUTOFF_ET} ET debit cutoff — observing only")
+            _thesis("", False, f"past the {CUTOFF_ET} ET entry cutoff")
             return prep
         _rec_refs["obs"] = _obs                                 # r191 (PRE.7): OBS.1 ticks are not recorded
         if _obs:
@@ -317,6 +336,7 @@ class RunawayPlan:
         if hm is not None and hm < tuple(WINDOW_OPEN_ET):
             t.dormant("entry_window", f"before {WINDOW_OPEN_ET[0]:02d}:{WINDOW_OPEN_ET[1]:02d} "
                                       f"ET — the opening range is forming; observing only")
+            _thesis("", False, "before the entry window")
             return prep
         t.check("entry_window", None, True)
 
@@ -347,6 +367,7 @@ class RunawayPlan:
             t.hold(f"ORB {state.lower() or 'none'}"
                    + (f" (invalidated: {inval})" if inval else "")
                    + " carries no direction — nothing to prepare until it breaks")
+            _thesis("", False, "the ORB carries no break direction")
             return prep
         prep.direction, prep.side = direction, "call" if direction == "long" else "put"
         t.direction = direction
@@ -378,6 +399,7 @@ class RunawayPlan:
             prep.revalidation = why_not
             t.check("revalidation", None, False)
             t.hold(f"ORB broke {direction} at {prep.boundary:.2f}: {why_not}")
+            _thesis(direction, False, why_not)
             return prep
         t.check("revalidation", None, True)
 
@@ -397,6 +419,7 @@ class RunawayPlan:
             beyond_now = price_now > prep.tp50 if direction == "long" else price_now < prep.tp50
             t.hold(f"{head}: waiting on: the 50 ACCEPTED (a 1m close beyond, held)"
                    f"{' — price is beyond it now, pending the close' if beyond_now else ''}")
+            _thesis(direction, False, f"the 50 {prep.tp50:.2f} is not accepted")
             return prep
 
         # 🔴 r24 — THE 50 MUST BE HELD *NOW*, NOT ONLY LATCHED. `fifty_accepted` is
@@ -415,7 +438,11 @@ class RunawayPlan:
         if not held:
             t.hold(f"{head}: the 50 is accepted on the latch but NOT held now (last close "
                    f"{_n(_prev)}, price {price_now:.2f}) — no entry on the wrong side of the 50")
+            _thesis(direction, False, f"the 50 {prep.tp50:.2f} is not held now (last close {_n(_prev)}, "
+                                      f"price {price_now:.2f})")
             return prep
+        _thesis(direction, True, f"the 50 {prep.tp50:.2f} accepted and held (last close {_n(_prev)}, "
+                                 f"price {price_now:.2f})")
 
         # strength, measured once per move and frozen; the band follows it
         m = self._measure((key, last if isinstance(last, float) else None), orb, df_1m, direction,

@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_mark_rapid.py  v5.3
+tests/check_mark_rapid.py  v5.4
+v5.4  2026-12-16  OTV5 r204 (ENTRY.9 A) — M3b RE-POINTED TO PARK: it proves the 1 s stream wait (a row turning fresh at
+      0.5 s posts its led price), and since r204 only plans outside lead_entry.REST_QUOTE_STRATEGIES wait on the stream -
+      a Runaway fire takes ONE REST snapshot instead (tests/check_runaway_entry_thesis E1-E3). Same tape, same price,
+      same assertion; M3a (Runaway: no post, zero broker calls, inside the wait bound) unchanged.
 v5.3  2026-12-11  OTV5 r188 (LEAD.4) — entries post lead_entry.lead_limit (the predicted mark + a speed-scaled share of
       the half-spread, under the ask): _led reads it; M1c's tape brings the ask down to the mark-led 3.48 (3.41 / 3.47,
       was 3.44 / 3.50 - the r185 limit sat above the ask). Every other assertion unchanged (M5's 0.00 / 0.05 is a
@@ -420,10 +424,10 @@ def m3():
         _wb = EE.EntryEngine.__dict__["_walk_budget_s"]
         EE.EntryEngine._walk_budget_s = staticmethod(lambda: 3.0)
         try:
-            EE.EntryEngine(paper_trading=False)._place_single_leg(signal(contract(3.40, 3.50)), 1)
+            EE.EntryEngine(paper_trading=False)._place_single_leg(signal(contract(3.40, 3.50), "PARK"), 1)   # r204
         finally:
             EE.EntryEngine._walk_budget_s = _wb
-    check("M3b the same row turning fresh at 0.5 s (inside the 1 s wait) posts its led price 3.50", posts(b)[:1] == [_led(3.40, 3.50)],
+    check("M3b the same row turning fresh at 0.5 s (inside the 1 s wait) posts its led price 3.50 (PARK: the stream wait)", posts(b)[:1] == [_led(3.40, 3.50)],
           f"posts {posts(b)}")
 
     _setup()

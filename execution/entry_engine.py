@@ -1,5 +1,37 @@
 """
-execution/entry_engine.py  v5.26
+execution/entry_engine.py  v5.28
+v5.28 2026-12-16  OTV5 r204 (ENTRY.9; trading code - the one-shot entry; the operator order 2026-12-16 18:46 ET: "We had a
+      closed candle above the 50% and waited a half hour to participate. That is fucking broken & needs to be fixed
+      tonight.") — A RUNAWAY ONE-SHOT IS CANCELLED ONLY WHEN ITS THESIS FAILS, AND ONLY A THESIS FAILURE SPENDS THE FIRE;
+      A PAPER ENTRY FILLS AT ITS LIMIT ONCE THE MARK HOLDS AT OR UNDER IT. 12-16 UNH: the 50 (336.02) was accepted 09:41:03
+      and held, but the plan's contract gate flickered (11 blocked / clear flips 09:41-10:08), each block stopped the asks,
+      ASK_GRACE_S later the resting order was cancelled ONE_SHOT_GONE_THESIS and the fire SPENT; the entry came at
+      10:08:06. (B) NEW _THESIS / thesis_note(strategy, direction, ok, why): a plan that reports its thesis every tick
+      (strategy/runaway_plan v5.x: the 50 accepted AND held, the window, the break's re-validation) is judged on it -
+      tend_resting cancels a resting order whose plan stopped asking ONLY when that report says the thesis is lost
+      (ONE_SHOT_GONE_THESIS, with the plan's reason), when the window ended (WINDOW), or when the plan has reported nothing
+      for ASK_GRACE_S (ONE_SHOT_GONE_UNASKED); a fresh "thesis holds" report keeps it resting (one INFO line per order:
+      "the plan is not asking (a gate refused this tick) but its thesis holds"). (C) NEW _spends(r, gone): for such a
+      plan only THESIS / WINDOW / UNASKED spend the fire; TIMEOUT (ONESHOT_MAX_REST_S) and RAN (RUNAWAY_PCT) still
+      cancel the order but leave the fire open - the next fire posts again (one working order at a time, the same
+      lead_limit price, no ladder). (D) the PAPER one-shot (paper only) fills AT ITS LIMIT once ENTRY_MARK_HOLDS (3)
+      consecutive quote updates after the post have their mark at or under the limit, unless the ask touched first (the
+      strict touch fill, never above the limit); never a better price than the limit (NEW _mark_hold). A plan that
+      reports no thesis (PARK) keeps every rule exactly as before (THESIS on the ask grace, every cancel spends). Live
+      order placement, prices, the cancel race and the booking are unchanged. (A) _lead_book(contract, strategy): a
+      Runaway fire whose stored quote is not fresh takes ONE REST snapshot of the contract at once (NEW _rest_book;
+      execution/lead_entry v5.3 rest_quote / snapshot_book, <= 1 s) and posts off it in the same tick; no reply -> no
+      post this tick, the fire not spent. Every other plan waits on the stream exactly as before.
+v5.27 2026-12-16  OTV5 r204 (LOG.8; log only; REC-20261216-5) — THE ONE-SHOT'S NO-FRESH-QUOTE PATH IS A NOTICE, NOT "Entry
+      order failed". 12-16 UNH 09:41:05: "[oneshot] ... BUY not posted - no fresh quote (..); the next tick may fire
+      again" was followed by enter()'s "Entry order failed — no confirmed fill, no position recorded" at ERROR, though no
+      order was ever posted (by design: never bid off a stale quote). _oneshot_entry now notes that outcome for THIS
+      fire (NEW _NOQUOTE, keyed like _RESTING / _SPENT; cleared at the top of every _oneshot_entry call, set only on the
+      no-fresh-quote return) and NEW noquote_note (consumes it) gives enter() one INFO line in place of the ERROR:
+      "[oneshot] `<strategy>` no entry - BUY not posted, no fresh quote (`<why>`); no order sent - no position recorded;
+      the next tick may fire again". The LOG.5 RESTING and LOG.7 SPENT notices keep precedence; every other no-fill
+      keeps the ERROR. Still no order off a stale quote: the quote read, the wait, the return value, the order, the
+      price and the tend are unchanged.
 v5.26 2026-12-15  OTV5 r200 (LOG.7; log only; REC-20261214-2 (a) + (b)) — THE ONE-SHOT'S OTHER TWO LINES SAY WHAT
       HAPPENED. (a) A fire that is SPENT (_SPENT holds its pin: ONE_SHOT_GONE_RAN / the order died / SKIP wide) and asks
       again got no fill back and no resting order, so enter() logged "Entry order failed — no confirmed fill, no
@@ -684,10 +716,13 @@ class EntryEngine:
         if fill_premium is None or filled_qty <= 0:
             _rest = resting_note(self.paper_trading, signal)    # r197 (LOG.5): log only, never raises
             _spent = "" if _rest else spent_note(self.paper_trading, signal)   # r200 (LOG.7): log only
+            _noq = "" if (_rest or _spent) else noquote_note(self.paper_trading, signal)   # r204 (LOG.8): log only
             if _rest:
                 logger.info(_rest)
             elif _spent:
                 logger.info(_spent)
+            elif _noq:                                          # r204 (LOG.8)
+                logger.info(_noq)                               # r204 (LOG.8)
             else:
                 logger.error("Entry order failed — no confirmed fill, no position recorded")
             return None
@@ -1639,12 +1674,66 @@ class EntryEngine:
 # order was cancelled (or rejected): nothing posts again while the plan keeps asking; idle PIN_IDLE_S = a new fire.
 _RESTING: dict = {}
 _SPENT: dict = {}
+_NOQUOTE: dict = {}     # r204 (LOG.8): log only; rk -> {"why", "occ"} when THIS call returned on "no fresh quote"
+_THESIS: dict = {}      # r204 (ENTRY.9): strategy -> {"t" (monotonic), "dir", "ok", "why"}, the plan's own thesis report
+ENTRY_MARK_HOLDS = 3    # r204 (ENTRY.9 D): a paper entry fills at its limit on the 3rd consecutive quote with mark <= limit
 ASK_GRACE_S = 20.0          # the plan stopped asking for one 15 s tick + 5 s -> its own validity checks said no (THESIS)
 RUNAWAY_PCT = 0.05          # ONE_SHOT_GONE_RAN: NO LATE FILLS - cancel at once when the predicted mark is more than this
                             # share of premium above our limit (ONESHOT_LATEFILL_20261210: 194 Runaway fires 10-26..12-08,
                             # late fills -$62/trade CI [-114, -8], 32% win; the no-fills are the runners)
 ONESHOT_MAX_REST_S = 60.0   # ONE_SHOT_GONE_TIMEOUT: an entry not filled within 60 s is cancelled (mid + half spread fills
                             # 96-100% inside 60 s in the same study)
+
+
+def thesis_note(strategy, direction, ok: bool, why: str = "") -> None:
+    """r204 (ENTRY.9 B) - a plan's report of ITS THESIS this tick (Runaway: the 50 accepted and held now, inside the
+    window, the break re-validated): ok True = the reason to be in the trade stands, whatever its contract / R gates
+    said this tick; False = it is lost (why). Read by tend_resting when the plan stops asking. Never raises."""
+    try:
+        _THESIS[str(strategy or "")] = {"t": time.monotonic(), "dir": str(direction or "").lower(), "ok": bool(ok),
+                                        "why": str(why or "")}
+    except Exception:                                          # noqa: BLE001
+        pass
+
+
+def _thesis_of(r):
+    """None when r's strategy reports no thesis (every rule as before r204); else {"ok", "why", "age"} for r's direction
+    (a report for the other direction, or none, is a lost thesis)."""
+    try:
+        th = _THESIS.get(str(r.pid[0]))
+        if th is None:
+            return None
+        same = th["dir"] == str(r.pid[2]).lower()
+        return {"ok": bool(th["ok"] and same), "age": time.monotonic() - float(th["t"]),
+                "why": th["why"] if same else f"the plan's thesis is now {th['dir'] or 'no direction'}, not {r.pid[2]}"}
+    except Exception:                                          # noqa: BLE001
+        return None
+
+
+def _spends(r, gone: str) -> bool:
+    """r204 (ENTRY.9 C) - does ending r's order for `gone` spend the fire? A plan with no thesis report: always (as before).
+    Otherwise only a real end of the thesis: THESIS, WINDOW (the plan's window ended) or UNASKED (no report for the ask
+    grace); TIMEOUT / RAN / PARTIAL leave the fire open for the next one."""
+    if _thesis_of(r) is None:
+        return True
+    return gone in ("THESIS", "WINDOW", "UNASKED")
+
+
+def _mark_hold(r, quotes):
+    """r204 (ENTRY.9 D; paper only) - (ts, bid, ask) of the ENTRY_MARK_HOLDS-th consecutive quote after the post whose mark
+    is at or under the BUY limit (a quote whose mark is above it resets the count), or None."""
+    n = 0
+    for q in sorted(quotes, key=lambda x: float(x[0])):
+        b, a = float(q[1] or 0.0), float(q[2] or 0.0)
+        if a <= 0 or b < 0 or a < b:
+            continue
+        if (a + b) / 2.0 <= float(r.limit) + 1e-9:
+            n += 1
+            if n >= ENTRY_MARK_HOLDS:
+                return float(q[0]), b, a
+        else:
+            n = 0
+    return None
 
 
 def _quote_path(sym: str, t0: float, t1: float, limit: float = 0.0) -> str:
@@ -1658,12 +1747,16 @@ def _quote_path(sym: str, t0: float, t1: float, limit: float = 0.0) -> str:
         return "quote path unreadable"
 
 
-def _lead_book(contract):
+def _lead_book(contract, strategy: str = ""):
     """(book, why): the freshest book once it passes lead_entry.fresh, re-read every FRESH_POLL_S for at most
-    FRESH_WAIT_S; (None, why) when no fresh quote came. A contract with no streamer symbol is never priced."""
+    FRESH_WAIT_S; (None, why) when no fresh quote came. A contract with no streamer symbol is never priced.
+    r204 (ENTRY.9 A): a lead_entry.REST_QUOTE_STRATEGIES fire (Runaway) does not wait on the stream: a stored quote that
+    is not fresh is replaced at once by ONE REST snapshot of the contract (_rest_book, <= REST_QUOTE_TIMEOUT_S)."""
     sym = str(getattr(contract, "streamer_symbol", "") or "")
     if not sym:
         return None, "the contract has no streamer symbol (no streamed quote to check)"
+    if str(strategy or "") in _LE.REST_QUOTE_STRATEGIES:                   # r204 (ENTRY.9 A)
+        return _rest_book(contract, sym)
     t_end = time.monotonic() + _LE.FRESH_WAIT_S
     why = ""
     while True:
@@ -1675,6 +1768,25 @@ def _lead_book(contract):
         if time.monotonic() >= t_end:
             return None, why
         time.sleep(_LE.FRESH_POLL_S)
+
+
+def _rest_book(contract, sym):
+    """r204 (ENTRY.9 A) - the stored book when lead_entry.fresh passes it; else one REST snapshot of the contract, taken
+    now (lead_entry.rest_quote), as the book (lead_entry.snapshot_book); (None, why) when neither (no post this tick,
+    the fire is not spent)."""
+    now = time.time()
+    book = _LE.read_book(sym, INSTRUMENT, now)
+    ok, why = _LE.fresh(book, now)
+    if ok:
+        return book, why
+    occ = str(getattr(contract, "symbol", "") or "")
+    q, lat = _LE.rest_quote(occ)
+    if q is None:
+        return None, f"{why}; {lat}"
+    rx = time.time()
+    logger.info("[oneshot] %s fresh quote by REST snapshot %.2f / %.2f in %.2f s (the stream: %s)", occ, q[0], q[1],
+                float(lat), why)
+    return _LE.snapshot_book(book, sym, q[0], q[1], rx), f"REST snapshot {q[0]:.2f} / {q[1]:.2f} ({float(lat):.2f} s; {why})"
 
 
 def _read_live_order(session, account, placed):
@@ -1740,6 +1852,7 @@ def _oneshot_entry(eng, signal, contracts: int):
     """(fill_price, order_id, qty) - the mark plan's entry, paper and live (see the block above and lead_entry)."""
     pid = _pin_id(signal)
     rk = ("P" if eng.paper_trading else "L",) + pid             # paper and live never share a fire
+    _NOQUOTE.pop(rk, None)                                     # r204 (LOG.8): only this call's outcome is noted
     now_m = time.monotonic()
     r = _RESTING.get(rk)
     if r is None:
@@ -1768,9 +1881,10 @@ def _oneshot_entry(eng, signal, contracts: int):
         _SPENT.pop(rk, None)
     contract = getattr(signal, "contract", None)
     occ = str(getattr(contract, "symbol", "") or "")
-    book, fwhy = _lead_book(contract)
+    book, fwhy = _lead_book(contract, pid[0])                    # r204 (ENTRY.9 A): Runaway snapshots a stale quote
     if book is None:
         logger.info("[oneshot] %s BUY not posted - no fresh quote (%s); the next tick may fire again", occ, fwhy)
+        _NOQUOTE[rk] = {"why": fwhy, "occ": occ}               # r204 (LOG.8): enter() says it as a notice
         return None, "", 0
     now = time.time()
     limit, lwhy, scls = _LE.lead_limit(book, now, INSTRUMENT)   # r188 (LEAD.4): tape speed x quote width, never the spread
@@ -1912,6 +2026,23 @@ def spent_note(paper: bool, signal) -> str:
         return ""
 
 
+def noquote_note(paper: bool, signal) -> str:
+    """r204 (LOG.8; log only, REC-20261216-5) - '' or the NOTICE enter() logs instead of the "Entry order failed" ERROR
+    when THIS fire's one-shot returned without posting because no fresh quote came (_NOQUOTE holds its pin on this
+    side; _oneshot_entry clears it at the top of every call and sets it only on that return). 12-16 UNH 09:41:05 logged
+    the ERROR after "BUY not posted - no fresh quote". The note is consumed (popped from _NOQUOTE only): no broker call,
+    no other state touched. Never raises ('' = the ERROR stays)."""
+    try:
+        pid = _pin_id(signal)
+        nq = _NOQUOTE.pop(("P" if paper else "L",) + pid, None)
+        if not isinstance(nq, dict):
+            return ""
+        return (f"[oneshot] {pid[0]} no entry - BUY not posted, no fresh quote ({nq.get('why') or '?'}); no order sent - "
+                f"no position recorded; the next tick may fire again")
+    except Exception:                                          # noqa: BLE001
+        return ""
+
+
 def _as_fire(signal, r) -> None:
     """Make `signal` the fire's own signal (its contract, strike, plan prices) so the booking names the order that
     filled, not a later re-pick. Never raises."""
@@ -1987,9 +2118,20 @@ def _tend(eng, r, asked: bool, gone: str = "", judge: bool = True):
                         f.detail if f else "?")
             return None
     else:
-        hit = _PF.first_touch("buy", r.limit, _PF.quotes_between(r.sym, r.t_post + _PF.POST_EPS_S, time.time()))
+        _qs = _PF.quotes_between(r.sym, r.t_post + _PF.POST_EPS_S, time.time())
+        hit = _PF.first_touch("buy", r.limit, _qs)
+        held = _mark_hold(r, _qs)                               # r204 (ENTRY.9 D): the mark held at / under the limit
+        if held is not None and (hit is None or held[0] < hit[0]):
+            o = _SN(filled=True, seconds=round(max(0.0, held[0] - r.t_post), 3), fill_bid=held[1], fill_ask=held[2],
+                    fill_price=float(r.limit), t_post=r.t_post,
+                    detail=(f"paper mark-hold fill @ {r.limit:.2f} (the mark at or under the limit for "
+                            f"{ENTRY_MARK_HOLDS} quotes: {held[1]:.2f} / {held[2]:.2f})"))
+            hit = None
+        else:
+            o = None
         if hit is not None:
             o = _paper_outcome(r, hit)
+        if o is not None:
             _paper_record(r, o)
             eng._timing_outcome(sig, _SN(filled=True, net_price=o.fill_price, order_id=r.oid, quantity=r.contracts,
                                          detail=o.detail, working_order_id=None, fill_ids=None))
@@ -2048,9 +2190,12 @@ def _cancel(eng, r, gone: str):
         eng._timing_outcome(sig, _SN(filled=False, net_price=None, order_id=r.oid, quantity=0, detail=tag,
                                      working_order_id=None, fill_ids=None))
     eng._timing_end(sig)
-    _end(eng, r, tag, spent=True)
-    logger.info("[oneshot] %s %s: BUY @ %.2f cancelled after %.0f s, never re-posted; quote path: %s",
-                r.occ, tag, r.limit, t_end - r.t_post, path)
+    spent = _spends(r, gone)                                    # r204 (ENTRY.9 C)
+    _end(eng, r, tag, spent=spent)
+    why = getattr(r, "gone_why", "")
+    logger.info("[oneshot] %s %s%s: BUY @ %.2f cancelled after %.0f s, %s; quote path: %s",
+                r.occ, tag, f" ({why})" if why else "", r.limit, t_end - r.t_post,
+                "never re-posted" if spent else "the fire is NOT spent - the next fire may post again", path)
     return None
 
 
@@ -2087,7 +2232,21 @@ def _tend_resting_locked(eng, fills_only: bool, out: list) -> list:
                     continue                                    # the tick's TIMEOUT owns it: no slice read
             elif time.monotonic() - r.last_ask > ASK_GRACE_S:
                 ok, _w = eng._window_open(getattr(r.signal, "strategy_name", ""))
-                gone = "THESIS" if ok else "WINDOW"
+                th = _thesis_of(r) if ok else None               # r204 (ENTRY.9 B)
+                if not ok:
+                    gone = "WINDOW"
+                elif th is None:
+                    gone = "THESIS"                             # a plan with no thesis report: as before
+                elif th["age"] > ASK_GRACE_S:
+                    gone = "UNASKED"
+                elif not th["ok"]:
+                    gone = "THESIS"
+                    r.gone_why = th["why"]
+                elif not getattr(r, "held_noted", False):
+                    r.held_noted = True
+                    logger.info("[oneshot] %s BUY @ %.2f: the plan has not asked for %.0f s (a gate refused it) but "
+                                "its thesis holds (%s) - the order keeps resting", r.occ, r.limit,
+                                time.monotonic() - r.last_ask, th["why"])
             got = _tend(eng, r, asked=False, gone=gone, judge=not fills_only)
             if got is not None and got[0] is not None and got[2] > 0:
                 logger.info("[oneshot] %s resting entry filled - booked through the entry's own post-fill path", r.occ)
