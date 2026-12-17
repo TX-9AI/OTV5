@@ -1,5 +1,12 @@
 """
-strategy/runaway_continuation.py  v5.7
+strategy/runaway_continuation.py  v5.8
+v5.8  2026-12-17  OTV5 r205 (ARMED) — generate_signal hands the plan's STAGED order to the entry: a fire carries
+      prep.staged's price (sig.staged: the limit, the projected book, the row's reason) so the one-shot posts the plan's
+      price, not a fresh read; while the plan is ARMED (holding only for the acceptance) every priced row of the
+      matrix gets its signal built here (_signal_for: the same fields as a fire, the row's contract, S and m*), for
+      main to size and stage. No log line per armed row; the FIRE line and every gate are unchanged, the R hurdle
+      included (r205c: the R >= 1.00 floor stays for Runaway - the operator 2026-12-17 "Concur, on all points"; each
+      ARMED cell's R* is judged by the same criteria.r_verdict at BUILD).
 v5.7  2026-12-13  OTV5 r198 (RUN.14; REC-20261208-2) — DOCS ONLY: the FOUNDATIONAL gate and runaway_confirmed say what
       runs - one 1m close beyond the 50 (the engine's latch) and the live price beyond at the firing tick. No code change.
 v5.6  2026-12-12  OTV5 r191 (PRE.7; record only) — gamma_leverage_pick takes a record-only out-param `rec` (beside
@@ -546,40 +553,60 @@ class RunawayContinuationStrategy:
         return self.plan.prepare(orb=orb, atr_pct=atr_pct, price_now=price_now,
                                  now_et=now_et, chain=chain, df_1m=df_1m)
 
-    def generate_signal(self, *, orb, atr_pct: float, price_now: float, now_et: str,
-                        chain=None, df_1m=None, **_ignored) -> Optional[Signal]:
-        prep = self.plan.prepare(orb=orb, atr_pct=atr_pct, price_now=price_now,
-                                 now_et=now_et, chain=chain, df_1m=df_1m)
-        if not prep.ready or prep.unmet or prep.structural or prep.starved:
-            return prep.tick.already()
-        price_now = safe_float(price_now)
-        c = prep.contract
+    def _signal_for(self, prep, orb, atr_pct, c, price, run, premium, direction=None, tp50=None, band=None):
+        """r205 - the fire's Signal (was inline in generate_signal; the same fields): `c` at `price` with `run`,
+        entry_premium `premium`. An ARMED row passes its own direction / 50 / band (a pre-break row's are the plan's
+        provisional ones)."""
+        direction = direction or prep.direction
         sig = Signal(
             strategy_name=self.name,
             setup_type="runaway_continuation",
-            direction=prep.direction,
-            option_side=prep.side,
-            underlying_entry=price_now,
-            underlying_target=(price_now + prep.run if prep.direction == "long"
-                               else price_now - prep.run),
-            underlying_tp50=prep.tp50,                 # the thesis: HOLD while beyond it
+            direction=direction,
+            option_side="call" if direction == "long" else "put",
+            underlying_entry=price,
+            underlying_target=(price + run if direction == "long"
+                               else price - run),
+            underlying_tp50=prep.tp50 if tp50 is None else tp50,   # the thesis: HOLD while beyond it
             stop_loss_pct=self.MAX_LOSS_PCT,           # recorded; the exit engine HOLDS
             orb_range_high=getattr(orb, "orb_high", 0.0),
             orb_range_low=getattr(orb, "orb_low", 0.0),
             strike=c.strike,
             expiry=getattr(c, "expiry", ""),
-            entry_premium=c.mark,
+            entry_premium=premium,
             contract=c,
         )
         sig.gamma_leverage = prep.leverage
-        sig.run_at_entry = prep.run
+        sig.run_at_entry = run
         sig.atr_pct_at_entry = atr_pct
         sig.strength_at_entry = prep.strength
         sig.strength_pace = prep.pace
         sig.strength_acceptance = prep.acceptance
-        sig.strength_band = prep.band
+        sig.strength_band = prep.band if band is None else band
         sig.disarms_retest = True
         relaxed.tag(sig)
+        return sig
+
+    def generate_signal(self, *, orb, atr_pct: float, price_now: float, now_et: str,
+                        chain=None, df_1m=None, **_ignored) -> Optional[Signal]:
+        prep = self.plan.prepare(orb=orb, atr_pct=atr_pct, price_now=price_now,
+                                 now_et=now_et, chain=chain, df_1m=df_1m)
+        if prep.armed is not None:                      # r205: every priced row's signal, for main to stage
+            for row in prep.armed.rows:
+                if row.contract is not None and row.limit is not None:
+                    try:
+                        row.signal = self._signal_for(prep, orb, atr_pct, row.contract, row.S, row.run,
+                                                      row.m_star, direction=prep.armed.direction,
+                                                      tp50=prep.armed.tp50, band=prep.armed.band)
+                        row.signal.staged = row.staged_price
+                    except Exception as exc:            # noqa: BLE001
+                        row.why = f"no signal ({type(exc).__name__}: {exc})"
+        if not prep.ready or prep.unmet or prep.structural or prep.starved:
+            return prep.tick.already()
+        price_now = safe_float(price_now)
+        c = prep.contract
+        sig = self._signal_for(prep, orb, atr_pct, c, price_now, prep.run, c.mark)
+        if prep.staged is not None and prep.staged.staged_price is not None:   # r205: the plan's staged price
+            sig.staged = prep.staged.staged_price
         logger.info("[runaway] FIRE %s — %s  (no price stop; the 50 is the thesis)",
                     prep.direction, prep.trade_line())
         return prep.tick.take(sig)

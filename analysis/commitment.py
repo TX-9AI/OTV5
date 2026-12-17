@@ -1,5 +1,9 @@
 """
-analysis/commitment.py  v5.2
+analysis/commitment.py  v5.3
+v5.3  2026-12-17  OTV5 r205 (ARMED; the operator 2026-12-16: "Keep the commitment gate") — COMMIT.2 IS ONE ISOLATED
+      PREDICATE. NEW blocks(signal, ctx, *, mode) -> (block, state, why): the gate's decision with no row and no log, so
+      the Runaway plan's ARMED matrix carries it pre-evaluated in each row (one field, trivial to remove). gate() calls
+      blocks() and writes / logs exactly as before (same rows, same lines, same return).
 v5.2  2026-11-14  OTV5 r112 (AM.3) — THE ABANDONED-SIDE GATE REFUSES ON A LIVE BOX EXACTLY AS ON PAPER. gate() made mode "trade" read "log" when the box was not paper (a deliberate OTV4TEST r272 choice, when no box was live), so a cash box would place the entries its paper record refuses and paper would stop predicting cash. effective = mode on every box; the row records paper= as before. The operator, 2026-11-14: "Let's fix the top 10 today" (amnesty bucket AM.3).
 v5.1  2026-11-08  OTV5 r76 (RETIRE.1) — DIRECTIONAL drops the removed VOLT and ORB trades (Breakout, Runaway, Hunt). Same-day reads only, so no live trade is counted differently. The operator, 2026-11-07: "Running dead code and logging dead code activity is unnecessary drag. Yes, I want all of those things fixed."
 v5.0  2026-10-25  OTV5 r7 (SPLIT.1) — HEADER RESET AT THE LINEAGE SPLIT. Every entry below this line is the predecessor's history (cited by its own prefix); from here each change to this file counts v5.1, v5.2, ...
@@ -197,6 +201,32 @@ def side_of(signal) -> Optional[str]:
     return {"call": "long", "put": "short"}.get(str(getattr(signal, "option_side", "") or "").lower())
 
 
+def blocks(signal, ctx, *, mode: str):
+    """r205 (ARMED) - COMMIT.2's decision as ONE pure predicate: (block, state, why). block True = a directional entry
+    whose side is ABANDONED on ctx["commitment"] with mode 'trade'. Not directional / mode off / no tick state / an
+    unreadable state -> not blocked (why says which). Writes nothing, logs nothing. NEVER raises (an error allows)."""
+    try:
+        name = str(getattr(signal, "strategy_name", "") or "")
+        if mode == "off" or name not in DIRECTIONAL:
+            return False, None, "not gated (mode off or not directional)"
+        if not isinstance(ctx, dict) or "commitment" not in ctx:
+            return False, None, "no tick state on ctx - not gated"
+        side = side_of(signal)
+        snap = ctx.get("commitment")
+        st, why = None, ""
+        if not isinstance(snap, dict):
+            why = "no commitment state on this tick"
+        elif "err" in snap:
+            why = str(snap["err"])
+        elif side not in ("long", "short"):
+            why = f"no side for direction {getattr(signal, 'direction', None)!r}"
+        else:
+            st = (snap.get(side) or {}).get("state")
+        return bool(st == "ABANDONED" and mode == "trade"), st, why
+    except Exception as exc:                                     # noqa: BLE001
+        return False, None, f"gate error - allowed: {exc}"
+
+
 def gate(signal, ctx, *, mode: str, paper: bool, contracts=None) -> bool:
     """COMMIT.2 - True when the entry must NOT be placed: a directional entry whose side is ABANDONED, mode 'trade'.
     r112 (AM.3): paper and live boxes alike - `paper` is recorded, never a reason to allow. Records every directional
@@ -213,18 +243,8 @@ def gate(signal, ctx, *, mode: str, paper: bool, contracts=None) -> bool:
             return False
         side = side_of(signal)
         snap = ctx.get("commitment")
-        st = None
-        why = ""
-        if not isinstance(snap, dict):
-            why = "no commitment state on this tick"
-        elif "err" in snap:
-            why = str(snap["err"])
-        elif side not in ("long", "short"):
-            why = f"no side for direction {getattr(signal, 'direction', None)!r}"
-        else:
-            st = (snap.get(side) or {}).get("state")
+        block, st, why = blocks(signal, ctx, mode=mode)          # r205: the one predicate
         effective = mode                                         # r112 (AM.3): live refuses as paper does
-        block = bool(st == "ABANDONED" and effective == "trade")
         _row("commit_gate.jsonl", {
             "at": round(time.time(), 3), "strategy": name, "side": side, "state": st,
             "why_unread": why or None, "mode": mode, "effective": effective, "paper": bool(paper),

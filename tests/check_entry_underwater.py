@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""tests/check_entry_underwater.py — v5.2
+"""tests/check_entry_underwater.py — v5.3
+v5.3  2026-12-17  OTV5 r205 (ARMED) — E8 RE-POINTED, NOT WEAKENED: the operator's ARMED order (2026-12-16: "There should be
+      no calculation when it fires") adds ONE more place main.py places an order - main._post_armed_row, the Runaway
+      matrix's poster, whose gates main._stage_runaway_armed pre-evaluates. E8 now locates every `enter(signal=` by
+      AST: exactly one in _execute_entry_signal (the funnel ENT.1 lives in) and one in _post_armed_row, nowhere else;
+      _post_armed_row is reached only from _stage_runaway_armed's poster; and the stager refuses any row whose signal
+      carries an underlying stop (so ENT.1, which needs one, can never be skipped: E5's runaway shape has none).
 v5.2  2026-11-15  OTV5 r123 (HYG.27) — FIXTURES RE-POINTED (the Saturday brief 11-14 section 5 item 10): ORBStrategy -> RunawayContinuation; what each check proves is unchanged.
 v5.1  2026-10-26  OTV5 r38 (HYG.18) — scratch no longer names dir="/var/tmp": mkdtemp honours TMPDIR, which boot_sweep and land.sh point
       at a per-run dir they remove (HYG.14), so a sweep leaves nothing behind (237 dirs had piled up on SOFI). No check changed.
@@ -44,7 +50,8 @@ is not underwater, so a refusal downstream means the guard and nothing else.
   E5  control: no underlying stop at all (runaway/credit shape) fires
   E6  LiquidityHunt DECLARES the opt-out, as an assignment (§20, not a mention)
   E7  OptionsSignal defaults to CHECKED — the opt-out is opt-OUT
-  E8  one funnel: `enter(signal=` appears exactly once in main.py
+  E8  one funnel (r205: plus the ARMED poster): `enter(signal=` exactly once in _execute_entry_signal and once in
+      _post_armed_row, nowhere else; the poster only from _stage_runaway_armed, which refuses a stop-carrying row
 
 Born red at 375dd68 (r60) on E1, E1b, E2. E0/E3/E4/E5/E7/E8 are CONTROLS, green
 on both sides; E6 is red at base because the declaration does not exist there.
@@ -186,10 +193,24 @@ guard("E7 OptionsSignal defaults to CHECKED (the opt-out is opt-OUT)",
 
 def _one_funnel():
     src = open(os.path.join(_root, "main.py"), encoding="utf-8").read()
-    return src.count("enter(signal=") == 1
+    tree = ast.parse(src)
+    where = {}
+    for fn in tree.body:
+        if isinstance(fn, ast.FunctionDef):
+            seg = ast.get_source_segment(src, fn) or ""
+            if "enter(signal=" in seg:
+                where[fn.name] = seg.count("enter(signal=")
+    stager = next((ast.get_source_segment(src, f) for f in tree.body
+                   if isinstance(f, ast.FunctionDef) and f.name == "_stage_runaway_armed"), "") or ""
+    callers = [f.name for f in tree.body if isinstance(f, ast.FunctionDef) and f.name != "_post_armed_row"
+               and "_post_armed_row(" in (ast.get_source_segment(src, f) or "")]
+    return (src.count("enter(signal=") == 2 and where == {"_execute_entry_signal": 1, "_post_armed_row": 1}
+            and callers == ["_stage_runaway_armed"]
+            and 'any(_sig_num(r.signal, "underlying_stop") for r in rows)' in stager)
 
 
-guard("E8 one funnel — main.py places an order in exactly one place", _one_funnel)
+guard("E8 one funnel — main.py places an order in _execute_entry_signal and (r205) the ARMED poster only, the poster "
+      "never with a stop", _one_funnel)
 
 print()
 if FAILED:

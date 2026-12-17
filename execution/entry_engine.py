@@ -1,5 +1,60 @@
 """
-execution/entry_engine.py  v5.28
+execution/entry_engine.py  v5.29
+v5.29 2026-12-17  OTV5 r205 (ARMED; the operator 2026-12-16: "There should be no calculation when it fires, if you worked
+      out the multi-point matrix ahead of it."; "We don't need a 'fresh' quote because we already know what the quote
+      should be.") — A STAGED SIGNAL POSTS THE PLAN'S PRICE. _oneshot_entry: a signal carrying `staged` (strategy/
+      runaway_plan: an ARMED matrix row looked up at the fire, or the ready path's staged order) posts staged.limit on
+      staged's projected book at once - no _lead_book (no quote read, no freshness wait), no lead_limit - and its first
+      tend is the read-and-book kind (judge=False: no RAN read on the fire path; the tick's tend judges). Everything
+      after the post (resting, the tend, THESIS / WINDOW / TIMEOUT / RAN, the paper fill, the live guard, buying power,
+      the cancel race, the booking) is unchanged. r204's FIRE-TIME REST SNAPSHOT LEAVES THE FIRE PATH (ENTRY.9 A): the
+      _lead_book Runaway branch and _rest_book are removed; a signal without a staged price (any plan) waits on the
+      stream exactly as PARK does (fresh(), FRESH_WAIT_S, never a post off a stale quote); the REST read is the plan's
+      at BUILD time only (runaway_plan._basis). thesis_note takes withdraw=True: the plan asks for its resting order (one
+      posted before that report) to be cancelled at the next tend, the observer slice's included
+      (ONE_SHOT_GONE_WITHDRAWN with the plan's reason: an ARMED fire the bar's final close did not confirm); it does
+      not spend the fire (_spends), so the next close beyond the 50 may post. r204 B / C / D stand. A Runaway
+      ONE_SHOT_GONE_RAN cancel is a MATRIX_MISS (strategy/runaway_plan.matrix_miss_ran: one WARNING line, one
+      signal-journal row); it still leaves the fire open - up to ARMED_MAX_POSTS (3) posts per accepted move (the
+      operator 2026-12-17: "a second or third fire should catch it, or we need to work on that matrix"): each next post
+      is the CURRENT tick's staged row; a 3rd RAN spends the fire and logs MATRIX_FAIL (runaway_plan.matrix_fail, all
+      three posts' projected vs realised); a 4th post is refused. RAPID SHOTS: a staged post carrying pre-staged
+      follow-ups (runaway_plan cell shots) rests SHOT_REST_S by its projected spread (<= 5%: 4.5 s, <= 15%: 3.0 s, wider:
+      1.5 s), then the observer slice cancels it ONE_SHOT_GONE_SHOT (a MATRIX_MISS, not spent) and posts the next shot
+      at once (NEW _rapid_shot) - never waiting for the 15 s tick.
+      r205b (the fix-up before land; r205 as first built never landed) - THE PAPER SHOT FILL IS ONE NAMED LEVER WITH TWO
+      SETTINGS, the operator's to choose (NEW PAPER_SHOT_FILL / PAPER_SHOT_FILLS, _is_shot, _mark_touch,
+      _paper_mark_fill): "MARK_HOLD3" (the default until the operator rules) = r204's ENTRY.9 D rule for every paper
+      one-shot BUY, byte for byte (3 consecutive quotes with mark <= limit; an ask touch first fills strictly);
+      "MARK_TOUCH" = a paper SHOT (a staged Runaway post: the ARMED fire, a rapid follow-up, the ready path's staged
+      order) fills AT ITS LIMIT on the first quote during its rest whose mark <= the limit (an ask touch first fills
+      strictly), read by the tend and, for a touch no tend read before the cancel, in _cancel's paper race. Unstaged
+      posts keep MARK_HOLD3 under either setting. Paper only: the live branches never read it (tests/
+      check_paper_shot_fill S1-S7). Why a lever: SHOT_REST_S (4.5 / 3.0 / 1.5 s) is shorter than MARK_HOLD3 needs
+      on a ~1.5 s quote lattice with gaps (UNH 12-16: no 340C quote 09:41:00.3-09:41:04.8), so under MARK_HOLD3 a
+      wide-spread shot fills on paper only when the ask touches.
+      r205c (the final build; the operator 2026-12-17 "Concur, on all points") - (1) PAPER_SHOT_FILL = "MARK_TOUCH" (the
+      default; MARK_HOLD3 stays the other value): a paper shot fills at its limit when ONE quote shows mark <= limit.
+      (2) QUOTE-DRIVEN SHOTS: a resting shot is replaced the moment a NEW quote (received after its post) shows it MISSED
+      (NEW _shot_tested: mark and ask both above the limit) - never on a clock. While a shot rests the observer slice
+      looks every SHOT_POLL_S 0.25 s (next_shot_due; a quote-store read, the live broker read kept at LIVE_SHOT_READ_S
+      2 s); SHOT_REST_S is the BACKSTOP band only: a shot no quote has tested keeps resting past it (one log line,
+      NEW _backstop_note) - never cancelled untested; THESIS / WINDOW / UNASKED / WITHDRAWN and r204's RAN / TIMEOUT
+      cancel as before. ARMED_MAX_POSTS 3 per move: the 3rd (last) post has no shot after it, so a quote miss leaves it
+      resting under the one-shot's rules and its RAN is the MATRIX_FAIL. The replacement does ZERO computation before
+      the next shot rests: _rapid_shot cancels with defer_miss (the MATRIX_MISS record - a book read - and the quote
+      path are written right after the next post: NEW _record_miss / _owed_miss) and posts the pre-staged r.shots[n]
+      (tests/check_armed_fire F14 spies it). Remaining latency: the feed stores quotes on its 2 s flush, so a shot is
+      replaced 0-2 s (+ <= 0.25 s) after the quote that tested it was received; the paper cancel race waits for the
+      store as before.
+      r205d (the operator's rule: "Whatever the freshest variable we have will line up with a row on our matrix... We act
+      on the earliest clue of what row we're on.") - SHOTS 2 AND 3 ARE KEYED TO THE TESTED QUOTE'S ROW: NEW _keyed_shot
+      looks the miss quote's mid up in the staged cell's pre-built ladder (strategy/runaway_plan._ladder /
+      shot_from_ladder: each row's cell m* in the shot's column, the cell's limit min(m*, mid + 0.5 x half, ask - 1 tick)
+      worked out at BUILD); a row not ahead of the current shot's row -> +1 row (r205c's step); no usable mid -> the
+      freshest of the underlying's S / the delta (runaway_plan.fresh_obs, the fire's order); no ladder (the ready path's
+      staged order) -> the pre-staged shot. The shot's log text carries one "RAPID SHOT n (how)" suffix (r205c repeated
+      them). A lookup: tests/check_armed_fire v5.3 F14 spies it.
 v5.28 2026-12-16  OTV5 r204 (ENTRY.9; trading code - the one-shot entry; the operator order 2026-12-16 18:46 ET: "We had a
       closed candle above the 50% and waited a half hour to participate. That is fucking broken & needs to be fixed
       tonight.") — A RUNAWAY ONE-SHOT IS CANCELLED ONLY WHEN ITS THESIS FAILS, AND ONLY A THESIS FAILURE SPENDS THE FIRE;
@@ -1676,7 +1731,53 @@ _RESTING: dict = {}
 _SPENT: dict = {}
 _NOQUOTE: dict = {}     # r204 (LOG.8): log only; rk -> {"why", "occ"} when THIS call returned on "no fresh quote"
 _THESIS: dict = {}      # r204 (ENTRY.9): strategy -> {"t" (monotonic), "dir", "ok", "why"}, the plan's own thesis report
+# r205 (ARMED; the operator 2026-12-17: "A miss, yes. But a second or third fire should catch it, or we need to work on
+# that matrix."): a Runaway accepted move gets at most ARMED_MAX_POSTS posts; each RAN cancel is a MATRIX_MISS and the
+# next post is the CURRENT tick's staged row; a 3rd miss spends the fire (MATRIX_FAIL). rk -> {"key", "posts": [...]}
+ARMED_MAX_POSTS = 3
+_MOVE_POSTS: dict = {}
+# r205 (RAPID SHOTS; the operator 2026-12-17: "A wider spread may require a rapid second shot, god forbid a 3rd."): a
+# staged Runaway post that carries pre-staged follow-ups is cancelled by the observer slice (ONE_SHOT_GONE_SHOT: a
+# MATRIX_MISS, not spent) and the next pre-staged shot posts at once - r205c: on the quote that tests it (below), with
+# SHOT_REST_S by its projected spread (spread / mid) as the backstop band (r205 / r205b: the rest itself).
+# The quote stream resends on a ~1.5 s lattice (UNH 12-16): <= 5% wide 4.5 s = three quote updates (the paper mark-hold
+# needs 3 consecutive marks under the limit); <= 15% 3.0 s = two; wider 1.5 s = one - a wide quote's mark that has not
+# come to our limit within one update is running away from it, so the follow-up goes sooner.
+SHOT_REST_S = ((0.05, 4.5), (0.15, 3.0), (None, 1.5))
+# r205c (QUOTE-DRIVEN SHOTS; the operator 2026-12-17 "Concur, on all points"): the next pre-staged shot goes out the moment
+# a NEW quote (received after the post) shows the resting shot MISSED - never on a clock. SHOT_REST_S is now the BACKSTOP
+# band only: a shot no quote has tested within it keeps resting (one log line) - it is never cancelled untested; it is
+# replaced only once a quote tested it, or cancelled on THESIS / WINDOW / UNASKED / WITHDRAWN (and r204's RAN / TIMEOUT,
+# both unchanged). The move's last post (ARMED_MAX_POSTS) has no shot after it: a quote miss leaves it resting under the
+# one-shot's ordinary rules, and its RAN cancel is the MATRIX_FAIL.
+SHOT_POLL_S = 0.25          # while a shot rests the observer slice reads the quote store this often (a store read only)
+LIVE_SHOT_READ_S = 2.0      # a LIVE shot's broker status read keeps the r187 slice cadence (no extra broker calls)
+
+
+def shot_rest_s(bid, ask) -> float:
+    """SHOT_REST_S for a quote (spread / mid); an unusable quote -> the shortest rest."""
+    try:
+        b, a = float(bid), float(ask)
+        sp = (a - b) / (0.5 * (a + b))
+    except Exception:                                          # noqa: BLE001
+        return SHOT_REST_S[-1][1]
+    for cut, rest in SHOT_REST_S:
+        if cut is None or sp <= cut + 1e-12:
+            return rest
+    return SHOT_REST_S[-1][1]
 ENTRY_MARK_HOLDS = 3    # r204 (ENTRY.9 D): a paper entry fills at its limit on the 3rd consecutive quote with mark <= limit
+# r205b - THE PAPER SHOT FILL, ONE LEVER, TWO SETTINGS (the operator chooses; paper only - a live order is the broker's):
+#   "MARK_HOLD3" - r204's rule for every paper one-shot BUY: the 3rd consecutive quote after the post with mark <= limit
+#                  (or the ask touching first) fills it at its limit.
+#   "MARK_TOUCH" - a paper SHOT (a staged Runaway post: the ARMED fire, its rapid follow-ups, the ready path's staged
+#                  order) fills at its limit on the FIRST quote during its rest whose mark is <= the limit (or the ask
+#                  touching first, at the touch price); every other paper one-shot keeps MARK_HOLD3.
+# The operator 2026-12-16 (exits, PAPER.4): "It probably would've closed on the very first mark posting... we would
+# probably get it by the second or the third." / "I don't want inflated results, but I don't want inherently bad ones
+# either." r205c: the operator ruled MARK_TOUCH (2026-12-17, "Concur, on all points"); no config, env or configure.sh
+# key: a fill model, not a dial.
+PAPER_SHOT_FILLS = ("MARK_HOLD3", "MARK_TOUCH")
+PAPER_SHOT_FILL = "MARK_TOUCH"   # r205c: the operator 2026-12-17 ("Concur, on all points"); MARK_HOLD3 = the other value
 ASK_GRACE_S = 20.0          # the plan stopped asking for one 15 s tick + 5 s -> its own validity checks said no (THESIS)
 RUNAWAY_PCT = 0.05          # ONE_SHOT_GONE_RAN: NO LATE FILLS - cancel at once when the predicted mark is more than this
                             # share of premium above our limit (ONESHOT_LATEFILL_20261210: 194 Runaway fires 10-26..12-08,
@@ -1685,15 +1786,182 @@ ONESHOT_MAX_REST_S = 60.0   # ONE_SHOT_GONE_TIMEOUT: an entry not filled within 
                             # 96-100% inside 60 s in the same study)
 
 
-def thesis_note(strategy, direction, ok: bool, why: str = "") -> None:
+def thesis_note(strategy, direction, ok: bool, why: str = "", withdraw: bool = False) -> None:
     """r204 (ENTRY.9 B) - a plan's report of ITS THESIS this tick (Runaway: the 50 accepted and held now, inside the
     window, the break re-validated): ok True = the reason to be in the trade stands, whatever its contract / R gates
     said this tick; False = it is lost (why). Read by tend_resting when the plan stops asking. Never raises."""
     try:
         _THESIS[str(strategy or "")] = {"t": time.monotonic(), "dir": str(direction or "").lower(), "ok": bool(ok),
-                                        "why": str(why or "")}
+                                        "why": str(why or ""), "withdraw": bool(withdraw and not ok)}   # r205
     except Exception:                                          # noqa: BLE001
         pass
+
+
+def next_shot_due():
+    """r205c - while a pre-staged shot rests, the next look at the quote store (now + SHOT_POLL_S: the shot is replaced
+    on the quote that tests it, not on a clock); main's sleep_observing due_fn. None when no shot rests."""
+    try:
+        if any(getattr(r, "shots", None) and r.t_post is not None
+               and int(getattr(r, "shot_n", 0) or 0) < ARMED_MAX_POSTS for r in _RESTING.values()):
+            return time.time() + SHOT_POLL_S                    # the move's last post has no shot to send: no poll
+        return None
+    except Exception:                                          # noqa: BLE001
+        return None
+
+
+def _shot_tested(r):
+    """r205c - (ts, bid, ask) of the first stored quote received AFTER the post that shows the resting BUY shot MISSED (a
+    usable quote whose mark and ask are both above the limit: no mark fill, no touch), else None. One read of the quote
+    store (paper_fill.quotes_between); no pricing, no book."""
+    try:
+        if r.t_post is None or not r.sym:
+            return None
+        lim = float(r.limit) + 1e-9
+        for q in _PF.quotes_between(r.sym, r.t_post + _PF.POST_EPS_S, time.time()):
+            b, a = float(q[1] or 0.0), float(q[2] or 0.0)
+            if a <= 0 or b < 0 or a < b:
+                continue
+            if (a + b) / 2.0 > lim and a > lim:
+                return float(q[0]), b, a
+    except Exception:                                          # noqa: BLE001
+        return None
+    return None
+
+
+def _backstop_note(r) -> None:
+    """r205c - a shot no quote has tested within its SHOT_REST_S band: say so once; it keeps resting (never cancelled
+    untested)."""
+    try:
+        if (not getattr(r, "backstop_noted", False) and r.t_post is not None and getattr(r, "rest_s", None)
+                and time.time() - r.t_post >= float(r.rest_s)):
+            r.backstop_noted = True
+            logger.info("[oneshot] %s shot %s @ %.2f: no new quote has tested it in %.1f s (the SHOT_REST_S backstop) - "
+                        "it keeps resting until a quote tests it", r.occ, getattr(r, "shot_n", "?"), r.limit,
+                        float(r.rest_s))
+    except Exception:                                          # noqa: BLE001
+        pass
+
+
+def _rapid_shot(eng, r, tested=None):
+    """r205 - the resting shot missed: cancel it (ONE_SHOT_GONE_SHOT - a MATRIX_MISS, the fire not spent) and post the
+    next PRE-STAGED shot at once (r.shots[n], a lookup, the same signal and size). r205c: called only once a NEW quote
+    showed the miss (`tested`, _shot_tested) and only while the move has a post left; the miss record (a book read) and
+    the quote path are written AFTER the next shot is out - nothing is read or priced between the cancel and the post.
+    Returns a fill raced in by the cancel, else what the new post's first tend returned."""
+    n_before = len((_MOVE_POSTS.get(r.rk) or {}).get("posts") or [])
+    r.tested_by = tested
+    out = _cancel(eng, r, "SHOT", defer_miss=True)
+    if out is not None and out[0] is not None:
+        return out
+    if r.rk in _SPENT or n_before >= ARMED_MAX_POSTS or not r.shots:
+        _owed_miss(r)
+        return None
+    k = min(n_before, len(r.shots) - 1)
+    st = copy.copy(getattr(r.signal, "staged", None))
+    if st is None or r.shots[k] is None:
+        _owed_miss(r)
+        return None
+    pick = _keyed_shot(r, st, tested, n_before)                 # r205d: the tested quote's own matrix row (a lookup)
+    if pick is not None:
+        st.limit, st.S, how = float(pick[0]), pick[1], pick[2]
+    else:
+        st.limit, how = float(r.shots[k]), "the pre-staged next row (no keyed row)"
+    base = getattr(st, "why_base", None) or str(getattr(st, "why", "") or "")
+    st.why_base = base
+    st.why = f"{base} - RAPID SHOT {n_before + 1} ({how})"      # r205d: one suffix per shot (was cumulative)
+    sig = copy.copy(r.signal)
+    sig.staged = st
+    _tq = tested or (None, None, None)
+    logger.info("[oneshot] %s RAPID SHOT %d @ %.2f, %.1f s after shot %d @ %.2f (the quote %s / %s at +%.1f s tested it "
+                "and missed; %s)", r.occ, n_before + 1, st.limit, time.time() - r.t_post, n_before, r.limit,
+                _n2(_tq[1]), _n2(_tq[2]), (float(_tq[0]) - r.t_post) if _tq[0] is not None else float("nan"), how)
+    hook = getattr(eng, "_post_fill_hook", None)
+    eng._post_fill_hook = r.post_fill
+    try:
+        got = _oneshot_entry(eng, sig, int(r.contracts))
+    finally:
+        eng._post_fill_hook = hook
+        _owed_miss(r)                                           # r205c: the missed shot's record, after the post
+    return got if got is not None and got[0] is not None else None
+
+
+def _keyed_shot(r, st, tested, n_before):
+    """r205d - the next shot's (limit, row S, how) from the staged cell's pre-built ladder (runaway_plan._ladder /
+    shot_from_ladder): keyed by the mid of the quote that tested the resting shot; with no usable mid, by the freshest of
+    the underlying's S / the delta (runaway_plan.fresh_obs, the fire's own order). Column = the first shot's column + the
+    shots already posted (as the pre-staged shots). None -> the caller posts the pre-staged shot. A lookup; never raises."""
+    try:
+        lad = getattr(st, "ladder", None)
+        if not lad:
+            return None
+        from strategy import runaway_plan as _RP
+        cols = list(_RP.ARMED_ELAPSED_S)
+        c0 = float(getattr(st, "col", cols[0]) or cols[0])
+        col = cols[min((cols.index(c0) if c0 in cols else 0) + int(n_before), len(cols) - 1)]
+        cur = getattr(st, "S", None)
+        mid = None
+        if tested is not None and tested[1] is not None and tested[2] is not None and tested[2] >= tested[1] > 0:
+            mid = 0.5 * (float(tested[1]) + float(tested[2]))
+        if mid is not None:
+            got = _RP.shot_from_ladder(lad, col, cur, "mid", mid)
+            if got is not None:
+                return got
+        obs = [o for o in _RP.fresh_obs(lad.get("sym_u", ""), r.sym, time.time()) if o[0] in ("S", "delta")]
+        if obs:
+            kind, val, _ts = max(obs, key=lambda o: o[2])
+            return _RP.shot_from_ladder(lad, col, cur, kind, val)
+    except Exception:                                          # noqa: BLE001
+        return None
+    return None
+
+
+def _n2(v) -> str:
+    return "-" if v is None else f"{float(v):.2f}"
+
+
+def _record_miss(r, gone, t_end, fail) -> None:
+    """r205 - a Runaway RAN / SHOT cancel is a MATRIX_MISS (runaway_plan.matrix_miss_ran: one WARNING, one journal row)
+    on r's own post; fail (the move's last post) also logs MATRIX_FAIL. Never raises."""
+    try:
+        from strategy.runaway_plan import matrix_miss_ran, matrix_fail
+        miss = matrix_miss_ran(r, now=t_end, kind=gone)
+        mv = _MOVE_POSTS.get(r.rk)
+        if mv is not None and mv["posts"]:
+            k = int(getattr(r, "shot_n", 0) or len(mv["posts"])) - 1
+            mv["posts"][min(max(k, 0), len(mv["posts"]) - 1)]["miss"] = miss
+            if fail:
+                matrix_fail(mv["posts"], occ=r.occ, now=t_end)
+    except Exception:                                          # noqa: BLE001
+        pass
+
+
+def _owed_miss(r) -> None:
+    """r205c - write a deferred SHOT miss (record + the quote path) once the next shot is out. Never raises."""
+    try:
+        t_end = getattr(r, "miss_owed", None)
+        if t_end is None:
+            return
+        r.miss_owed = None
+        _record_miss(r, "SHOT", t_end, False)
+        logger.info("[oneshot] %s shot %s @ %.2f missed: quote path %s", r.occ, getattr(r, "shot_n", "?"), r.limit,
+                    _quote_path(r.sym, r.t_post, t_end, r.limit))
+    except Exception:                                          # noqa: BLE001
+        pass
+
+
+def _move_of(rk, signal):
+    """r205 - the accepted move's post ledger for a STAGED Runaway fire (None for every other plan and for an unstaged
+    signal): keyed by the move's 50 (signal.underlying_tp50) and the ET day; a different 50 is a new move."""
+    if str(rk[1]) != "RunawayContinuation" or getattr(signal, "staged", None) is None:
+        return None                                             # the plan's staged posts only (every live Runaway fire)
+    try:
+        key = (round(float(getattr(signal, "underlying_tp50", 0.0) or 0.0), 2), now_et().date().isoformat())
+    except Exception:                                          # noqa: BLE001
+        key = (0.0, "")
+    mv = _MOVE_POSTS.get(rk)
+    if mv is None or mv["key"] != key:
+        mv = _MOVE_POSTS[rk] = {"key": key, "posts": []}
+    return mv
 
 
 def _thesis_of(r):
@@ -1704,8 +1972,9 @@ def _thesis_of(r):
         if th is None:
             return None
         same = th["dir"] == str(r.pid[2]).lower()
-        return {"ok": bool(th["ok"] and same), "age": time.monotonic() - float(th["t"]),
-                "why": th["why"] if same else f"the plan's thesis is now {th['dir'] or 'no direction'}, not {r.pid[2]}"}
+        return {"ok": bool(th["ok"] and same), "age": time.monotonic() - float(th["t"]), "t": float(th["t"]),
+                "why": th["why"] if same else f"the plan's thesis is now {th['dir'] or 'no direction'}, not {r.pid[2]}",
+                "withdraw": bool(th.get("withdraw"))}
     except Exception:                                          # noqa: BLE001
         return None
 
@@ -1736,6 +2005,33 @@ def _mark_hold(r, quotes):
     return None
 
 
+def _is_shot(r) -> bool:
+    """r205b - a paper SHOT: the order posts a plan's staged price (signal.staged - the ARMED matrix row, a rapid
+    follow-up, the ready path's staged order)."""
+    return getattr(getattr(r, "signal", None), "staged", None) is not None
+
+
+def _mark_touch(r, quotes):
+    """r205b (PAPER_SHOT_FILL "MARK_TOUCH"; paper only) - (ts, bid, ask) of the FIRST quote after the post whose mark is
+    at or under the BUY limit, or None."""
+    for q in sorted(quotes, key=lambda x: float(x[0])):
+        b, a = float(q[1] or 0.0), float(q[2] or 0.0)
+        if a <= 0 or b < 0 or a < b:
+            continue
+        if (a + b) / 2.0 <= float(r.limit) + 1e-9:
+            return float(q[0]), b, a
+    return None
+
+
+def _paper_mark_fill(r, quotes):
+    """r205b - the paper mark fill in force for r: (hit (ts, bid, ask) or None, rule name, rule text). MARK_TOUCH applies
+    to a shot only (_is_shot); everything else is r204's MARK_HOLD3 (_mark_hold)."""
+    if PAPER_SHOT_FILL == "MARK_TOUCH" and _is_shot(r):
+        return (_mark_touch(r, quotes), "mark-touch",
+                "PAPER_SHOT_FILL MARK_TOUCH: the mark at or under the limit on a quote")
+    return _mark_hold(r, quotes), "mark-hold", f"the mark at or under the limit for {ENTRY_MARK_HOLDS} quotes"
+
+
 def _quote_path(sym: str, t0: float, t1: float, limit: float = 0.0) -> str:
     """'+0.0s 20.00/20.20, +1.3s 20.40/20.60 ...' - the contract's stored quotes since the post (log text only)."""
     try:
@@ -1750,13 +2046,11 @@ def _quote_path(sym: str, t0: float, t1: float, limit: float = 0.0) -> str:
 def _lead_book(contract, strategy: str = ""):
     """(book, why): the freshest book once it passes lead_entry.fresh, re-read every FRESH_POLL_S for at most
     FRESH_WAIT_S; (None, why) when no fresh quote came. A contract with no streamer symbol is never priced.
-    r204 (ENTRY.9 A): a lead_entry.REST_QUOTE_STRATEGIES fire (Runaway) does not wait on the stream: a stored quote that
-    is not fresh is replaced at once by ONE REST snapshot of the contract (_rest_book, <= REST_QUOTE_TIMEOUT_S)."""
+    r205: every plan waits on the stream here (r204's fire-time REST snapshot left the fire path; a Runaway fire posts
+    its plan's staged price and never comes here). `strategy` is kept for the callers' shape."""
     sym = str(getattr(contract, "streamer_symbol", "") or "")
     if not sym:
         return None, "the contract has no streamer symbol (no streamed quote to check)"
-    if str(strategy or "") in _LE.REST_QUOTE_STRATEGIES:                   # r204 (ENTRY.9 A)
-        return _rest_book(contract, sym)
     t_end = time.monotonic() + _LE.FRESH_WAIT_S
     why = ""
     while True:
@@ -1768,25 +2062,6 @@ def _lead_book(contract, strategy: str = ""):
         if time.monotonic() >= t_end:
             return None, why
         time.sleep(_LE.FRESH_POLL_S)
-
-
-def _rest_book(contract, sym):
-    """r204 (ENTRY.9 A) - the stored book when lead_entry.fresh passes it; else one REST snapshot of the contract, taken
-    now (lead_entry.rest_quote), as the book (lead_entry.snapshot_book); (None, why) when neither (no post this tick,
-    the fire is not spent)."""
-    now = time.time()
-    book = _LE.read_book(sym, INSTRUMENT, now)
-    ok, why = _LE.fresh(book, now)
-    if ok:
-        return book, why
-    occ = str(getattr(contract, "symbol", "") or "")
-    q, lat = _LE.rest_quote(occ)
-    if q is None:
-        return None, f"{why}; {lat}"
-    rx = time.time()
-    logger.info("[oneshot] %s fresh quote by REST snapshot %.2f / %.2f in %.2f s (the stream: %s)", occ, q[0], q[1],
-                float(lat), why)
-    return _LE.snapshot_book(book, sym, q[0], q[1], rx), f"REST snapshot {q[0]:.2f} / {q[1]:.2f} ({float(lat):.2f} s; {why})"
 
 
 def _read_live_order(session, account, placed):
@@ -1881,13 +2156,26 @@ def _oneshot_entry(eng, signal, contracts: int):
         _SPENT.pop(rk, None)
     contract = getattr(signal, "contract", None)
     occ = str(getattr(contract, "symbol", "") or "")
-    book, fwhy = _lead_book(contract, pid[0])                    # r204 (ENTRY.9 A): Runaway snapshots a stale quote
-    if book is None:
-        logger.info("[oneshot] %s BUY not posted - no fresh quote (%s); the next tick may fire again", occ, fwhy)
-        _NOQUOTE[rk] = {"why": fwhy, "occ": occ}               # r204 (LOG.8): enter() says it as a notice
+    _mv = _move_of(rk, signal)                                  # r205: the accepted move's posts (Runaway only)
+    if _mv is not None and len(_mv["posts"]) >= ARMED_MAX_POSTS:
+        logger.warning("[oneshot] %s %s: post %d refused - this move's %d posts are spent (MATRIX_FAIL)", pid[0], occ,
+                       len(_mv["posts"]) + 1, ARMED_MAX_POSTS)
+        _SPENT[rk] = {"seen": now_m, "why": "MATRIX_FAIL"}
         return None, "", 0
-    now = time.time()
-    limit, lwhy, scls = _LE.lead_limit(book, now, INSTRUMENT)   # r188 (LEAD.4): tape speed x quote width, never the spread
+    staged = getattr(signal, "staged", None)                    # r205 (ARMED): the plan's price, worked out before
+    if staged is not None and getattr(staged, "limit", None) and getattr(staged, "book", None) is not None:
+        book, fwhy = staged.book, str(getattr(staged, "why", "") or "staged")
+        now = time.time()
+        limit, lwhy, scls = float(staged.limit), str(getattr(staged, "lwhy", "") or ""), "POST"
+    else:
+        staged = None
+        book, fwhy = _lead_book(contract, pid[0])               # r205: the stream (r204's fire-time REST is gone)
+        if book is None:
+            logger.info("[oneshot] %s BUY not posted - no fresh quote (%s); the next tick may fire again", occ, fwhy)
+            _NOQUOTE[rk] = {"why": fwhy, "occ": occ}           # r204 (LOG.8): enter() says it as a notice
+            return None, "", 0
+        now = time.time()
+        limit, lwhy, scls = _LE.lead_limit(book, now, INSTRUMENT)   # r188 (LEAD.4): tape speed x quote width
     if scls == "SKIP":
         logger.warning("[oneshot] SKIP wide quote %s %s - no post, the fire is spent (no retry)", occ, lwhy)
         _SPENT[rk] = {"seen": now_m, "why": "ONE_SHOT_SKIP_WIDE"}
@@ -1900,16 +2188,25 @@ def _oneshot_entry(eng, signal, contracts: int):
     key = _lr.intent_key((_PF.PAPER_KEY_PREFIX if eng.paper_trading else "") + occ, "open", "single")
     r = _SN(pid=pid, rk=rk, key=key, live=not eng.paper_trading, placed=None, oid="", limit=float(limit),
             contracts=int(contracts), sym=book.sym, occ=occ, contract=contract, signal=copy.copy(signal),
-            t_post=None, last_ask=now_m, ran_since=None, bid=book.bid, ask=book.ask, why=f"{fwhy}; {lwhy}",
+            t_post=None, last_ask=now_m, posted_m=now_m, ran_since=None, bid=book.bid, ask=book.ask, why=f"{fwhy}; {lwhy}",
             booking=None, session=None, account=None, post_fill=getattr(eng, "_post_fill_hook", None), rec=None)
-    logger.info("[oneshot] %s BUY 1 order @ %.2f on %.2f / %.2f (%s; %s) - it rests until filled or not coming back",
-                occ, limit, book.bid, book.ask, fwhy, lwhy)
+    if _mv is not None:                                         # r205: this move's post n (1..ARMED_MAX_POSTS)
+        _st = staged or _SN()
+        r.shots = list(getattr(_st, "shots", None) or []) or None   # the pre-staged follow-ups (rapid shots)
+        r.rest_s = shot_rest_s(book.bid, book.ask) if r.shots else None
+        _mv["posts"].append({"n": len(_mv["posts"]) + 1, "t": time.time(), "occ": occ, "limit": float(limit),
+                             "row_S": getattr(_st, "S", None), "m_star": getattr(_st, "m_star", None),
+                             "ask_cap": getattr(_st, "ask_cap", None), "miss": None})
+        r.shot_n = len(_mv["posts"])
+    logger.info("[oneshot] %s BUY 1 order @ %.2f on %.2f / %.2f (%s; %s) - it rests until filled or not coming back%s",
+                occ, limit, book.bid, book.ask, fwhy, lwhy,
+                f" [post {r.shot_n} of {ARMED_MAX_POSTS} for this move]" if _mv is not None else "")
     if eng.paper_trading:
         r.t_post = time.time()
         r.oid = f"PAPER-{uuid.uuid4().hex[:8].upper()}"
         eng._timing_rung(signal, r.oid, limit, book.bid, book.ask)
         _RESTING[rk] = r
-        out = _tend(eng, r, asked=True)
+        out = _tend(eng, r, asked=True, judge=staged is None)  # r205: a staged post's first tend books only
         return (out[0], out[1], out[2]) if out is not None else (None, "", 0)
     _posting = False
     session = account = None
@@ -1963,7 +2260,7 @@ def _oneshot_entry(eng, signal, contracts: int):
             eng._timing_outcome(signal, _SN(detail=f"reply lost: {type(e).__name__}"))
             _guard.after_lost_post(key, [occ], session, account, "single-leg entry", e, booking=r.booking)
         return None, "", 0
-    out = _tend(eng, r, asked=True)
+    out = _tend(eng, r, asked=True, judge=staged is None)      # r205: a staged post's first tend books only
     return (out[0], out[1], out[2]) if out is not None else (None, "", 0)
 
 
@@ -2120,12 +2417,11 @@ def _tend(eng, r, asked: bool, gone: str = "", judge: bool = True):
     else:
         _qs = _PF.quotes_between(r.sym, r.t_post + _PF.POST_EPS_S, time.time())
         hit = _PF.first_touch("buy", r.limit, _qs)
-        held = _mark_hold(r, _qs)                               # r204 (ENTRY.9 D): the mark held at / under the limit
+        held, _rname, _rtext = _paper_mark_fill(r, _qs)         # r204 (ENTRY.9 D) mark-hold / r205b the shot lever
         if held is not None and (hit is None or held[0] < hit[0]):
             o = _SN(filled=True, seconds=round(max(0.0, held[0] - r.t_post), 3), fill_bid=held[1], fill_ask=held[2],
                     fill_price=float(r.limit), t_post=r.t_post,
-                    detail=(f"paper mark-hold fill @ {r.limit:.2f} (the mark at or under the limit for "
-                            f"{ENTRY_MARK_HOLDS} quotes: {held[1]:.2f} / {held[2]:.2f})"))
+                    detail=(f"paper {_rname} fill @ {r.limit:.2f} ({_rtext}: {held[1]:.2f} / {held[2]:.2f})"))
             hit = None
         else:
             o = None
@@ -2154,12 +2450,13 @@ def _tend(eng, r, asked: bool, gone: str = "", judge: bool = True):
     return _cancel(eng, r, gone)
 
 
-def _cancel(eng, r, gone: str):
-    """Cancel the resting order (ONE_SHOT_GONE_<gone>), resolve the race, spend the fire."""
+def _cancel(eng, r, gone: str, defer_miss: bool = False):
+    """Cancel the resting order (ONE_SHOT_GONE_<gone>), resolve the race, spend the fire. r205c defer_miss (a rapid shot
+    replacing r): the miss record and the quote path wait until the next shot is out (_owed_miss)."""
     sig = r.signal
     tag = f"ONE_SHOT_GONE_{gone}"
     t_end = time.time()
-    path = _quote_path(r.sym, r.t_post, t_end, r.limit)
+    path = "(written after the next shot)" if defer_miss else _quote_path(r.sym, r.t_post, t_end, r.limit)
     if r.live:
         fill = confirm_order_fill(r.session, r.account, r.placed, [(r.occ, 1, +1)],
                                   what=f"single-leg entry ({tag} {r.limit:.2f})", deadline_s=0.0)
@@ -2177,6 +2474,20 @@ def _cancel(eng, r, gone: str):
     else:
         w = _SN(side="buy", posted=r.limit, t_post=r.t_post, t_cancel=t_end, sym=r.sym)
         ph = _PF.settle(w, time, wait=True)
+        if ph is None and PAPER_SHOT_FILL == "MARK_TOUCH" and _is_shot(r):   # r205b: the whole rest, to the cancel
+            mt = _mark_touch(r, _PF.quotes_between(r.sym, r.t_post + _PF.POST_EPS_S, t_end))
+            if mt is not None:
+                o = _SN(filled=True, seconds=round(max(0.0, mt[0] - r.t_post), 3), fill_bid=mt[1], fill_ask=mt[2],
+                        fill_price=float(r.limit), t_post=r.t_post,
+                        detail=(f"paper mark-touch fill @ {r.limit:.2f} (PAPER_SHOT_FILL MARK_TOUCH: the mark at or "
+                                f"under the limit on a quote: {mt[1]:.2f} / {mt[2]:.2f})"))
+                _paper_record(r, o)
+                eng._timing_outcome(sig, _SN(filled=True, net_price=o.fill_price, order_id=r.oid, quantity=r.contracts,
+                                             detail=o.detail, working_order_id=None, fill_ids=None))
+                _end(eng, r, "filled", spent=False)
+                logger.info("[PAPER oneshot] %s %s: filled in the cancel race @ %.2f (limit %.2f; %s)", r.occ, tag,
+                            o.fill_price, r.limit, o.detail)
+                return o.fill_price, r.oid, r.contracts
         if ph is not None:
             o = _paper_outcome(r, (r.t_post + ph.seconds, ph.fill_bid, ph.fill_ask))
             _paper_record(r, o)
@@ -2190,8 +2501,16 @@ def _cancel(eng, r, gone: str):
         eng._timing_outcome(sig, _SN(filled=False, net_price=None, order_id=r.oid, quantity=0, detail=tag,
                                      working_order_id=None, fill_ids=None))
     eng._timing_end(sig)
-    spent = _spends(r, gone)                                    # r204 (ENTRY.9 C)
-    _end(eng, r, tag, spent=spent)
+    _fail = False
+    if gone in ("RAN", "SHOT") and str(r.pid[0]) == "RunawayContinuation":   # r205: price outran the matrix
+        mv = _MOVE_POSTS.get(r.rk)
+        _fail = bool(mv is not None and mv["posts"] and len(mv["posts"]) >= ARMED_MAX_POSTS)
+        if defer_miss and not _fail:
+            r.miss_owed = t_end                                 # r205c: recorded after the next shot is out
+        else:
+            _record_miss(r, gone, t_end, _fail)
+    spent = True if _fail else _spends(r, gone)                 # r204 (ENTRY.9 C); r205: a 3rd miss spends it
+    _end(eng, r, tag + (" MATRIX_FAIL" if _fail else ""), spent=spent)
     why = getattr(r, "gone_why", "")
     logger.info("[oneshot] %s %s%s: BUY @ %.2f cancelled after %.0f s, %s; quote path: %s",
                 r.occ, tag, f" ({why})" if why else "", r.limit, t_end - r.t_post,
@@ -2227,7 +2546,13 @@ def _tend_resting_locked(eng, fills_only: bool, out: list) -> list:
             continue
         try:
             gone = ""
-            if fills_only:
+            _th = _thesis_of(r)                                 # r205: the plan withdrew THIS order -> cancel now
+            withdrawn = bool(_th is not None and _th.get("withdraw") and _th["age"] <= ASK_GRACE_S
+                             and float(_th.get("t", 0.0)) >= float(getattr(r, "posted_m", 0.0) or 0.0))
+            if withdrawn:
+                gone = "WITHDRAWN"                              # cancelled now; NOT spent (_spends): the next close may fire
+                r.gone_why = _th["why"]
+            elif fills_only:
                 if r.live and (r.t_post is None or time.time() - r.t_post >= ONESHOT_MAX_REST_S):
                     continue                                    # the tick's TIMEOUT owns it: no slice read
             elif time.monotonic() - r.last_ask > ASK_GRACE_S:
@@ -2247,7 +2572,25 @@ def _tend_resting_locked(eng, fills_only: bool, out: list) -> list:
                     logger.info("[oneshot] %s BUY @ %.2f: the plan has not asked for %.0f s (a gate refused it) but "
                                 "its thesis holds (%s) - the order keeps resting", r.occ, r.limit,
                                 time.monotonic() - r.last_ask, th["why"])
-            got = _tend(eng, r, asked=False, gone=gone, judge=not fills_only)
+            shot = bool(getattr(r, "shots", None) and r.t_post is not None and not gone)
+            tested = None
+            if shot and fills_only and r.live:                  # r205c: a live shot's broker read keeps its cadence
+                tested = _shot_tested(r)
+                due = tested is not None and int(getattr(r, "shot_n", 0) or 0) < ARMED_MAX_POSTS
+                if not due and time.time() - float(getattr(r, "read_at", 0.0) or 0.0) < LIVE_SHOT_READ_S:
+                    if tested is None:
+                        _backstop_note(r)
+                    continue
+            if r.live:
+                r.read_at = time.time()
+            got = _tend(eng, r, asked=False, gone=gone, judge=(withdrawn or not fills_only))
+            if (got is None or got[0] is None) and _RESTING.get(pid) is r and shot:
+                if tested is None:
+                    tested = _shot_tested(r)                    # r205c: a NEW quote that shows the shot missed
+                if tested is not None and int(getattr(r, "shot_n", 0) or 0) < ARMED_MAX_POSTS:
+                    got = _rapid_shot(eng, r, tested)           # the pre-staged follow-up, at once (no clock)
+                elif tested is None:
+                    _backstop_note(r)                           # untested: it keeps resting
             if got is not None and got[0] is not None and got[2] > 0:
                 logger.info("[oneshot] %s resting entry filled - booked through the entry's own post-fill path", r.occ)
                 rec = eng._book_fill(r.signal, float(got[0]), str(got[1] or ""), int(got[2]), int(r.contracts))

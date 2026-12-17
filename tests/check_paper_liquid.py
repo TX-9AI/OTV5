@@ -1,6 +1,20 @@
 #!/usr/bin/env python3
 """
-tests/check_paper_liquid.py  v5.1
+tests/check_paper_liquid.py  v5.2
+v5.2  2026-12-17  OTV5 r205 (ARMED) — L5c RE-PINNED: r205 changes entry_engine.py on purpose (the operator 2026-12-16: "There
+      should be no calculation when it fires": a staged signal posts the plan's price with no _lead_book / lead_limit;
+      r204's fire-time REST snapshot and _rest_book removed; the withdraw cancel; tests/check_armed_fire F1-F9,
+      check_runaway_entry_thesis v5.1). L5c's question - did PAPER.4 touch an entry path - is unchanged: entry_engine.py
+      still passes no post_n / kind to paper_fill, and the file (without its header and LOG.8's notice) is pinned to
+      r205's digest R205_EE (r204's R204_EE 3729ceeee3b4da6e kept for the record). No other check changes. r205b (the
+      fix-up before land; r205 as first built never landed) re-pins R205_EE once more, 94a067575d8d7100 ->
+      396c3be507603347: entry_engine adds the PAPER_SHOT_FILL lever (MARK_HOLD3 default / MARK_TOUCH for staged paper
+      shots; tests/check_paper_shot_fill S1-S7) - an entry path again by design; still no post_n / kind to paper_fill.
+      r205c (the final build; the operator 2026-12-17 "Concur, on all points") re-pins R205_EE once more,
+      396c3be507603347 -> 2fcb3a175a834cf9: PAPER_SHOT_FILL defaults to MARK_TOUCH and a shot is replaced on the quote
+      that tests it (tests/check_paper_shot_fill v5.1 S1, tests/check_armed_fire v5.2 F14); still no post_n / kind.
+      r205d re-pins it once more, 2fcb3a175a834cf9 -> f6b5639ea890e61d: shots 2 / 3 are keyed to the tested quote's matrix
+      row (_keyed_shot) and the shot's log text carries one suffix (tests/check_armed_fire v5.3 F14); still no post_n / kind.
 v5.1  2026-12-16  OTV5 r204 (LOG.8 + ENTRY.9) — L5c RE-PINNED: r204 changes entry_engine.py on purpose - LOG.8's log-only
       notice (noquote_note and the lines tagged "r204 (LOG.8)", removed by unlog8 as before) and ENTRY.9, the operator
       order 2026-12-16 18:46 ET (the Runaway one-shot's REST snapshot, thesis-judged cancels, unspent non-thesis cancels,
@@ -71,6 +85,7 @@ if PF is None:
     sys.exit(2)
 
 R204_EE = "3729ceeee3b4da6e"   # r204: sha256(unlog8(entry_engine.py) without its header docstring)[:16] - ENTRY.9 changes entries
+R205_EE = "f6b5639ea890e61d"   # r205 (as landed, r205d): ARMED + MARK_TOUCH + quote-driven keyed shots (r205c 2fcb3a175a834cf9, r205b 396c3be507603347)
 R201 = {   # sha256(source without its header docstring [and without _paper_close_strict])[:16] at r201 e6937dc
     "execution/entry_engine.py": "436f7645672c7b92",
     "execution/exit_engine.py": "bf98a496d8662477",
@@ -281,10 +296,10 @@ def l5():
     src = open(os.path.join(ROOT, "execution", "entry_engine.py")).read()
     got = digest(unlog8(src), _DROP["execution/entry_engine.py"])     # r204 (LOG.8): its log-only notice removed
     check("L5c entry_engine.py passes no post_n / kind to paper_fill and, but for its header docstring and r204's "
-          "log-only LOG.8 notice, is byte-identical to r204's pin (every paper and live entry path; r204 ENTRY.9 "
-          "re-pinned it from r201's)",
-          "post_n" not in src and "kind=\"exit\"" not in src and got == R204_EE,
-          f"digest {got} pinned {R204_EE} (r204; r201 was {R201['execution/entry_engine.py']})")
+          "log-only LOG.8 notice, is byte-identical to r205's pin (every paper and live entry path; r204 ENTRY.9 "
+          "re-pinned it from r201's, r205 ARMED from r204's)",
+          "post_n" not in src and "kind=\"exit\"" not in src and got == R205_EE,
+          f"digest {got} pinned {R205_EE} (r205; r204 was {R204_EE}, r201 {R201['execution/entry_engine.py']})")
     S.setup()
     m0 = S.last_id()
     pr = S.paper_enter([(0, 3.40, 3.50), (0.5, 3.70, 3.80)])    # the led limit (~3.60) is left below the ask

@@ -1,5 +1,22 @@
 """
-main.py  v5.57
+main.py  v5.58
+v5.58  2026-12-17  OTV5 r205 (ARMED; the operator 2026-12-16: "There should be no calculation when it fires, if you
+      worked out the multi-point matrix ahead of it." / "That IS precisely the PURPOSE of having a PLAN.") — THE
+      RUNAWAY'S STAGED ORDER IS FIRED FROM THE OBSERVER SLICE. (1) every tick drops the matrix in force before anything
+      runs (strategy/runaway_plan.disarm): a matrix lives from its build to the next tick. (2) NEW
+      _stage_runaway_armed, right after the Runaway dispatch: when the plan built an ARMED matrix this tick it is
+      completed with the hard gates the order path would run - the lane (DORMANT), the admission table, the
+      one-per-session cap, the afternoon debit cutoff, OBS.1, the pin-proximity gate (the centre row's signal) - as
+      one admission predicate, COMMIT.2 as ONE isolated predicate (analysis/commitment.blocks on this tick's state;
+      paper and live alike), and each priced row's size (risk_manager.size_for, the same arguments as
+      _execute_entry_signal: budget rule, the signal's stop premium, the scaling switch), plus the poster
+      (_post_armed_row: entry_engine.enter on the row's own signal and sizing, the post-fill hook to _post_entry_fill
+      with this tick's ctx, then - after the order is out, record only - COMMIT.2's commit_gate row). (3) NEW
+      _observer_slice = runaway_plan.fire_armed then _tend_resting_entries(fills_only=True), every slice of the
+      end-of-tick sleep, and sleep_observing's NEW due_fn = runaway_plan.next_due shortens the slice that crosses a
+      minute boundary while a staged matrix stands and polls every 0.25 s for 3 s after it, so a body close beyond
+      the 50 posts the row within ~0.25 s of the close reaching the store (the feed flushes candles every 2 s) instead
+      of on the next 15 s tick. The tick path is unchanged (a Runaway signal now carries the plan's staged price).
 v5.57  2026-12-16  OTV5 r204 (BLIND.3; alert only; REC-20261216-6) — THE PRE-OPEN BLINDNESS RECORD IS CLEARED AT
       THE RTH SESSION RESET. 2026-12-16 (and 12-14) CVX: the 09:15:30 pre-open observation pass read the store before
       candle-feed's first heartbeat and left record_blindness("HEARTBEAT_STALE", ...); nothing reads or clears that record
@@ -4858,6 +4875,7 @@ def attempt_new_entry(ctx: dict, ms: MarketState, state: BotState):
                 get_orb_engine().mark_triggered()
             except Exception:                                  # noqa: BLE001
                 pass
+        _stage_runaway_armed(ctx, ms, state, _sigj)     # r205 (ARMED): the matrix's hard gates, sizes and poster
 
     # RETIRE.5 (r103): the GEX pin butterfly's slot here (_attempt_butterfly) is removed with the fly.
     _attempt_park(ctx, ms, state, chain=chain)          # r288 (PARK.1)
@@ -6549,6 +6567,7 @@ def main_loop(state: BotState):
         _pr_df, _pr_on = None, False    # r191 (PRE.7) — the tick's df_1m for the prepared-plan record
         state.tick_count += 1
         _touch_heartbeat(state.tick_count)   # r168 — the emergency watchdog's liveness read
+        _armed_disarm("a new tick")          # r205 (ARMED): a matrix lives from its build to the next tick
         try:                                # r147 (QTIME.1): record only - when this tick started and read
             from utils import tick_reads as _tick_reads
             _tick_reads.begin(tick_start)
@@ -7089,7 +7108,8 @@ def main_loop(state: BotState):
         _woke = _fo.sleep_observing(max(0, POLL_INTERVAL_SECONDS - elapsed),
                                     lambda: get_position_manager(state.paper_trading).get_open_records(),
                                     lambda: _obs_chain,
-                                    slice_fn=lambda: _tend_resting_entries(state, fills_only=True))   # r187 LEAD.3
+                                    slice_fn=lambda: _observer_slice(state),    # r187 LEAD.3; r205 ARMED fire first
+                                    due_fn=_armed_next_due)                     # r205: the minute-boundary slice
         if _woke:
             logger.info("[floor-watch] %s %s mid %.3f <= stop %.4f (quote %.1fs old) - running the tick %.1fs early",
                         str(_woke.get("trade_id"))[:8], _woke.get("strategy"), _woke.get("mid") or 0.0,
@@ -7385,6 +7405,155 @@ def _hand_booked_to_manager(state: BotState) -> list:
             logger.error(f"[guard] booked entry {str(rec.get('trade_id', ''))[:8]} hand-over failed "
                          f"({type(exc).__name__}: {exc}) - its row is open; the next restart resumes it")
     return recs
+
+
+# ── r205 (ARMED) — the Runaway's staged order: staged on the tick, fired from the observer slice ─────────────────
+def _armed_disarm(why: str = "") -> None:
+    """Drop the Runaway matrix in force (strategy/runaway_plan.disarm). Never raises."""
+    try:
+        from strategy import runaway_plan as _RP
+        _RP.disarm("RunawayContinuation", why)
+    except Exception:                                          # noqa: BLE001
+        pass
+
+
+def _armed_next_due():
+    """sleep_observing's due_fn: the earlier of runaway_plan.next_due() and entry_engine.next_shot_due() (r205c: while a
+    pre-staged shot rests, every SHOT_POLL_S - the shot is replaced on the quote that tests it); None when neither.
+    Never raises."""
+    try:
+        from strategy import runaway_plan as _RP
+        from execution import entry_engine as _ee
+        ds = [d for d in ((_RP.next_due() if _RP.ARMED else None), _ee.next_shot_due()) if d is not None]
+        return min(ds) if ds else None                         # r205: also a resting shot's next quote look
+    except Exception:                                          # noqa: BLE001
+        return None
+
+
+def _observer_slice(state: BotState) -> None:
+    """Every observer slice (r187 LEAD.3; r205): the ARMED fire first (runaway_plan.fire_armed - nothing staged: a dict
+    lookup, no read), then the resting entries' fills-only tend. Never raises."""
+    try:
+        from strategy import runaway_plan as _RP
+        if _RP.ARMED:
+            _RP.fire_armed()
+    except Exception as exc:                                   # noqa: BLE001
+        logger.error(f"[armed] slice fire failed ({type(exc).__name__}: {exc}) - the tick decides")
+    _tend_resting_entries(state, fills_only=True)
+
+
+def _stage_runaway_armed(ctx, ms, state, _sigj=None) -> None:
+    """r205 (ARMED) — complete the Runaway plan's matrix built THIS tick with what _execute_entry_signal would decide
+    for its order, so the fire decides nothing: ONE admission predicate (the lane, the admission table, the one-per-
+    session cap, the afternoon debit cutoff, OBS.1, the pin-proximity gate on the centre row's signal), COMMIT.2 as ONE
+    isolated predicate (analysis/commitment.blocks, this tick's state), each priced row's size (size_for exactly as
+    the order path calls it) and the poster. Logs one line. Never raises: an error leaves the matrix unstaged (it
+    never fires)."""
+    try:
+        from strategy import runaway_plan as _RP
+        name = "RunawayContinuation"
+        m = _RP.ARMED.get(name)
+        if m is None or m.staged:
+            return
+        rows = [r for r in m.rows if r.signal is not None]
+        if not rows:
+            m.admit_ok, m.admit_why = False, "no priced row"
+            m.commit2_ok, m.commit2_why = False, "no priced row"
+            m.staged = True
+            return
+        cen = min(rows, key=lambda r: abs(r.S - m.S0))
+        for r in rows:
+            _stamp_vix(r.signal, ctx)
+            _stamp_adx(r.signal, ctx)
+        why = ""
+        _route = _router.route(name, getattr(state, "paper_trading", True))
+        _walled = _route == _router.PAPER and getattr(state, "paper_trading", True) is not True
+        if _route == _router.DORMANT:
+            why = "the lane is DORMANT on this box"
+        elif not _admission_allows(name):
+            why = "the admission table refuses it this tick"
+        elif _one_per_session_used(name):
+            why = "one per session on this box - already traded today"
+        elif _afternoon_debit_blocked(name, now_et()):
+            why = "past the afternoon debit cutoff"
+        elif _observe.is_active(name):
+            why = "observed past its entry end (OBS.1, log only)"
+        elif any(_sig_num(r.signal, "underlying_stop") for r in rows):
+            why = "a row carries an underlying stop - ENT.1 belongs to the tick funnel; a staged post carries none"
+        elif PIN_PROXIMITY_ACTIVE and name not in PIN_EXEMPT:
+            _v = pin_proximity_verdict(ctx)
+            if _v[1] is not None and _v[0] and not pin_ahead_allows(cen.signal, ctx, _v):
+                why = f"pin proximity: {_v[1]:.3f} EM from pin {_v[3]:g} in a PINNING regime"
+        m.admit_ok, m.admit_why = (not why), (why or "admitted")
+        from analysis import commitment as _cm
+        _blk, _st, _cwhy = _cm.blocks(cen.signal, ctx, mode=COMMIT_GATE_MODE)      # COMMIT.2: the one predicate
+        m.commit2_ok = not _blk
+        m.commit2_why = (f"the {m.direction} side is ABANDONED" if _blk
+                         else f"{_st or 'state unread'}{(' - ' + _cwhy) if _cwhy else ''}")
+        risk_mgr = get_risk_manager()
+        _struct = _STRUCTURE_BY_NAME.get(name) or "long_debit"
+        _rl = logging.getLogger("risk.risk_manager")            # one STAGED line, not a size line per row
+        _rl_lvl = _rl.level
+        _rl.setLevel(logging.WARNING)
+        try:
+            _size_rows(rows, risk_mgr, _struct)
+        finally:
+            _rl.setLevel(_rl_lvl)
+        entry_eng = _paper_wall.entry_engine() if _walled else get_entry_engine(state.paper_trading)
+        m.poster = (lambda row, _c=ctx, _s=state, _j=_sigj, _e=entry_eng, _w=_walled:
+                    _post_armed_row(row, _c, _s, _j, _e, _w))
+        m.staged = True
+        ready = [r for r in m.rows if not m.hold_reason(r)]
+        logger.info("[armed] %s STAGED %d rows (%d ready to fire): admission %s; COMMIT.2 %s; sizes %s", name,
+                    len(m.rows), len(ready), m.admit_why, m.commit2_why,
+                    sorted({r.contracts for r in rows if r.size_ok}) or "none")
+    except Exception as exc:                                   # noqa: BLE001
+        logger.warning(f"[armed] staging failed ({type(exc).__name__}: {exc}) - the matrix will not fire; the tick "
+                       f"path stands")
+
+
+def _size_rows(rows, risk_mgr, _struct) -> None:
+    """r205 (ARMED) — each priced row's size: risk_manager.size_for exactly as _execute_entry_signal calls it for a
+    Runaway signal (the budget rule: no geometry, the signal's stop premium, the scaling switch) on the row's own
+    projected premium (entry_premium = m*). An invalid signal or a refused size leaves size_ok False with the reason."""
+    for r in rows:
+        if not r.signal.is_valid:
+            r.size_ok, r.why = False, "invalid signal"
+            continue
+        z = risk_mgr.size_for(_struct, premium=r.signal.entry_premium, budget_usd=None,
+                              stop_premium=_sizing_stop_premium(r.signal), grade="UNGRADED",
+                              noise_floor=0.0, scaled=_scaling_on(r.signal))   # no geometry: the budget rule
+        r.sizing = z
+        r.size_ok = bool(z.allowed and int(z.contracts or 0) > 0)
+        if r.size_ok:
+            r.contracts = int(z.contracts)
+            r.signal.contracts, r.signal.total_cost = z.contracts, z.total_cost
+        else:
+            r.why = r.why or f"sizing rejected: {z.reject_reason}"
+
+
+def _post_armed_row(row, ctx, state, _sigj, entry_eng, _walled):
+    """r205 (ARMED) — the poster: the row's own signal and sizing through entry_engine.enter (the one-shot posts the
+    row's staged price), the post-fill path as _execute_entry_signal wires it. Record only, after the order is out:
+    COMMIT.2's commit_gate row (the same predicate the row carried). Returns the booked record, else None."""
+    sig, z = row.signal, row.sizing
+    _x1_arm(entry_eng)
+    entry_eng._post_fill_hook = (lambda rec, _s=sig, _c=ctx, _z=z, _j=_sigj, _w=_walled:
+                                 _post_entry_fill(rec, _s, _c, state, _z, _j, True, _w))
+    try:
+        record = entry_eng.enter(signal=sig, sizing=z)
+    finally:
+        entry_eng._post_fill_hook = None
+    if not state.paper_trading and not _walled:
+        _hand_booked_to_manager(state)
+    if record:
+        _post_entry_fill(record, sig, ctx, state, z, _sigj, True, _walled)
+    try:
+        from analysis import commitment as _cm
+        _cm.gate(sig, ctx, mode=COMMIT_GATE_MODE, paper=PAPER_TRADING or _walled, contracts=z.contracts)
+    except Exception:                                          # noqa: BLE001
+        pass
+    return record
 
 
 def _tend_resting_entries(state: BotState, fills_only: bool = False) -> list:

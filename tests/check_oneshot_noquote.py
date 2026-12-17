@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-tests/check_oneshot_noquote.py  v5.0
+tests/check_oneshot_noquote.py  v5.1
+v5.1  2026-12-17  OTV5 r205 (ARMED) — Q4 RE-PINNED, NOT WEAKENED: r205 changes _oneshot_entry on purpose (a staged signal
+      posts the plan's price with no _lead_book / lead_limit; the 3-post ledger per accepted move; the rapid shots'
+      rest; tests/check_armed_fire F1-F14). Q4's behaviour assertion is unchanged (no fresh quote, no staged price ->
+      no broker session / account / place_order reached); _oneshot_entry's digest (less the lines tagged "r204 (") is
+      pinned to r205's (R205_ONESHOT); enter() stays r203's.
 v5.0  2026-12-16  OTV5 r204 (LOG.8) — new. LOG ONLY: THE ONE-SHOT'S NO-FRESH-QUOTE RETURN IS A NOTICE, NOT "Entry order
       failed" AT ERROR (execution/entry_engine v5.27; REC-20261216-5: 12-16 UNH 09:41:05 logged "BUY not posted - no
       fresh quote ... the next tick may fire again" and then enter()'s "Entry order failed — no confirmed fill, no
@@ -47,6 +52,7 @@ FAILED, RAN = [], []
 # ENTRY.9 A: the fire's strategy handed to _lead_book, whose stream path for other plans check_mark_rapid M3 pins)
 R203 = {"_oneshot_entry": "46b36046b28bbf5e",   # r203's function less its one line ENTRY.9 replaces (tagged in r204):
         "enter": "17387e997343c5c2"}              #   "book, fwhy = _lead_book(contract)"; r203 whole = 80a0170f9a3c438c
+R205_ONESHOT = "1f824dcb94ab93d5"                       # r205 (ARMED): _oneshot_entry less the "r204 (" lines, re-pinned
 
 
 def check(name, ok, detail=""):
@@ -236,9 +242,9 @@ for nm, want in R203.items():
     seg = ast.get_source_segment(src, fn[0]) if fn else ""
     seg = "".join(ln for ln in seg.splitlines(True) if "r204 (" not in ln)
     dig[nm] = hashlib.sha256(seg.encode()).hexdigest()[:16]
-    ok_d = ok_d and dig[nm] == want
+    ok_d = ok_d and dig[nm] == (R205_ONESHOT if nm == "_oneshot_entry" else want)
 check("Q4 still no order off a stale quote: live _place_single_leg -> (None, '', 0) with no broker session / account "
-      "reached; _oneshot_entry and enter are r203's but for the lines tagged 'r204 ('",
+      "reached; enter is r203's but for the lines tagged 'r204 ('; _oneshot_entry is r205's (re-pinned)",
       ret == (None, "", 0) and not BROKER and ok_d, f"ret={ret} broker={BROKER} digests={dig} want={R203}")
 
 # ── Q5 ─────────────────────────────────────────────────────────────────────────

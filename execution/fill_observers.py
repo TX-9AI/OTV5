@@ -1,5 +1,10 @@
 """
-execution/fill_observers.py  v5.3
+execution/fill_observers.py  v5.4
+v5.4  2026-12-17  OTV5 r205 (ARMED) — sleep_observing takes due_fn: when it returns an epoch inside the current slice,
+      that slice ends then (at least 10 ms away), so main's slice_fn runs at it - the Runaway's staged matrix is looked
+      at just after a minute boundary and every 0.25 s for 3 s after it (strategy/runaway_plan.next_due). None (nothing
+      staged) or an unreadable due_fn: slices of WATCH_EVERY_S exactly as before. The sleep's total, the watch and the
+      wake rule are unchanged.
 v5.3  2026-12-10  OTV5 r187 (LEAD.3) — sleep_observing takes slice_fn: called once after every WATCH_EVERY_S slice, before
       the quote watch (whatever the watch mode), so main books a resting one-shot entry fill within ~2 s and the same
       slice's watch already sees the new position. Never raises; the sleep's total and the wake rule are unchanged.
@@ -283,20 +288,30 @@ def observe_watch(records, chain, now: Optional[float] = None, db_path: Optional
 
 
 def sleep_observing(seconds: float, records_fn, chain_fn, _sleep=time.sleep, _clock=time.time,
-                    slice_fn=None) -> Optional[dict]:
+                    slice_fn=None, due_fn=None) -> Optional[dict]:
     """Sleep `seconds` in WATCH_EVERY_S slices, observing between them; never raises.
 
     r280 (EXIT.5): with OT_FLOOR_WATCH=trade (the default) a fresh cross on a WAKE_STRATEGIES position ENDS the sleep
     and returns its "woke" row, so the tick runs now. It only wakes: the tick decides. Otherwise the total is unchanged
     and it returns None. A wrong level costs one early tick, never a trade.
     r187 (LEAD.3): slice_fn (main: the resting one-shot entry's fills-only tend) runs after every slice, first.
+    r205 (ARMED): due_fn() -> an epoch (or None): a slice ends at it when it falls inside the slice (>= 10 ms away).
     """
     end = _clock() + max(0.0, float(seconds))
     while True:
-        left = end - _clock()
+        now = _clock()
+        left = end - now
         if left <= 0:
             return None
-        _sleep(min(WATCH_EVERY_S, left))
+        step = min(WATCH_EVERY_S, left)
+        if due_fn is not None:
+            try:
+                due = due_fn()
+                if due is not None:
+                    step = min(step, max(0.01, float(due) - now))
+            except Exception:                                    # noqa: BLE001
+                pass
+        _sleep(step)
         if slice_fn is not None:
             try:
                 slice_fn()

@@ -1,6 +1,14 @@
 #!/usr/bin/env python3
 """
-tests/check_runaway_entry_thesis.py  v5.0
+tests/check_runaway_entry_thesis.py  v5.1
+v5.1  2026-12-17  OTV5 r205 (ARMED) — E1 / E2 RE-POINTED, NOT DROPPED: r205 takes r204's fire-time REST snapshot off the
+      fire path (the brief's ruling 7: the snapshot is the plan's, at BUILD time only - strategy/runaway_plan._basis;
+      a Runaway fire posts the plan's staged price). E1 now proves the fire posts WITHOUT a read: a staged Runaway
+      signal on the same 4.7 s-old stream posts the staged limit IN THE SAME CALL (the clock does not move), ZERO
+      rest_quote calls, ZERO lead_entry.read_book / fresh calls; an unstaged Runaway signal takes no snapshot either.
+      E2 keeps its every assertion but the snapshot count, which is now ZERO (was one): a stale quote without a staged
+      price -> no post, zero broker calls, the fire NOT spent, the LOG.8 notice, the stream wait exactly as PARK's.
+      E3-E7 unchanged (rest_quote itself, B, C, D, the wiring).
 v5.0  2026-12-16  OTV5 r204 (ENTRY.9) — new. THE RUNAWAY ONE-SHOT ENTERS ON ITS FIRE AND STAYS IN WHILE ITS THESIS HOLDS
       (execution/entry_engine v5.28, execution/lead_entry v5.3, strategy/runaway_plan v5.6; the operator order 2026-12-16
       18:46 ET). 12-16 UNH: the 50 accepted 09:41:03; no post (quote 4.7 s old); the next post cancelled ONE_SHOT_GONE_THESIS
@@ -9,11 +17,12 @@ v5.0  2026-12-16  OTV5 r204 (ENTRY.9) — new. THE RUNAWAY ONE-SHOT ENTERS ON IT
 Driven through the REAL EntryEngine._place_single_leg -> _oneshot_entry / tend_resting on check_mark_rapid's harness (fake
 clock, scratch feed store, counting broker); lead_entry.rest_quote is the only stub where a REST read would go out.
 
-  E1  (A) a Runaway fire whose stored quote is 4.7 s old takes ONE REST snapshot and posts off it IN THE SAME CALL (no
-      wait on the stream: the clock does not move), at lead_limit of the snapshot's quote; "fresh quote by REST snapshot"
-      is logged; a fresh stored quote takes no snapshot
-  E2  (A) the snapshot fails (no reply, a timeout, crossed / locked) -> no post, zero broker calls, the fire NOT spent, the
-      LOG.8 notice; PARK with a stale quote waits on the stream exactly as before and never takes a snapshot
+  E1  (r205) a STAGED Runaway fire on a 4.7 s-old stored quote posts the staged limit IN THE SAME CALL (the clock does
+      not move) with zero rest_quote / read_book / fresh calls; an unstaged Runaway fire on a fresh quote posts lead_limit
+      and takes no snapshot
+  E2  (r205) an unstaged Runaway fire on a stale quote (whatever a REST read would answer) -> no post, zero broker calls,
+      the fire NOT spent, the LOG.8 notice, ZERO snapshots; PARK with a stale quote waits on the stream exactly as before
+      and never takes a snapshot
   E3  (A) lead_entry.rest_quote itself: no open session -> refused with no login attempt; a reply slower than its bound ->
       refused within the bound; crossed / locked / zero-ask replies refused; a good reply -> (bid, ask) and its latency;
       REST_QUOTE_TIMEOUT_S 1.0, REST_QUOTE_STRATEGIES == ("RunawayContinuation",)
@@ -115,23 +124,37 @@ def main():
             check(f"{n} (r204 ENTRY.9 not present)", False, "r203")
         return 1
 
-    # ── E1 ─────────────────────────────────────────────────────────────────────
+    # ── E1 (r205: the staged fire posts with no read at all) ───────────────────────────────────────────────────
     reset()
     stale(3.40, 3.70)
     stub, undo = with_rest(((3.45, 3.55), 0.18))
+    reads = {"read_book": 0, "fresh": 0}
+    _rb, _fr = LE.read_book, LE.fresh
+
+    def _cnt(n, f):
+        def g(*a, **k):
+            reads[n] += 1
+            return f(*a, **k)
+        return g
+    LE.read_book, LE.fresh = _cnt("read_book", _rb), _cnt("fresh", _fr)
     b = H.CountingBroker()
+    want = 3.55
     try:
         with H.bind(b, EE):
+            sg = H.signal(H.contract(3.40, 3.70))
+            sg.staged = NS(limit=want, book=NS(sym=H.STREAM, bid=3.45, ask=3.60, q_rx=H.CLOCK.time(),
+                                               known=H.CLOCK.time(), delta=0.0, gamma=0.0, u=None, u_at_q=None, v=0.0,
+                                               atr_s=None), why="ARMED row S 13.00 (test)", lwhy="staged")
             t0 = H.CLOCK.t
-            r = EE.EntryEngine(paper_trading=False)._place_single_leg(H.signal(H.contract(3.40, 3.70)), 1)
+            r = EE.EntryEngine(paper_trading=False)._place_single_leg(sg, 1)
             t1 = H.CLOCK.t
     finally:
         undo()
-    want = LE.lead_limit(NS(bid=3.45, ask=3.55, delta=0.0, gamma=0.0, u=None, u_at_q=None, v=0.0, atr_s=None),
-                         H.CLOCK.time(), "SOFI")[0]
+        LE.read_book, LE.fresh = _rb, _fr
     posted = H.posts(b)
-    ok1 = (stub.n == 1 and b.n["place"] == 1 and t1 == t0 and posted and abs(posted[0] - want) < 1e-9
-           and logs("fresh quote by REST snapshot 3.45 / 3.55"))
+    ok1 = (stub.n == 0 and b.n["place"] == 1 and t1 == t0 and posted and abs(posted[0] - want) < 1e-9
+           and reads == {"read_book": 0, "fresh": 0} and not logs("REST snapshot"))
+    EE._RESTING.clear()
     reset()
     H.set_quote(H.STREAM, 3.45, 3.55)
     stub2, undo = with_rest(((9.0, 9.1), 0.1))
@@ -141,10 +164,11 @@ def main():
             EE.EntryEngine(paper_trading=False)._place_single_leg(H.signal(H.contract(3.45, 3.55)), 1)
     finally:
         undo()
-    check("E1 (A) a stale Runaway quote: ONE REST snapshot, posted in the same call off the snapshot (lead_limit), no "
-          "wait; a fresh stored quote takes no snapshot",
+    check("E1 (r205) a STAGED Runaway fire on a 4.7 s-old quote posts the staged limit in the same call with zero "
+          "rest_quote / read_book / fresh calls; an unstaged fire on a fresh quote takes no snapshot",
           ok1 and stub2.n == 0 and b2.n["place"] == 1,
-          f"rest {stub.n} place {b.n} t {t0}->{t1} posted {posted} want {want} | fresh rest {stub2.n} place {b2.n}")
+          f"rest {stub.n} reads {reads} place {b.n} t {t0}->{t1} posted {posted} want {want} | fresh rest {stub2.n} "
+          f"place {b2.n}")
     EE._RESTING.clear()
 
     # ── E2 ─────────────────────────────────────────────────────────────────────
@@ -168,7 +192,7 @@ def main():
                     BR.hold = oh
         finally:
             undo()
-        if not (out is None and b.calls() == 0 and not EE._SPENT and not EE._RESTING and stub.n == 1
+        if not (out is None and b.calls() == 0 and not EE._SPENT and not EE._RESTING and stub.n == 0   # r205: no snapshot
                 and logs("no entry - BUY not posted, no fresh quote")):
             bad[label] = (out, b.n, dict(EE._SPENT), stub.n, CAP.recs[-3:])
     reset()
@@ -181,8 +205,9 @@ def main():
     finally:
         undo()
     park_ok = r == (None, "", 0) and stub.n == 0 and H.CLOCK.t >= LE.FRESH_WAIT_S - 1e-6 and b.calls() == 0
-    check("E2 (A) the snapshot fails (no reply / crossed) -> no post, zero broker calls, the fire NOT spent, the LOG.8 "
-          "notice; PARK on a stale quote waits FRESH_WAIT_S on the stream and takes no snapshot",
+    check("E2 (r205) an unstaged Runaway fire on a stale quote -> no post, zero broker calls, the fire NOT spent, the "
+          "LOG.8 notice, ZERO snapshots (whatever REST would answer); PARK on a stale quote waits FRESH_WAIT_S on the "
+          "stream and takes no snapshot",
           not bad and park_ok, f"{bad} park={r} rest={stub.n} t={H.CLOCK.t} calls={b.n}")
 
     # ── E3 ─────────────────────────────────────────────────────────────────────

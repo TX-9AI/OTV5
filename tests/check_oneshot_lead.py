@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_oneshot_lead.py  v5.6
+tests/check_oneshot_lead.py  v5.7
+v5.7  2026-12-17  OTV5 r205 (ARMED) — O14d RE-POINTED, NOT WEAKENED: main's slice_fn is now _observer_slice(state)
+      (the ARMED fire first, then _tend_resting_entries(state, fills_only=True) exactly as before); O14d asserts that
+      wiring, that _observer_slice does nothing but a dict test when nothing is staged (`if _RP.ARMED:`), and every
+      assertion it made (zero broker calls over 15 s, 8 slices, has_resting() returns first) is unchanged.
 v5.6  2026-12-16  OTV5 r203 (PAPER.4) — O13j's version pin follows paper_fill to v5.3 (the liquid-chain close); its
       content pins are unchanged.
 v5.5  2026-12-15  OTV5 r199 — TEST CLOCK ONLY: setup() pins the fake clock's epoch (CLOCK.base) to the scenario's ET start,
@@ -697,9 +701,11 @@ def o14():
         _sleep14(eng, 15.0, b, per)
     msrc = open(os.path.join(ROOT, "main.py")).read()
     check("O14d nothing resting: zero broker calls over a 15 s sleep (8 slices); main's slice_fn is "
+          "_observer_slice(state) (r205: the ARMED fire, a dict test when nothing is staged) then "
           "_tend_resting_entries(state, fills_only=True), which returns before any read when has_resting() is False",
           b.calls() == 0 and len(per) == 8 and not EE._RESTING
-          and "slice_fn=lambda: _tend_resting_entries(state, fills_only=True)" in msrc
+          and "slice_fn=lambda: _observer_slice(state)" in msrc                     # r205: the ARMED fire, then ...
+          and "    _tend_resting_entries(state, fills_only=True)\n" in msrc and "if _RP.ARMED:" in msrc
           and "tend_resting(fills_only=fills_only)" in msrc and "if not _ee.has_resting():" in msrc,
           f"calls {b.n} slices {len(per)}")
     # (e) live, resting (no touch): <= 1 get_order per slice, none past ONESHOT_MAX_REST_S, no slice cancels

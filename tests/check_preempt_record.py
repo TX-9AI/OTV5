@@ -1,6 +1,17 @@
 #!/usr/bin/env python3
 """
-tests/check_preempt_record.py  v5.1
+tests/check_preempt_record.py  v5.2
+v5.2  2026-12-17  OTV5 r205 (ARMED) — R10 RE-PINNED, NOT WEAKENED: r205 removes the R floor for Runaway on purpose (the
+      operator 2026-12-16: "Enter immediately upon a body close over the 50 & take our chances"; strategy/criteria
+      R_FLOOR_NONE), so the replay's plan_tick / plan_check rows change (Runaway's "r" check is recorded with gate None
+      and its verdict text names "no R floor"); trades, candles and chain_marks are byte-identical. REPLAY_DIGEST is
+      r205's; R10 now ALSO replays with the R floor put back (criteria.R_FLOOR_NONE = ()) and requires r181's digest
+      a6c3db6eebd727cb exactly - so the only decision-table change is the floor, and the ARMED matrix / staged price
+      write no decision row. The replay hands strategy/runaway_plan its fake clock (as it does options_chain and
+      candle_feed): the plan's staged order reads the basis quote's age on it. Every other R10 assertion is unchanged.
+      r205c (the final build; the operator 2026-12-17 "Concur, on all points"): the R floor STAYS for Runaway (criteria
+      has no R_FLOOR_NONE again), so REPLAY_DIGEST is r181's a6c3db6eebd727cb once more - the decision tables equal
+      r181's / r204's exactly with the ARMED matrix in; the floor-put-back replay is kept (it now replays the same tree).
 v5.1  2026-12-16  OTV5 r204 (ENTRY.9) — R6's _lead_book stub accepts the fire's strategy (entry_engine v5.28 passes it so a
       Runaway fire can take a REST snapshot); the stub's book and every assertion are unchanged.
 v5.0  2026-12-12  OTV5 r191 (PRE.7; record only) — new. THE PREPARED-PLAN RECORD (contract v1.1b, OTVpro
@@ -91,7 +102,8 @@ os.environ.pop("OT_DAILY_LOSS_LIMIT", None)
 ET = ZoneInfo("America/New_York")
 DAY = (2026, 12, 3)
 FAILED = []
-REPLAY_DIGEST = "a6c3db6eebd727cb"     # R10: the replay's decision tables on r181 f0e5b47 and r190 6bb80b8 (no record)
+REPLAY_DIGEST = "a6c3db6eebd727cb"     # R10 (r205c): the floor kept = r181 f0e5b47 / r190 6bb80b8 / r204 (r205b: 871187a0b0e0f099)
+REPLAY_DIGEST_FLOOR = "a6c3db6eebd727cb"   # R10: the same with the floor put back = r181 f0e5b47 / r190 6bb80b8 / r204
 
 # contract v1.1b's columns (s2.0-s2.7, s3, s5.1, s5.2), transcribed: (name, type, not null)
 _PPT = ("system T1 symbol T1 strategy T1 direction T1 plan_ts_epoch R1 tick_id I1 boot_epoch R1 tick_start_epoch R1 "
@@ -607,6 +619,8 @@ def main():
         clk = Clock(ep(9, 29, 50))
         oc_time, cf_time = OC.time, CF._time
         OC.time = types.SimpleNamespace(time=clk, monotonic=time.monotonic, sleep=time.sleep)
+        rp_time = RPLAN.time                                    # r205: the plan's staged order reads the replay's clock
+        RPLAN.time = types.SimpleNamespace(time=clk, monotonic=time.monotonic, sleep=time.sleep)
         CF._time = types.SimpleNamespace(time=clk, monotonic=time.monotonic, sleep=time.sleep, perf_counter=clk)
         if PR is not None:
             PR._clock = clk
@@ -713,6 +727,7 @@ def main():
         finally:
             pin.unset()
             OC.time, CF._time = oc_time, cf_time
+            RPLAN.time = rp_time
             if PR is not None:
                 PR._clock = REAL_PR_CLOCK
                 PR.ENABLED = True
@@ -1156,17 +1171,30 @@ def main():
             rs = replay("raising")
             base = replay("base")
         dg = {"on": on2[0], "off": off[0], "raising": rs[0], "base": base[0]}
-        ok10 = (len(set(dg.values())) == 1 and dg["on"] == REPLAY_DIGEST and on2[1]["plan_tick"] >= 60
+        from strategy import criteria as _CRf                   # r205: the floor put back -> r181's tables exactly
+        _had = hasattr(_CRf, "R_FLOOR_NONE")                    # r205c: absent (the floor is kept); replay as is
+        _nf = getattr(_CRf, "R_FLOOR_NONE", ())
+        try:
+            if _had:
+                _CRf.R_FLOOR_NONE = ()
+            dg["floor"] = replay("off")[0]
+        finally:
+            if _had:
+                _CRf.R_FLOOR_NONE = _nf
+        _fl = dg.pop("floor")
+        ok10 = (len(set(dg.values())) == 1 and dg["on"] == REPLAY_DIGEST and _fl == REPLAY_DIGEST_FLOOR
+                and on2[1]["plan_tick"] >= 60
                 and on2[1]["plan_check"] >= 300 and on2[1]["trades"] >= 2 and on2[1]["chain_marks"] == 2 * len(STRIKES)
                 and (ABSENT or all(v > 0 for k, v in on2[2].items() if k in ("prepared_plan_tick", "bar_outcome")))
                 and not any(off[2].values()) and not any(rs[2].values()) and not any(base[2].values()))
-        d10 = f"digests={dg} want={REPLAY_DIGEST} rows={on2[1]} off={off[1]} raising={rs[1]} new_on={on2[2]} new_off={off[2]} booked={[b if isinstance(b, tuple) else (b.get('strategy'), b.get('entry_premium')) for b in on2[4]]}"
+        d10 = f"digests={dg} want={REPLAY_DIGEST} floor-back={_fl} want={REPLAY_DIGEST_FLOOR} rows={on2[1]} off={off[1]} raising={rs[1]} new_on={on2[2]} new_off={off[2]} booked={[b if isinstance(b, tuple) else (b.get('strategy'), b.get('entry_premium')) for b in on2[4]]}"
         print(f"       ({d10})")
     except Exception as exc:                                    # noqa: BLE001
         import traceback
         d10 = f"{type(exc).__name__}: {exc} {traceback.format_exc()[-900:]}"
     check("R10 NO DECISION CHANGES: the replayed paper session writes byte-identical plan_tick, plan_check, trades, "
-          "candles and chain_marks (its nine columns) with the record on, off, raising and base, equal to r181's",
+          "candles and chain_marks (its nine columns) with the record on, off, raising and base, equal to r181's (r205c: "
+          "Runaway keeps its R floor), and the floor-put-back replay equal to r181's too",
           ok10, d10)
 
     # ── R11 never raises, bounded ─────────────────────────────────────────────────────────────────────────────────

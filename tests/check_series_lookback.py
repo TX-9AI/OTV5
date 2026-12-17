@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-# tests/check_series_lookback.py — v5.4
+# tests/check_series_lookback.py — v5.5
+# v5.5  2026-12-17  OTV5 r205 (ARMED) — L3 reviews two new readers: strategy/runaway_plan.sigma_15s (the underlying's quote
+#   mids over the trailing ARMED_REALISED_WINDOW_S 600 s of this session, + 30 s; the matrix's sigma and drift) and
+#   strategy/runaway_plan.fresh_obs (the newest underlying / option quote and greeks event in the last 60 s; the fire's
+#   key). Both bounded below on ts_epoch (L4). No check dropped or loosened. r205b (the fix-up before land) adds a third:
+#   strategy/runaway_plan.iv_slope (one contract's quotes over the trailing 600 s of this session + 10 s and the
+#   underlying's + 30 s; the matrix's IV-vs-spot slope, BUILD time only), bounded below on ts_epoch (L4).
 # v5.4  2026-12-11  OTV5 r188 (LEAD.4) — L3 reviews one new reader: execution/lead_entry.atr_per_s (the underlying's
 #   quote mids over the last ATR_WINDOW_S 300 s, the FROZEN_V5 1 m ATR). Twelve read sites now.
 # v5.3  2026-12-10  OTV5 r184 (LEAD.1) — L3 reviews two new readers: execution/lead_entry.read_book (the contract's newest
@@ -57,8 +63,12 @@ READERS = {
     ("execution/lead_entry.py", "read_book"): "now-60 s (the contract's newest quote) and now-15 s (underlying; r184)",
     ("execution/paper_fill.py", "flushed_through"): "now-3600 s, MAX(ts_epoch) only (index; r184)",
     ("execution/lead_entry.py", "atr_per_s"): "now-ATR_WINDOW_S (300 s; the underlying's 1 m ATR, FROZEN_V5; r188)",
+    ("strategy/runaway_plan.py", "sigma_15s"): "now-ARMED_REALISED_WINDOW_S (600 s) - 30 s, this session (r205)",
+    ("strategy/runaway_plan.py", "fresh_obs"): "now-60 s (the newest underlying / option quote and greeks; r205)",
+    ("strategy/runaway_plan.py", "iv_slope"): "now-ARMED_REALISED_WINDOW_S (600 s) - 10 s (the contract) / - 30 s (the "
+                                              "underlying), this session; the IV term's slope (r205b)",
 }
-READER_SITES = 12     # derived/surface.derive holds two reads; r181: + paper_fill.quotes_between; r184: + 3; r188: + 1
+READER_SITES = 17     # derived/surface.derive holds two reads; r181: + paper_fill.quotes_between; r184: + 3; r188: + 1; r205: + 3 (sigma_15s 1, fresh_obs 2); r205b: + 2 (iv_slope: the contract, the underlying)
 # function name -> (positional index of the window argument, keyword name)
 CALLS = {
     "aggression": (2, "window_s"),

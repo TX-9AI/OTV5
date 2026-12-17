@@ -1,5 +1,13 @@
 """
-execution/lead_entry.py  v5.3
+execution/lead_entry.py  v5.4
+v5.4  2026-12-17  OTV5 r205 (ARMED) — DOCS AND ONE COMMENT: rest_quote is no longer called at a fire. Since r205 a Runaway
+      fire posts its plan's staged price (strategy/runaway_plan: the ARMED matrix row, or the ready path's staged
+      order) and entry_engine._lead_book waits on the stream for every plan; REST_QUOTE_STRATEGIES now names the plans
+      whose BUILD may refresh a truly dead basis quote (> runaway_plan.ARMED_BASIS_DEAD_S 10 s, crossed, missing) with
+      ONE rest_quote while the matrix is built. rest_quote, snapshot_book, lead_limit, fresh() and every constant are
+      unchanged. r205b: read_book's book also carries the chain row's vega and iv (chain_marks vega / iv, one guarded
+      read; None when the row or the columns are missing) for the ARMED matrix's IV term (strategy/runaway_plan
+      iv_term); no other field changes.
 v5.3  2026-12-16  OTV5 r204 (ENTRY.9 A; the operator 2026-12-16: "Get a fucking fresh quote to align with our trigger.") —
       A RUNAWAY FIRE WHOSE STREAMED QUOTE IS NOT FRESH TAKES A FRESH ONE AT THAT MOMENT: one TastyTrade REST market-data
       read of the contract (GET /market-data/Equity Option/`occ` - the SDK's get_market_data, the call the bot already
@@ -91,7 +99,7 @@ MAX_QUOTE_AGE_S = 0.5        # the operator's spec: never price an entry on a qu
 QUOTE_HARD_CAP_S = 3.0       # backstop: the contract's own newest receipt (upstream lattice ~1.5 s)
 FRESH_WAIT_S = 1.0           # how long to wait for a fresh quote (4 marks writes at 0.25 s), then post nothing
 FRESH_POLL_S = 0.05          # re-read step while waiting (local sqlite read)
-REST_QUOTE_STRATEGIES = ("RunawayContinuation",)   # r204 (ENTRY.9 A): a stale stream -> one REST snapshot at the fire
+REST_QUOTE_STRATEGIES = ("RunawayContinuation",)   # r205: a dead basis -> one REST snapshot at the plan's BUILD (never the fire)
 REST_QUOTE_TIMEOUT_S = 1.0   # r204: the snapshot's bound; no reply inside it -> no post this tick (not spent)
 ORDER_LATENCY_S = 2.0        # post -> book L: no recorded post->ack on a paper week, so the 2 s paper value
 VELOCITY_GAIN = 1.0          # r188: THE MAP's underlying at arrival = the newest underlying at send + this x v x L (the
@@ -279,9 +287,18 @@ def read_book(streamer_symbol: str, underlying: str, now: float, db_path: Option
         u_now = rows[-1] if rows else None
         u_q = at(q_rx)
         v = velocity(rows, u_now[0]) if u_now is not None else 0.0
+        vega = iv = None                                       # r205b: the chain row's vega / iv (the ARMED IV term)
+        try:
+            gv = _one(c, "SELECT vega, iv FROM chain_marks WHERE streamer_symbol = ?", (streamer_symbol,))
+            if gv:
+                vega = float(gv[0]) if gv[0] is not None else None
+                iv = float(gv[1]) if gv[1] is not None else None
+        except (sqlite3.Error, TypeError, ValueError):
+            vega = iv = None
         return SimpleNamespace(sym=streamer_symbol, bid=bid, ask=ask, q_rx=q_rx, delta=delta, gamma=gamma,
                                known=kt, u=u_now[1] if u_now else None, u_rx=u_now[0] if u_now else None,
-                               u_at_q=u_q[1] if u_q else None, v=v, atr_s=atr_per_s(c, underlying, now))
+                               u_at_q=u_q[1] if u_q else None, v=v, atr_s=atr_per_s(c, underlying, now),
+                               vega=vega, iv=iv)
     finally:
         c.close()
 

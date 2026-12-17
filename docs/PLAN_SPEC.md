@@ -1,5 +1,7 @@
 # PLAN_SPEC.md — every strategy declares its intent BEFORE the trigger
 
+**`PLAN_SPEC.md` v5.18 · 2026-12-17 · r205 (ARMED) — §30, the Runaway's contract: THE PLAN IS THE STAGED ORDER. While the plan holds only for the 50's acceptance it works out the multi-point ARMED matrix every tick (§30.6); the fire on the 1m body close is a lookup and a post, nothing computed; the R >= 1.00 floor applies to Runaway as before, judged per cell at the build (r205c); COMMIT.2 stays as one isolated predicate. The operator 2026-12-16: "There should be no calculation when it fires, if you worked out the multi-point matrix ahead of it." / "That IS precisely the PURPOSE of having a PLAN." / "Enter immediately upon a body close over the 50 & take our chances." / "Keep the commitment gate". r205b (the fix-up before land): each cell's m* carries Vega x dIV from the contract's own IV-vs-spot slope ("a second or third fire should catch it, or we need to work on that matrix"); a PAPER shot fills by the one lever `entry_engine.PAPER_SHOT_FILL` - MARK_HOLD3 (r204's rule) or MARK_TOUCH (the first quote during the shot's rest with mark <= the limit); live is untouched. r205c (the final build; the operator 2026-12-17, "Concur, on all points"): MARK_TOUCH is the default; a shot is replaced on the quote that tests it, never on a clock; the grid spans +/- 2 sigma (<= 81 rows); the R >= 1.00 floor stays for Runaway. r205d: shots 2 and 3 are keyed to the matrix row of the quote that tested the previous shot. The fizzle exit, COMMIT.2 and r204's ENTRY.9 are unchanged.**
+
 **`PLAN_SPEC.md` v5.17 · 2026-12-13 · r198 (RUN.14) — §30, the Runaway's contract: the arm is ONE 1m close beyond the 50 (single close, as traded; REC-20261208-2) plus the live price beyond at the firing tick; feasibility reads CLOSED 5m bars only (REC-20261127-3). The operator 2026-12-08: "Agree".**
 
 **`PLAN_SPEC.md` v5.16 · 2026-11-26 · r161 (LANE.1) — PARK's plan is ASKED when its box flag reads `on` or `paper_only` (`strategy/plan_state.py`); its declared intent, triggers and exits are unchanged. Where its order goes is not the plan's: `execution/order_router.py` routes it (on a live box with `paper_only`, the paper wall, paper at the mark, zero broker calls; `docs/ROUTING.md`). The operator, 2026-11-25: "I want park paperwalled until we enable it on the cash side, which is potentially January, if ever".**
@@ -1194,8 +1196,8 @@ Intent, his words: *"catch an early high velocity move from the market open wher
 | feasibility | the 5m ATR at or above 0.08% of price, a hard veto below 0.05% (config.py:1518-1519), over CLOSED 5m bars only since r198 (REC-20261127-3: start + 300 s <= now, a frame read after the latest close; main._runaway_atr_pct -> analysis/volatility_engine.closed_atr_pct). `target_delta` (strategy/runaway_continuation.py:263) returns DELTA_NEAR 0.25 / DELTA_DEEP 0.40, but the plan reads only whether it is None (strategy/runaway_plan.py:298): the map no longer picks a strike |
 | strike | `gamma_leverage_pick` (strategy/runaway_continuation.py:407) over `run x band` (strategy/runaway_plan.py:317): the run from the ORB boundary; the band 0.5 / 1.0 / 1.5 for a strength below 0.40 / between / at or above 0.70 (config.py:1523-1526), measured once at acceptance and frozen. Candidates: OTM on the move's side, premium (the ask, else the mark) above 0.05, a delta, a 20% floor wider than the bid/ask spread. Score (delta x R + 0.5 x gamma x R squared) / premium; the best within R of spot (ties to the nearer), else the chain's own first OTM strike if it survived the filters, else no trade |
 | expiry | today's, else the nearest listed after today; AM-settled contracts are dropped (data/options_chain.py:332-359) |
-| R | gain over the run / (20% of the ask) (strategy/runaway_plan.py:423-430); strict vetoes it, relaxed records it |
-| entry | the signal's premium is the contract's mark (strategy/runaway_continuation.py:547): paper books the mark; live walks the TRADES §6 ladder, never above it. The commitment gate applies (analysis/commitment.py:52, paper and live alike since r112) |
+| R | gain over the run / (20% of the ask) (strategy/runaway_plan.py:423-430); gates at R_FLOOR 1.00 (strict; relaxed MUTES) as for every strategy - the OTV4 r146 1:1 rule. r205 as first built removed it for Runaway; r205c (the operator 2026-12-17, "Concur, on all points") keeps it: the ready path through Plan.executable, every ARMED cell through the same criteria.r_verdict at the build (§30.6) |
+| entry | **since r205 the plan's STAGED price** (§30.6): an ARMED row looked up at the body close and posted from main's observer slice, or - once accepted and held - the order staged at the price (`stage_one`), carried on the signal (`sig.staged`); the one-shot posts it, rests it and tends it (execution/entry_engine). The commitment gate applies as ONE isolated predicate of the row (analysis/commitment.blocks, paper and live alike since r112) |
 | size | FLAT: floor(`RISK_PER_TRADE_USD` / (mark x 100)), `OT_RISK_USD` (risk/risk_manager.py:654; only Breakout is on the ramp, main.py:5117) |
 
 **Exits, as they run (the management plan first, then its calculator, the exit engine's ORB evaluator; first that fires):**
@@ -1216,6 +1218,89 @@ Intent, his words: *"catch an early high velocity move from the market open wher
 Pricing (r144, `ExitEngine._FLOOR_REASONS`, exit_engine.py:4585): the floor, the handoff, thesis dead and the backstop post
 at the mark and escalate - the mark, the mark, the bid, then MARKET (config.py:2604-2605); the target, the fizzle, theta
 bleed and the trail walk the exit ladder. The peak-decay stop never reads Runaway (config.py:1167). Paper books the mark.
+
+### 30.6 r205 — THE ARMED MATRIX: the plan is the staged order (supersedes the "entry" and "R" rows above where they differ)
+
+**When.** Every tick while the plan HOLDS only for the 50's acceptance: inside the window, a direction (the break's; before the
+break, the side of the range the price sits outside when the forming 1m bar opened inside it - that close may break AND
+accept at once, CVX 12-16), the break untraded or re-validated, the ATR reachable, a chain, not OBS.1. Built in
+`strategy/runaway_plan.build_matrix`, held in `runaway_plan.ARMED` from its build to the next tick (main disarms at the top of
+every tick).
+
+**The grid.** Acceptance-close prices S_i centred on the price, spanning +/- 2 sigma (r205c; r205 / r205b: 1 - UNH 12-11's close fell off a 1 sigma grid), sigma = the expected 15 s underlying move =
+max(the realised RMS of 15 s changes of the underlying's quote mid over the trailing 600 s of this session, S x IV_atm x
+sqrt(15 / (252 x 6.5 x 3600))). Step = max(one tick, sigma / 20) on the cent grid; at most 81 rows (40 steps a side: a snap
+error of at most sigma / 40; the cap never binds because the step is at least sigma / 20). Rows on the wrong side of the 50
+are kept as NO-FIRE rows: the lookup is total.
+
+**Each row (worked out before the close).** The contract (`gamma_leverage_pick` at S_i over the chain projected to S_i by its
+own delta / gamma, within run_i x band); m* = m0 + delta x dS + 1/2 gamma x dS^2 + theta x dt from the contract's BASIS QUOTE
+carried forward (the newest stored quote, dS from the underlying at its receipt, dt to the expected fire) **+ Vega x dIV**
+(r205b: dIV = beta x dS, beta = the contract's OWN IV-vs-spot slope over the trailing 600 s of the session - the quote mid's
+Black-Scholes IV against the underlying at each quote's receipt on the 15 s grid, OLS through the origin of the changes, shrunk
+by its t-statistic, beta = b t^2 / (1 + t^2); Vega = the chain row's vega per vol point, else the Black-Scholes vega at the
+newest mark IV; under 8 IV changes no term; `runaway_plan.iv_slope` / `iv_term`, computed at the build once per contract,
+never at the fire; `ARMED_IV_TERM` False restores the r205-as-first-built m*); the projected ask (m* + the current half-spread); the limit
+(below: at the drifted point, never the ask); R* (recorded, and judged at the build by `criteria.r_verdict` - a cell whose R* fails
+the 1.00 floor is held "R floor: R x below 1.00", read at the fire, never computed there); the 20% floor against the projected spread; and, staged by main right after the dispatch
+(`main._stage_runaway_armed`), the size (`size_for` exactly as the order path calls it, on m*), ONE admission predicate (the
+lane, the admission table, one per session, the afternoon cutoff, OBS.1, the pin gate) and **COMMIT.2 as ONE isolated
+predicate** (`analysis/commitment.blocks` on the tick's state; removing it is one field). A basis quote that is truly dead
+(> 10 s, crossed, missing) is refreshed by one REST read (`lead_entry.rest_quote`) AT BUILD TIME - never at the fire.
+
+**The fire.** Main's observer slice (`_observer_slice`, every ~2 s and aligned by `due_fn` to look just after each minute
+boundary and every 0.25 s for 3 s after it) reads the newest closed 1m bar once (`runaway_plan.closed_1m`: final when a later
+row exists or the feed heartbeat is 0.5 s past its end). The first BODY close beyond the 50 after the build (the engine's own
+latch reads the close, never a wick: `analysis/orb_engine._track_fifty_acceptance`) looks up the row nearest the close (bisect;
+a close outside the grid snaps to the edge row, flagged OFF GRID and counted) and posts it at once (`main._post_armed_row` ->
+`entry_engine.enter` -> the one-shot posts the staged limit). **Zero computation on the fire path:** no quote read, no
+freshness check, no pricing, greeks, R, sizing or COMMIT.2 call (tests/check_armed_fire F2). Projected vs realised (S, m, R,
+price) is logged right after the order is out. The next tick confirms: when the bar's FINAL close (the tick's frame) is not
+beyond the 50, the plan withdraws the order (ONE_SHOT_GONE_WITHDRAWN, the fire not spent).
+
+**Pricing: drift, never the ask (the operator 2026-12-17: "We have to account for some drift without paying the ask on
+entry.").** Each cell is priced at the DRIFTED completion state S_i + mu x (elapsed + dt_lat): mu = the underlying's realised
+drift over the same trailing 600 s as sigma (the mean 15 s change per second, signed), dt_lat = 2.0 s (close -> post ->
+fill: the slice posts <= 0.3 s after the close reaches the store and an order works ~1-2 s; = lead_entry.ORDER_LATENCY_S).
+The limit is min(m*, m* + 0.5 x half-spread (r188's wide cap, reused), the projected ask - 1 tick) - never the ask; the drift
+and the term that bound are logged in the ARMED line and at the fire.
+
+**The time axis (the operator: "If we account for all the possibilities, not knowing what to bid should not be one of our
+problems.").** Every row is priced in four columns, 0 / 1 / 2 / 3 s from the close to the post (the close reaches the store
+0-2 s after the minute, + the 0.25 s poll, + margin); the fire picks the column by the elapsed time (later than 3.5 s: the 3 s
+column, flagged LATE). Every reachable cell carries a bid or a planned NO_FIRE with its reason (`unknown_cells` is empty).
+
+**Any column keys the row (the operator: "Whatever the freshest variable we have will line up with a row on our matrix.").**
+Each row is one consistent state (S, mark, ask, delta, limit); within a contract they are monotone in S, so each is an index
+(`ArmedMatrix.lookup_by`). At the fire the FRESHEST of the underlying quote, the option quote and the greeks event keys the
+row of the close's contract; another observation as fresh (<= 1 s) keying a row more than one step away is a MATRIX_DISAGREE
+(record only). The keyed variable and its age are logged.
+
+**Misses, shots, the cap (the operator: "If price is outrunning our matrix, that's a bot problem." / "a second or third fire
+should catch it, or we need to work on that matrix" / "A wider spread may require a rapid second shot, god forbid a
+3rd.").** Every acceptance close outside the grid and every Runaway RAN or SHOT cancel is a MATRIX_MISS (one WARNING line,
+one signal-journal row the nightly review counts). Each cell carries its follow-up shots pre-staged (the same contract's next
+rows in the run's direction, one and two columns later). **r205c: a shot is replaced on a QUOTE, not a clock** - the moment
+a new quote (received after its post) shows it missed (mark and ask above the limit), the observer slice (looking every
+0.25 s while a shot rests) cancels it and posts the next pre-staged shot with zero computation before it rests; with no new
+quote within its spread band (<= 5%: 4.5 s; <= 15%: 3.0 s; wider: 1.5 s) the shot keeps resting (the backstop - never
+cancelled untested); THESIS / WINDOW / UNASKED / WITHDRAWN (and RAN / TIMEOUT) cancel as before. **r205d: the next shot is
+the tested quote's own row** - the miss quote's mid looked up against each row's cell m* in the shot's column in the
+contract's ladder built at the build (`runaway_plan._ladder` / `shot_from_ladder`; the limit is that cell's precomputed
+min(m*, mid + 0.5 x half, ask - 1 tick)); a row not ahead of the current shot's row steps +1 row; no usable mid -> the
+freshest of S / delta; no ladder -> the pre-staged shot. **r205d LEAD: every shot leads its keyed row by k rows** (the
+operator 2026-12-17: "We have to lead it by one or more rows to properly one-shot it."): k = row_lead(z), z = the underlying's
+30 s move before the build in the run's direction, in sigmas; each cell's posted limit = min(the same contract's cell k rows
+ahead, its own ask - 1 tick), worked out at the build (`runaway_plan.tape_lead` / `row_lead` / `_apply_lead`); the ready path's
+staged order leads the same k. Shipped: fixed k = 1 (ARMED_ROW_LEAD = 1; the ADAPTIVE map fitted on the design days chose k = 1 in every tape-speed tercile). At most 3 posts per accepted
+move; the 3rd (last) post rests on a quote miss and its RAN spends the fire and logs MATRIX_FAIL with all three posts. A paper
+shot fills at its limit on ONE quote whose mark <= the limit (`entry_engine.PAPER_SHOT_FILL` "MARK_TOUCH", r205c; the other
+value, "MARK_HOLD3", is r204's three consecutive marks).
+
+**Remaining latency.** The feed writes candles every 2 s (`data/candle_feed.FLUSH_INTERVAL_S`), so the close reaches the store
+0-2 s after the minute; the slice posts within 0.25 s of that. The feed folding a minute's last prints in after the minute
+(`utils/time_utils.BAR_FINAL_GRACE_S`) is the residual risk the withdraw rule covers. Quotes reach the store on the same 2 s
+flush, so a shot is replaced 0-2 s (+ <= 0.25 s) after the quote that tested it was received.
 
 ### 30.1 The rejection fact — one primitive, four consumers
 
