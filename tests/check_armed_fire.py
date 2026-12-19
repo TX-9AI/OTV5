@@ -1,6 +1,19 @@
 #!/usr/bin/env python3
 """
-tests/check_armed_fire.py  v5.4
+tests/check_armed_fire.py  v5.5
+v5.5  2026-12-18  OTV5 r208 (ENTRY.11; the operator 2026-12-18 "Yes": every staged Runaway post is capped at the live ask
+      read at the post, and a missing / stale / crossed / zero-bid quote posts nothing) — F2 RE-POINTED, NOT WEAKENED,
+      AND THE FIXTURE'S STREAM RESENDS AT THE POST. The fire path now reads ONE quote at the post (execution/
+      entry_engine._live_ask_cap: lead_entry.read_book + lead_entry.fresh, the existing freshness rule); F2's spied set
+      is unchanged and its "before" list must now be EXACTLY ["LE.read_book", "LE.fresh"] (that one read and its
+      judgement - still no rest_quote / lead_limit / pricing / greeks / R / sizing / COMMIT.2 call before the order
+      rests). NEW resend_at_post(): the live stream resends unchanged quotes on a ~1.5 s lattice (UNH 12-16: 74-84% of
+      quote events identical), so right before each staged post (wrapping the REAL _live_ask_cap) the fixture store
+      receives the contract's newest stored quote AGAIN, unchanged, 0.3 s before the post, and marks_flush = the post
+      instant; nothing is priced differently (every fixture limit is under its ask: no cap binds). Installed for
+      F1-F15 by main() and by check_box_flag_runaway R5; the cap itself is tests/check_entry_ask_cap's. F14's two
+      spied shot posts and F15's fire and shot likewise read exactly CAP_READ (was nothing). Every other assertion
+      unchanged.
 v5.4  2026-12-17  OTV5 r205 (r205d LEAD; the operator 2026-12-17: "lead the Mark by padding which row of the matrix we
       select based on our impression of the tape speed... We have to lead it by one or more rows to properly one-shot
       it.") — NEW F15 (the row lead at the fire and on a keyed shot, both lookups, spied); F1-F14 run on the matrix built
@@ -158,6 +171,9 @@ SPIED = [("LE", "read_book"), ("LE", "fresh"), ("LE", "rest_quote"), ("LE", "lea
          ("RP", "iv_slope"), ("RP", "iv_points_fit"), ("RP", "iv_term"), ("FO", "implied_vol")]   # r205b: the IV term
 
 
+CAP_READ = ["LE.read_book", "LE.fresh"]   # r208 (ENTRY.11): the live-ask cap's one read + its freshness rule, at the post
+
+
 def spy_on(ev):
     mods = {"LE": LE, "EE": EE, "RP": RP, "CR": CR, "CM": CM, "FO": FO}
     saved = []
@@ -184,6 +200,34 @@ def spy_on(ev):
         for mod, fn, real in saved:
             setattr(mod, fn, real)
     return undo
+
+
+def resend_at_post():
+    """r208 (ENTRY.11) - wrap the REAL entry_engine._live_ask_cap: just before it reads, the fixture's stream resends the
+    contract's newest stored quote UNCHANGED at the post instant - 0.3 s (quote_series) and marks_flush = the post
+    instant. Returns undo(). Direct sqlite (not lead_entry): F2's spies see only the cap's own read."""
+    real = EE._live_ask_cap
+
+    def wrap(contract, staged, limit, symbol=""):
+        try:
+            sym = str(getattr(contract, "streamer_symbol", "") or getattr(staged, "sym", "") or "")
+            now = float(EE.time.time())
+            c = A.db()
+            q = c.execute("SELECT ts_epoch, bid_price, ask_price FROM quote_series WHERE streamer_symbol = ? AND "
+                          "ts_epoch <= ? ORDER BY ts_epoch DESC LIMIT 1", (sym, now)).fetchone()
+            cm = c.execute("SELECT updated_epoch, bid, ask FROM chain_marks WHERE streamer_symbol = ?",
+                           (sym,)).fetchone()
+            best = max([x for x in (q, cm) if x], key=lambda x: float(x[0]), default=None)
+            if best is not None:
+                c.execute("INSERT INTO quote_series VALUES (?,?,?,?)", (sym, now - 0.3, best[1], best[2]))
+            c.execute("INSERT OR REPLACE INTO marks_flush VALUES (1, ?, 1)", (now,))
+            c.commit()
+            c.close()
+        except Exception:                                       # noqa: BLE001
+            pass
+        return real(contract, staged, limit, symbol)
+    EE._live_ask_cap = wrap
+    return lambda: setattr(EE, "_live_ask_cap", real)
 
 
 def fresh_engine_state():
@@ -239,12 +283,14 @@ def main():
     real_rest = LE.rest_quote
     LE.rest_quote = lambda occ, timeout_s=None: (None, "stubbed: no session")
     real_lead = RP.ARMED_ROW_LEAD
+    undo_resend = resend_at_post()                               # r208: the stream resends at each staged post
     try:
         RP.ARMED_ROW_LEAD = 0                                    # r205d: F1-F14 on the unled matrix they were built on
         rc = _main()
         RP.ARMED_ROW_LEAD = real_lead
         return _f15() or rc
     finally:
+        undo_resend()
         RP.ARMED_ROW_LEAD = real_lead
         LE.rest_quote = real_rest
         fresh_engine_state()
@@ -285,9 +331,10 @@ def _main():
         EE._RESTING = dict(tr)
     before = ev[:ev.index("POST")] if "POST" in ev else ev
     after = ev[ev.index("POST") + 1:] if "POST" in ev else []
-    check("F2 ZERO COMPUTATION: from the slice's fire_armed call until the order rests, no quote read / freshness / "
-          "pricing / greeks / R / sizing / COMMIT.2 call; the realised read comes after the post",
-          rec is not None and "POST" in ev and before == [] and "LE.read_book" in after,
+    check("F2 ZERO COMPUTATION: from the slice's fire_armed call until the order rests, no pricing / greeks / R / "
+          "sizing / COMMIT.2 / REST call - only (r208) the live-ask cap's ONE quote read and its freshness judgement; "
+          "the realised read comes after the post",
+          rec is not None and "POST" in ev and before == CAP_READ and "LE.read_book" in after,
           f"before {before} after {after} rec {rec}")
 
     # ── F3 off grid ────────────────────────────────────────────────────────────────────────────────────────────────
@@ -774,7 +821,7 @@ def _main():
           "before it rests; the 3rd (last) post rests on a miss (no 4th, no more polling) and its RAN is the MATRIX_FAIL",
           rests == (4.5, 3.0, 1.5) and pre_ok and due_ok and early == [shots[0]] and backstop == ([shots[0]], 1)
           and None not in want_lims and got_lims == want_lims and got_S == want_S and want_lims[0] != shots[1] and one_ladder
-          and fb == (True, True, True) and zero == [[], []] and len(shot_lines) == 2 and len(miss_shot) >= 2
+          and fb == (True, True, True) and zero == [CAP_READ, CAP_READ] and len(shot_lines) == 2 and len(miss_shot) >= 2
           and still3 and fail_ok,
           f"rests {rests} pre {pre_ok} due {due_ok} shots {shots} rest {rest} early {early} backstop {backstop} "
           f"trail {trail} want {want_keyed} gotS {got_S} ladder {one_ladder} fallback {fb} zero {zero} "
@@ -825,7 +872,7 @@ def _f15():
         ahead = rl[j].cells[col].limit0
         want1 = max(min(ahead, c.ask1), c.limit0) if j != i else c.limit0
         fire_ok = (rs and abs(rs[0].limit - want1) < 1e-9 and rec.get("lead_k") == 2 and rec.get("lead")
-                   and before == [])
+                   and before == CAP_READ)
         # a miss quote -> the keyed row's led limit from the ladder
         r0 = rs[0]
         cc = A.db()
@@ -860,7 +907,7 @@ def _f15():
             EE._RESTING = dict(tr)
         before2 = ev2[:ev2.index("POST")] if "POST" in ev2 else ["NO POST"]
         rs2 = list(EE._RESTING.values())
-        shot_ok = rs2 and abs(rs2[0].limit - want2) < 1e-9 and before2 == [] and want2 >= want1 - 1e-9
+        shot_ok = rs2 and abs(rs2[0].limit - want2) < 1e-9 and before2 == CAP_READ and want2 >= want1 - 1e-9
         led_differs = any(x.cells[e].limit != x.cells[e].limit0 for x in rl for e in x.cells
                           if x.cells[e].limit is not None)
         ok = bool(fire_ok and shot_ok and led_differs and not extra)

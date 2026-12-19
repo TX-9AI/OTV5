@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """
-tests/check_paper_liquid.py  v5.2
+tests/check_paper_liquid.py  v5.3
+v5.3  2026-12-18  OTV5 r208 (ENTRY.11) — L5c RE-PINNED, NOT WEAKENED: r208 changes entry_engine.py on purpose (the operator
+      2026-12-18 "Yes": every staged Runaway post is capped at the live ask read at the post - NEW _live_ask_cap /
+      _bad_quote_txt / _ask_cap_refused, the staged branch of _oneshot_entry, the rapid shot's own log text; tests/
+      check_entry_ask_cap C1-C10). L5c's question is unchanged: entry_engine.py still passes no post_n / kind to
+      paper_fill (the new code reads paper_fill.quotes_between only, on the refusal path, for the reason text); the
+      file is pinned to r208's digest R208_EE d83668394aca2117 (r205's R205_EE f6b5639ea890e61d kept for the record).
 v5.2  2026-12-17  OTV5 r205 (ARMED) — L5c RE-PINNED: r205 changes entry_engine.py on purpose (the operator 2026-12-16: "There
       should be no calculation when it fires": a staged signal posts the plan's price with no _lead_book / lead_limit;
       r204's fire-time REST snapshot and _rest_book removed; the withdraw cancel; tests/check_armed_fire F1-F9,
@@ -86,6 +92,7 @@ if PF is None:
 
 R204_EE = "3729ceeee3b4da6e"   # r204: sha256(unlog8(entry_engine.py) without its header docstring)[:16] - ENTRY.9 changes entries
 R205_EE = "f6b5639ea890e61d"   # r205 (as landed, r205d): ARMED + MARK_TOUCH + quote-driven keyed shots (r205c 2fcb3a175a834cf9, r205b 396c3be507603347)
+R208_EE = "d83668394aca2117"   # r208 (ENTRY.11): the live-ask cap at every staged post + the rapid shot's own text
 R201 = {   # sha256(source without its header docstring [and without _paper_close_strict])[:16] at r201 e6937dc
     "execution/entry_engine.py": "436f7645672c7b92",
     "execution/exit_engine.py": "bf98a496d8662477",
@@ -298,8 +305,9 @@ def l5():
     check("L5c entry_engine.py passes no post_n / kind to paper_fill and, but for its header docstring and r204's "
           "log-only LOG.8 notice, is byte-identical to r205's pin (every paper and live entry path; r204 ENTRY.9 "
           "re-pinned it from r201's, r205 ARMED from r204's)",
-          "post_n" not in src and "kind=\"exit\"" not in src and got == R205_EE,
-          f"digest {got} pinned {R205_EE} (r205; r204 was {R204_EE}, r201 {R201['execution/entry_engine.py']})")
+          "post_n" not in src and "kind=\"exit\"" not in src and got == R208_EE,
+          f"digest {got} pinned {R208_EE} (r208; r205 was {R205_EE}, r204 {R204_EE}, r201 "
+          f"{R201['execution/entry_engine.py']})")
     S.setup()
     m0 = S.last_id()
     pr = S.paper_enter([(0, 3.40, 3.50), (0.5, 3.70, 3.80)])    # the led limit (~3.60) is left below the ask

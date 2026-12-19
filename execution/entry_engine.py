@@ -1,5 +1,30 @@
 """
-execution/entry_engine.py  v5.29
+execution/entry_engine.py  v5.30
+v5.30 2026-12-18  OTV5 r208 (ENTRY.11; live safety; the operator 2026-12-18 "Yes" to the cash-gate read's C1; his
+      standing rule 2026-12-10: "one entry order led to the predicted mark, capped at ask" - never bid off a stale
+      quote) — EVERY STAGED RUNAWAY POST IS CAPPED AT THE LIVE ASK READ AT THE MOMENT OF THE POST. 12-18 SPX: the r205d
+      ARMED row posted BUY 16.41 against a live 15.50 / 15.60 book (the staged row over-predicted the mark by 0.85; no
+      quote was read at the post). _oneshot_entry's staged branch (the ARMED fire, rapid shots 2 and 3, the ready
+      path's staged order - every staged post goes through it) now reads the contract's newest quote ONCE from the feed
+      store the bot already reads (lead_entry.read_book on the candle feed's chain_marks / quote_series, written every
+      0.25 s; a local read-only sqlite read - no broker call, no REST, no wait) and judges it with the existing
+      freshness rule lead_entry.fresh (QUOTE_HARD_CAP_S 3.0 s own age, MAX_QUOTE_AGE_S 0.5 s info age - the rule every
+      unstaged one-shot already posts under); NEW _live_ask_cap: limit = min(the staged price, the live ask snapped
+      DOWN to the contract's tick (tick_size.snap_fill "sell" on entry_ladder._increment's tick, both imported at load:
+      never above the ask)).
+      A staged price at or under that cap posts unchanged. A missing, stale, crossed, zero-bid or zero-ask quote, or no
+      grid price at or under the ask -> NO POST (NEW _ask_cap_refused): one WARNING with the reason, a MATRIX_MISS of
+      kind ASKCAP_REFUSED (runaway_plan.matrix_miss: the WARNING line and the signal-journal row) recorded on the move's
+      post ledger as one of its ARMED_MAX_POSTS posts - the 3rd is the MATRIX_FAIL that spends the fire; before that the
+      fire is not spent and enter() logs the no-fresh-quote notice (_NOQUOTE) in place of the ERROR. One INFO line on
+      every staged post: "[oneshot] `<occ>` ASK CAP: matrix X, live bid / ask, limit L, capped yes|no (quote age; read
+      ms)". The BUY line and the resting record (bid / ask, the timing rung, the PRE.7 quote record) now carry the
+      LIVE book; the SHOT_REST_S backstop band stays on the staged projected spread. STALE SHOT TEXT (12-18 report):
+      a rapid shot's BUY line reprinted shot 1's projected book and limit derivation (the copied staged.book / lwhy);
+      the order itself was right (price = the keyed shot's limit, size = the move's contracts). _rapid_shot now
+      writes the shot's own lwhy ("RAPID SHOT n limit L: `<how>`") and leads its why with the shot ("RAPID SHOT n
+      (`<how>`); shot 1 was `<shot 1's row>`"), and the book printed is the live one. Sizes, the
+      shot keying, the lead, the tend, cancels, paper fills and every unstaged path are unchanged.
 v5.29 2026-12-17  OTV5 r205 (ARMED; the operator 2026-12-16: "There should be no calculation when it fires, if you worked
       out the multi-point matrix ahead of it."; "We don't need a 'fresh' quote because we already know what the quote
       should be.") — A STAGED SIGNAL POSTS THE PLAN'S PRICE. _oneshot_entry: a signal carrying `staged` (strategy/
@@ -469,6 +494,7 @@ import threading
 import time
 import uuid
 from decimal import Decimal
+from time import perf_counter as _perf                              # r208 (ENTRY.11): the ask cap's read time
 from types import SimpleNamespace as _SN                            # r168 FILL.5
 from typing import Optional, Tuple
 
@@ -493,6 +519,8 @@ from execution import order_router as _router                       # r161 (LANE
 from execution import mark_order as _MO                              # r178 (MARK.2): rapid mark orders, plan-file choice
 from execution import paper_fill as _PF                              # r181 (PAPER.1): paper fills only when reached
 from execution import lead_entry as _LE                              # r184 (LEAD.1): fresh quote, led price, one shot
+from execution.entry_ladder import _increment as _tick_of           # r208 (ENTRY.11): the live-ask cap's tick ...
+from execution.tick_size import snap_fill as _snap_fill             # ... and its snap DOWN (loaded once, not at the post)
 try:
     from utils import preempt_record as _PR                         # r191 (PRE.7): record only
 except Exception:                                                   # noqa: BLE001
@@ -1868,7 +1896,8 @@ def _rapid_shot(eng, r, tested=None):
         st.limit, how = float(r.shots[k]), "the pre-staged next row (no keyed row)"
     base = getattr(st, "why_base", None) or str(getattr(st, "why", "") or "")
     st.why_base = base
-    st.why = f"{base} - RAPID SHOT {n_before + 1} ({how})"      # r205d: one suffix per shot (was cumulative)
+    st.why = f"RAPID SHOT {n_before + 1} ({how}); shot 1 was {base}"   # r205d one suffix; r208: shot 1 named as such
+    st.lwhy = f"RAPID SHOT {n_before + 1} limit {st.limit:.2f}: {how}"   # r208: its own text, not shot 1's derivation
     sig = copy.copy(r.signal)
     sig.staged = st
     _tq = tested or (None, None, None)
@@ -2064,6 +2093,115 @@ def _lead_book(contract, strategy: str = ""):
         time.sleep(_LE.FRESH_POLL_S)
 
 
+def _live_ask_cap(contract, staged, limit, symbol: str = ""):
+    """r208 (ENTRY.11) - THE LIVE-ASK CAP of a staged post: (limit or None, live book or None, capped, why, ms).
+    ONE read of the contract's newest quote from the feed store the bot already reads (lead_entry.read_book - local,
+    read-only; no broker call, no REST, no wait), judged by lead_entry.fresh (the existing rule: QUOTE_HARD_CAP_S own
+    age, MAX_QUOTE_AGE_S info age). limit = min(staged price, the live ask snapped DOWN to the contract's tick - never
+    above the ask). None (with why) = no post: no usable / stale quote, crossed, zero bid or ask, no grid price at or
+    under the ask. Never raises."""
+    t0 = _perf()
+    book = None
+    try:
+        sym = str(getattr(contract, "streamer_symbol", "") or getattr(staged, "sym", "") or "")
+        if not sym:
+            return None, None, False, "the contract has no streamer symbol (no live quote to cap at)", 0.0
+        now = time.time()
+        book = _LE.read_book(sym, INSTRUMENT, now)
+        ok, fwhy = _LE.fresh(book, now)
+        ms = (_perf() - t0) * 1000.0
+        if book is None:
+            return None, None, False, f"no usable live quote ({_bad_quote_txt(sym, now)})", ms
+        if not ok:
+            return None, book, False, f"the live quote is stale ({fwhy})", ms
+        b, a = float(book.bid), float(book.ask)
+        if a <= 0:
+            return None, book, False, f"zero ask on the live quote {b:.2f} / {a:.2f}", ms
+        if b <= 0:
+            return None, book, False, f"zero bid on the live quote {b:.2f} / {a:.2f}", ms
+        if a < b:
+            return None, book, False, f"crossed live quote {b:.2f} / {a:.2f}", ms
+        inc = _tick_of(symbol or INSTRUMENT, a, b, a)
+        cap = _snap_fill(a, "sell", inc=inc)                    # DOWN to the tick: never above the ask
+        if cap > a + 1e-9 or cap <= 1e-9:
+            return None, book, False, f"no {inc:.2f}-tick price at or under the live ask {a:.2f}", ms
+        lim = float(limit)
+        if lim > cap + 1e-9:
+            return round(cap, 4), book, True, fwhy, ms
+        return lim, book, False, fwhy, ms
+    except Exception as exc:                                   # noqa: BLE001
+        return None, book, False, f"the live quote read failed ({type(exc).__name__}: {exc})", (_perf() - t0) * 1000.0
+
+
+def _bad_quote_txt(sym: str, now: float) -> str:
+    """r208 (ENTRY.11) - why read_book found no usable quote (refusal path only, after the decision): the newer of the
+    contract's chain_marks row and its newest stored quote event in the last 60 s (read_book's own choice), named
+    missing / crossed / zero ask. Never raises."""
+    try:
+        c = _LE._ro(None)
+        try:
+            r = c.execute("SELECT updated_epoch, bid, ask FROM chain_marks WHERE streamer_symbol = ?", (sym,)).fetchone()
+        finally:
+            c.close()
+        q = (_PF.quotes_between(sym, float(now) - 60.0, float(now)) or [None])[-1]
+        if q is not None and (not r or float(q[0]) > float(r[0] or 0.0)):
+            r = q
+        if not r:
+            return "no quote stored for the contract"
+        b, a = float(r[1] or 0.0), float(r[2] or 0.0)
+        if a <= 0:
+            return f"zero ask {b:.2f} / {a:.2f}"
+        if a < b:
+            return f"crossed {b:.2f} / {a:.2f}"
+        return f"stored {b:.2f} / {a:.2f} unusable"
+    except Exception:                                          # noqa: BLE001
+        return "missing, crossed or zero ask"
+
+
+def _ask_cap_refused(eng, rk, signal, staged, mv, occ, limit, book, why, now_m) -> None:
+    """r208 (ENTRY.11) - a staged post the live-ask cap refused: one WARNING, a MATRIX_MISS (kind ASKCAP_REFUSED) on the
+    move's post ledger as one of its ARMED_MAX_POSTS posts (the 3rd -> MATRIX_FAIL, the fire spent); before that the
+    fire stays open and enter() says the no-fresh-quote notice. Nothing is posted. Never raises."""
+    try:
+        logger.warning("[oneshot] %s BUY NOT posted - live-ask cap refused the staged %.2f: %s%s", occ, float(limit),
+                       why, f" [post {len(mv['posts']) + 1} of {ARMED_MAX_POSTS} for this move]" if mv is not None
+                       else "")
+        miss = None
+        try:
+            from strategy.runaway_plan import matrix_miss
+            mr = ar = us = None
+            if book is not None:
+                try:
+                    us = book.u
+                    if float(book.ask) > 0 and float(book.ask) >= float(book.bid):
+                        mr, ar = 0.5 * (float(book.bid) + float(book.ask)), float(book.ask)
+                except Exception:                              # noqa: BLE001
+                    pass
+            miss = matrix_miss("ASKCAP_REFUSED", occ=occ, row_S=getattr(staged, "S", None), real_S=us,
+                               m_star=getattr(staged, "m_star", None), real_mark=mr,
+                               ask_cap=getattr(staged, "ask_cap", None), real_ask=ar,
+                               sigma=getattr(staged, "sigma", None), built_at=getattr(staged, "built_at", None),
+                               now=time.time(), why=f"no post: {why}")
+        except Exception:                                      # noqa: BLE001
+            miss = None
+        if mv is not None:
+            mv["posts"].append({"n": len(mv["posts"]) + 1, "t": time.time(), "occ": occ, "limit": float(limit),
+                                "row_S": getattr(staged, "S", None), "m_star": getattr(staged, "m_star", None),
+                                "ask_cap": getattr(staged, "ask_cap", None), "miss": miss, "refused": why})
+            if len(mv["posts"]) >= ARMED_MAX_POSTS:
+                try:
+                    from strategy.runaway_plan import matrix_fail
+                    matrix_fail(mv["posts"], occ=occ, now=time.time())
+                except Exception:                              # noqa: BLE001
+                    pass
+                _SPENT[rk] = {"seen": now_m, "why": "MATRIX_FAIL"}
+                eng._timing_end(signal)
+                return
+        _NOQUOTE[rk] = {"why": f"live-ask cap: {why}", "occ": occ}
+    except Exception:                                          # noqa: BLE001
+        pass
+
+
 def _read_live_order(session, account, placed):
     """ONE status read of a resting live entry (no cancel): ('filled', EntryFill) | ('dead', EntryFill) |
     ('working', None). Unreadable -> working (the next tend reads again)."""
@@ -2162,11 +2300,22 @@ def _oneshot_entry(eng, signal, contracts: int):
                        len(_mv["posts"]) + 1, ARMED_MAX_POSTS)
         _SPENT[rk] = {"seen": now_m, "why": "MATRIX_FAIL"}
         return None, "", 0
+    _pbook = None                                               # r208 (ENTRY.11): a staged post's projected book
     staged = getattr(signal, "staged", None)                    # r205 (ARMED): the plan's price, worked out before
     if staged is not None and getattr(staged, "limit", None) and getattr(staged, "book", None) is not None:
         book, fwhy = staged.book, str(getattr(staged, "why", "") or "staged")
         now = time.time()
         limit, lwhy, scls = float(staged.limit), str(getattr(staged, "lwhy", "") or ""), "POST"
+        _m0 = limit                                             # r208 (ENTRY.11): the live-ask cap, at the post
+        _cl, _lb, _cap, _cwhy, _cms = _live_ask_cap(contract, staged, limit)
+        if _cl is None:
+            _ask_cap_refused(eng, rk, signal, staged, _mv, occ, limit, _lb, _cwhy, now_m)
+            return None, "", 0
+        logger.info("[oneshot] %s ASK CAP: matrix %.2f, live %.2f / %.2f, limit %.2f, capped %s (%s; read %.2f ms)",
+                    occ, _m0, _lb.bid, _lb.ask, _cl, "yes" if _cap else "no", _cwhy, _cms)
+        _pbook, book, limit = book, _lb, float(_cl)            # r208: the live book from here (the band: projected)
+        if _cap:
+            lwhy = f"{lwhy}; CAPPED at the live ask {_cl:.2f} (matrix {_m0:.2f})"
     else:
         staged = None
         book, fwhy = _lead_book(contract, pid[0])               # r205: the stream (r204's fire-time REST is gone)
@@ -2193,7 +2342,8 @@ def _oneshot_entry(eng, signal, contracts: int):
     if _mv is not None:                                         # r205: this move's post n (1..ARMED_MAX_POSTS)
         _st = staged or _SN()
         r.shots = list(getattr(_st, "shots", None) or []) or None   # the pre-staged follow-ups (rapid shots)
-        r.rest_s = shot_rest_s(book.bid, book.ask) if r.shots else None
+        _rb = _pbook if staged is not None else book            # r208: the backstop band stays the projected spread
+        r.rest_s = shot_rest_s(_rb.bid, _rb.ask) if r.shots else None
         _mv["posts"].append({"n": len(_mv["posts"]) + 1, "t": time.time(), "occ": occ, "limit": float(limit),
                              "row_S": getattr(_st, "S", None), "m_star": getattr(_st, "m_star", None),
                              "ask_cap": getattr(_st, "ask_cap", None), "miss": None})

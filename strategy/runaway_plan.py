@@ -1,5 +1,10 @@
 """
-strategy/runaway_plan.py  v5.7
+strategy/runaway_plan.py  v5.8
+v5.8  2026-12-18  OTV5 r208 (ENTRY.11) — LOG TEXT ONLY: the FIRE line no longer says "no quote read"; it says "no pricing -
+      the row as staged, capped at the live ask at the post" (execution/entry_engine v5.30 _live_ask_cap reads the
+      contract's newest stored quote once at the post and posts min(staged price, live ask); a stale / missing /
+      crossed / zero-bid quote posts nothing and is a MATRIX_MISS of kind ASKCAP_REFUSED through matrix_miss, which
+      is unchanged). Nothing else in this file changes.
 v5.7  2026-12-17  OTV5 r205 (ARMED; the operator 2026-12-16: "There should be no calculation when it fires, if you worked
       out the multi-point matrix ahead of it." / "That IS precisely the PURPOSE of having a PLAN." / "We don't need a
       'fresh' quote because we already know what the quote should be." / "The matrix should cover everything within 1SD
@@ -1262,8 +1267,7 @@ def fire_armed(now=None, reader=None, name="RunawayContinuation"):
         logger.info("[armed] %s FIRE on the %s body close %.2f beyond the 50 %.2f -> row S %.2f%s keyed by %s (age %s "
                     "s), column +%gs (%.2f s since the close%s): %s BUY x%d @ %.2f "
                     "(projected m* %.3f at the drifted S %+.3f incl. Vega x dIV %+.3f, projected ask %.3f, the %s cap bound, "
-                    "R %s; no quote read, no "
-                    "pricing - the row as staged)", name,
+                    "R %s; no pricing - the row as staged, capped at the live ask at the post)", name,
                     _hhmm(start), close, m.tp50, row.S, " (OFF GRID, edge row)" if off else "",
                     rec.get("keyed", "close"), rec.get("key_age"), col, el,
                     ", LATE" if late else "", row.occ,

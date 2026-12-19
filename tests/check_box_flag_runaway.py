@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-tests/check_box_flag_runaway.py  v5.0
+tests/check_box_flag_runaway.py  v5.1
+v5.1  2026-12-18  OTV5 r208 (ENTRY.11) — R5 RE-POINTED, NOT WEAKENED: a staged post now reads the live quote once to cap
+      at the live ask (execution/entry_engine._live_ask_cap), so R5's fire runs under check_armed_fire v5.5's
+      resend_at_post (the fixture's stream resends the unchanged quote at the post) and its "before" list must be
+      exactly check_armed_fire.CAP_READ (lead_entry.read_book + fresh); still no sizing / count read / count apply
+      before the order rests, still N (1) posted and the staged note logged.
 v5.0  2026-12-17  OTV5 r207 (BOXF.9) — new. SPX RUNAWAY IS A NUMBER OF CONTRACTS, AND RUNAWAY HAS A PAPER / LIVE / OFF LANE.
       The operator, 2026-12-17: "Make 1 contract the default for SPX trades on paper & cash. With the option to increase
       it later." / "SPX will be number of contracts. Make sure the cash risk limit doesn't conflict with or override it."
@@ -26,7 +31,8 @@ v5.0  2026-12-17  OTV5 r207 (BOXF.9) — new. SPX RUNAWAY IS A NUMBER OF CONTRAC
       sized row at exactly 1 (rule box_count, its note staged) while size_for at $5,000 says more on every row, also with
       a $50 risk manager whose sizer refuses every row; N = 2 stages 2; QQQ's flags stage size_for's own count; the
       FIRE posts the row's N with ZERO computation (F2's spy set + RiskManager.size_for + box_flags.count_for +
-      risk_manager.box_count_sizing + main._apply_box_count record nothing before the order rests) and logs the staged
+      risk_manager.box_count_sizing + main._apply_box_count record nothing before the order rests but, r208, the live-ask
+      cap's one read check_armed_fire.CAP_READ) and logs the staged
       note
   R6  THE DAILY LOSS CAP STILL HALTS: with SPX's counts frozen, attempt_new_entry() with the risk manager halted asks no
       PARK, stages no Runaway matrix and sends no entry (intercepted); un-halted at 11:01 it asks PARK (the harness
@@ -427,10 +433,12 @@ def _r5(spx):
         cap = _Cap()
         M.logger.addHandler(cap)
         freeze(spx)
+        undo_resend = AF.resend_at_post()                       # r208: the stream resends at the post
         try:
             AF.setup_clock(end + 0.6)
             rec = RP.fire_armed(now=end + 0.6, reader=AF.bar(336.05))
         finally:
+            undo_resend()
             undo()
             for mod, fn, real in extra:
                 setattr(mod, fn, real)
@@ -441,7 +449,7 @@ def _r5(spx):
         rs = list(EE._RESTING.values())
         before = ev[:ev.index("POST")] if "POST" in ev else ev
         notes = [m for m in cap.msgs if "box count" in m and "(armed row, staged)" in m]
-        okf = (rec is not None and "POST" in ev and before == [] and len(rs) == 1 and rs[0].contracts == 1
+        okf = (rec is not None and "POST" in ev and before == AF.CAP_READ and len(rs) == 1 and rs[0].contracts == 1
                and len(notes) == 1)
         out["fire"] = (rec is not None, before, [x.contracts for x in rs], notes)
         return bool(ok1 and okt and ok2 and okq and okf), f"{out}"
