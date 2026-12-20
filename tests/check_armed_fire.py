@@ -1,6 +1,19 @@
 #!/usr/bin/env python3
 """
-tests/check_armed_fire.py  v5.5
+tests/check_armed_fire.py  v5.6
+v5.6  2026-12-20  OTV5 r209 (ENTRY.12; the operator 2026-12-20: "Dont wait the 2 seconds then." / "use the next .25s read
+      that comes in & pad it (lightly) over mark ... rapid fire if you have to chase") — RE-POINTED, NONE DROPPED.
+      (1) F1-F15 are the CANDLE path, which r209 keeps as the fallback when no fresh live pointer exists: main() stubs
+      runaway_plan.pointer_1m to None for them (the pointer path, its audit and disagreement are tests/
+      check_live_pointer_fire P1-P5). (2) A staged post's limit is now the LIVE formula on the read at the post
+      (runaway_plan.live_limit: min(mid + 0.5 x half, ask - 1 tick), never under the mid, capped at the ask), so F1 /
+      F3 / F10 / F13 assert the posted limit = live_px(the resting record's live book), worked out here, and that the
+      ASK CAP line names the looked-up / keyed / column cell's staged price ("matrix X (staged row)") - the lookup, the
+      column pick and the keying they prove are unchanged; F14 / F15 assert the keyed / led rows as the shots' STAGED
+      prices (signal.staged.limit) and every posted shot at the live formula. (3) F8's next-tick quote moves the mark
+      above the live limit (chain_shift 0.10): at mid + a quarter spread an unchanged quote now touches the order on
+      paper (MARK_TOUCH), which would fill it before the withdraw F8 proves. resend_at_post's wrapper passes r209's
+      `live` keyword through. F2 / F14 / F15's spied "before" lists are still exactly CAP_READ.
 v5.5  2026-12-18  OTV5 r208 (ENTRY.11; the operator 2026-12-18 "Yes": every staged Runaway post is capped at the live ask
       read at the post, and a missing / stale / crossed / zero-bid quote posts nothing) — F2 RE-POINTED, NOT WEAKENED,
       AND THE FIXTURE'S STREAM RESENDS AT THE POST. The fire path now reads ONE quote at the post (execution/
@@ -174,6 +187,26 @@ SPIED = [("LE", "read_book"), ("LE", "fresh"), ("LE", "rest_quote"), ("LE", "lea
 CAP_READ = ["LE.read_book", "LE.fresh"]   # r208 (ENTRY.11): the live-ask cap's one read + its freshness rule, at the post
 
 
+def live_px(r_):
+    """r209 (ENTRY.12) - the limit a staged post must carry on its resting record's LIVE book: runaway_plan.live_limit
+    (min(mid + 0.5 x half, ask - 1 tick), never under the mid) capped at the ask snapped down - worked out here
+    independently of entry_engine's call."""
+    from execution.entry_ladder import _increment
+    from execution.tick_size import snap_fill
+    b, a = float(r_.bid), float(r_.ask)
+    inc = _increment(A.SYM, a, b, a)
+    m, h = 0.5 * (a + b), 0.5 * (a - b)
+    lim = min(snap_fill(m + 0.5 * h + 1e-9, "sell", inc=inc), snap_fill(a - 0.5 * inc, "sell", inc=inc))
+    if lim < m - 1e-9:
+        lim = snap_fill(m - 1e-9, "buy", inc=inc)
+    return min(lim, snap_fill(a, "sell", inc=inc))
+
+
+def staged_named(occ, staged_limit):
+    """r209 - the ASK CAP line names the staged row's price beside the live one ("matrix X (staged row)")."""
+    return any(f"matrix {float(staged_limit):.2f} (staged row)" in x for x in msgs(f"{occ} ASK CAP"))
+
+
 def spy_on(ev):
     mods = {"LE": LE, "EE": EE, "RP": RP, "CR": CR, "CM": CM, "FO": FO}
     saved = []
@@ -208,7 +241,7 @@ def resend_at_post():
     instant. Returns undo(). Direct sqlite (not lead_entry): F2's spies see only the cap's own read."""
     real = EE._live_ask_cap
 
-    def wrap(contract, staged, limit, symbol=""):
+    def wrap(contract, staged, limit, symbol="", **kw):
         try:
             sym = str(getattr(contract, "streamer_symbol", "") or getattr(staged, "sym", "") or "")
             now = float(EE.time.time())
@@ -225,7 +258,7 @@ def resend_at_post():
             c.close()
         except Exception:                                       # noqa: BLE001
             pass
-        return real(contract, staged, limit, symbol)
+        return real(contract, staged, limit, symbol, **kw)
     EE._live_ask_cap = wrap
     return lambda: setattr(EE, "_live_ask_cap", real)
 
@@ -284,6 +317,9 @@ def main():
     LE.rest_quote = lambda occ, timeout_s=None: (None, "stubbed: no session")
     real_lead = RP.ARMED_ROW_LEAD
     undo_resend = resend_at_post()                               # r208: the stream resends at each staged post
+    real_ptr = getattr(RP, "pointer_1m", None)
+    if real_ptr is not None:                                     # r209: F1-F15 are the CANDLE path = the fallback
+        RP.pointer_1m = lambda *a, **k: None                     # (no fresh pointer); the pointer: check_live_pointer_fire
     try:
         RP.ARMED_ROW_LEAD = 0                                    # r205d: F1-F14 on the unled matrix they were built on
         rc = _main()
@@ -291,6 +327,8 @@ def main():
         return _f15() or rc
     finally:
         undo_resend()
+        if real_ptr is not None:
+            RP.pointer_1m = real_ptr
         RP.ARMED_ROW_LEAD = real_lead
         LE.rest_quote = real_rest
         fresh_engine_state()
@@ -308,12 +346,14 @@ def _main():
     setup_clock(end + 60.6)
     m.built_at = end + 50.0                                      # a fresh build (TTL) for the next bar
     row, off = m.lookup(336.04)
+    CAP.msgs.clear()
     rec = RP.fire_armed(now=end + 60.6, reader=bar(336.04, start=end))
     rs = list(EE._RESTING.values())
     check("F1 SNAP: a body close beyond the 50 posts lookup(close)'s row - contract, staged limit, size - as ONE "
           "resting paper order; a close not beyond posts nothing and the matrix stands",
           staged and nf_ok and rec is not None and not rec.get("held") and len(rs) == 1 and rs[0].occ == row.occ
-          and abs(rs[0].limit - row.limit) < 1e-9 and rs[0].contracts == row.contracts and row.contracts >= 1
+          and abs(rs[0].limit - live_px(rs[0])) < 1e-9 and staged_named(row.occ, row.limit)   # r209: the live price
+          and rs[0].contracts == row.contracts and row.contracts >= 1
           and not off, f"staged {staged} nf {r_nf} {nf_ok} rec {rec} rs {[(x.occ, x.limit, x.contracts) for x in rs]} "
                        f"row {row and row.line()}")
 
@@ -341,12 +381,14 @@ def _main():
     m, ctx, u = armed()
     setup_clock(end + 0.6)
     far = m.S_list[-1] + 1.0
+    CAP.msgs.clear()
     rec = RP.fire_armed(now=end + 0.6, reader=bar(far))
     rs = list(EE._RESTING.values())
     edge = m.rows[-1]
     check("F3 OFF GRID: a close beyond the grid snaps to the edge row, posts it, says OFF GRID, counts it",
           rec is not None and rec["off_grid"] and rec["S"] == edge.S and len(rs) == 1
-          and abs(rs[0].limit - edge.limit) < 1e-9 and RP.ARMED_STATS["off_grid"] == 1 and msgs("OFF GRID"),
+          and abs(rs[0].limit - live_px(rs[0])) < 1e-9 and staged_named(edge.occ, edge.limit)   # r209: the live price
+          and RP.ARMED_STATS["off_grid"] == 1 and msgs("OFF GRID"),
           f"rec {rec} rs {[(x.occ, x.limit) for x in rs]} stats {RP.ARMED_STATS}")
 
     # ── F4 once, in time ───────────────────────────────────────────────────────────────────────────────────────────
@@ -488,7 +530,7 @@ def _main():
     rec = RP.fire_armed(now=end + 0.6, reader=bar(336.02))
     posted = len(EE._RESTING) == 1
     setup_clock(end + 3.0)                                       # the next tick: the bar's final close is 335.99
-    ch, u = A.seed(t_end=end + 3.0)
+    ch, u = A.seed(t_end=end + 3.0, chain_shift=0.10)          # r209: the mark moved above the live limit (no touch)
     from strategy.runaway_plan import RunawayPlan
     RunawayPlan().prepare(orb=A.orb(), atr_pct=0.2, price_now=335.99, now_et="09:41", chain=ch,
                           df_1m=A.df_1m(end + 3.0, 335.99))
@@ -543,12 +585,15 @@ def _main():
         row, _o = m.lookup(336.05)
         want = row.cells[want_col].limit
         setup_clock(end + el)
+        CAP.msgs.clear()
         rec = RP.fire_armed(now=end + el, reader=bar(336.05))
         rs = list(EE._RESTING.values())
-        picks[el] = (rec and rec.get("column"), rs[0].limit if rs else None, want, rec and rec.get("late"))
+        picks[el] = (rec and rec.get("column"), rs[0].limit if rs else None,     # r209: the live price posts; the
+                     live_px(rs[0]) if rs else want, rec and rec.get("late"),     # cell's own limit is the staged
+                     staged_named(row.occ, want))                                 # price the ASK CAP line names
     check("F10 THE TIME AXIS AT THE FIRE: the elapsed time since the close picks the nearest column (0 / 1 / 2 / 3 s; "
           "later snaps to 3 s, flagged LATE) and the post is that cell's own limit",
-          all(v[0] == c and v[1] is not None and abs(v[1] - v[2]) < 1e-9 for (k, v), c in
+          all(v[0] == c and v[1] is not None and abs(v[1] - v[2]) < 1e-9 and v[4] for (k, v), c in
               zip(sorted(picks.items()), (0.0, 1.0, 1.0, 2.0, 3.0, 3.0)))
           and picks[6.0][3] is True and picks[0.3][3] is False, f"{picks}")
 
@@ -675,8 +720,9 @@ def _main():
         CAP.msgs.clear()
         rec = RP.fire_armed(now=end + 0.6, reader=bar(336.05))
         rs = list(EE._RESTING.values())
-        keyed[kind] = (rec.get("keyed"), rec.get("S"), tgt.S, rs[0].limit if rs else None, c1.limit,
-                       bool(msgs("keyed by " + kind)))
+        keyed[kind] = (rec.get("keyed"), rec.get("S"), tgt.S, rs[0].limit if rs else None,      # r209: the live
+                       live_px(rs[0]) if rs else None, bool(msgs("keyed by " + kind)),             # price posts, the
+                       staged_named(row.occ, c1.limit))                                            # keyed cell named
     # disagreement: a fresh mid keys a far row while the underlying (as fresh) keys the near one
     m, ctx, u = armed()
     row, _o = m.lookup(336.05)
@@ -698,6 +744,7 @@ def _main():
           "the FRESHEST observation (option mid / delta / underlying) keys the posted row and is logged with its age; "
           "a second fresh observation keying a far row logs MATRIX_DISAGREE (+ a journal row) and does not block the post",
           cons and all(cons) and all(v[0] == k and v[1] == v[2] and v[3] is not None and abs(v[3] - v[4]) < 1e-9 and v[5]
+                                     and v[6]
                                      for k, v in keyed.items()) and dis_ok,
           f"consistent {sum(cons)}/{len(cons)} keyed {keyed} disagree {rec.get('disagree')}")
 
@@ -736,7 +783,7 @@ def _main():
         if best <= i_cur:                                        # not ahead of the shot's row (a long): +1 row
             best = min(i_cur + 1, len(rl_all) - 1)
         return rl_all[best].cells[col].limit, rl_all[best].S
-    want_keyed, keyed_how = [], []
+    want_keyed, keyed_how, live_ok = [], [], []                 # r209: every shot posts the live price
     real_ran = EE._ran
     try:
         if rs0:
@@ -771,8 +818,9 @@ def _main():
                     tr = EE._RESTING
                     EE._RESTING = dict(tr)
                 zero.append(ev[:ev.index("POST")] if "POST" in ev else ["NO POST"])
-                trail.append((round(A.CLOCK.t, 2), [x.limit for x in EE._RESTING.values()]))
+                trail.append((round(A.CLOCK.t, 2), [x.signal.staged.limit for x in EE._RESTING.values()]))  # staged
                 keyed_how.append([getattr(x.signal.staged, "S", None) for x in EE._RESTING.values()])
+                live_ok.append([abs(x.limit - live_px(x)) < 1e-9 for x in EE._RESTING.values()] == [True])
             r3 = list(EE._RESTING.values())                     # the move's 3rd (last) post: a miss leaves it resting
             if r3:
                 setup_clock(A.CLOCK.t + 0.25)
@@ -819,12 +867,13 @@ def _main():
           "shot - the row the miss quote's mid keys in the pre-built ladder (+1 row if not ahead; S / delta fallback) - posts "
           "in the same slice with NO quote read / pricing / greeks / R / sizing / COMMIT.2 call "
           "before it rests; the 3rd (last) post rests on a miss (no 4th, no more polling) and its RAN is the MATRIX_FAIL",
-          rests == (4.5, 3.0, 1.5) and pre_ok and due_ok and early == [shots[0]] and backstop == ([shots[0]], 1)
+          rests == (4.5, 3.0, 1.5) and pre_ok and due_ok and bool(rs0) and early == [live_px(rs0[0])]
+          and backstop == ([live_px(rs0[0])], 1) and live_ok == [True, True]
           and None not in want_lims and got_lims == want_lims and got_S == want_S and want_lims[0] != shots[1] and one_ladder
           and fb == (True, True, True) and zero == [CAP_READ, CAP_READ] and len(shot_lines) == 2 and len(miss_shot) >= 2
           and still3 and fail_ok,
           f"rests {rests} pre {pre_ok} due {due_ok} shots {shots} rest {rest} early {early} backstop {backstop} "
-          f"trail {trail} want {want_keyed} gotS {got_S} ladder {one_ladder} fallback {fb} zero {zero} "
+          f"trail {trail} want {want_keyed} gotS {got_S} live {live_ok} ladder {one_ladder} fallback {fb} zero {zero} "
           f"lines {len(shot_lines)} miss {len(miss_shot)} still3 {still3} fail {fail_ok}")
     return 1 if FAILED else 0
 
@@ -871,8 +920,8 @@ def _f15():
         c = kr.cells[col]
         ahead = rl[j].cells[col].limit0
         want1 = max(min(ahead, c.ask1), c.limit0) if j != i else c.limit0
-        fire_ok = (rs and abs(rs[0].limit - want1) < 1e-9 and rec.get("lead_k") == 2 and rec.get("lead")
-                   and before == CAP_READ)
+        fire_ok = (rs and abs(rs[0].signal.staged.limit - want1) < 1e-9 and abs(rs[0].limit - live_px(rs[0])) < 1e-9
+                   and rec.get("lead_k") == 2 and rec.get("lead") and before == CAP_READ)   # r209: staged led, live posts
         # a miss quote -> the keyed row's led limit from the ladder
         r0 = rs[0]
         cc = A.db()
@@ -907,12 +956,13 @@ def _f15():
             EE._RESTING = dict(tr)
         before2 = ev2[:ev2.index("POST")] if "POST" in ev2 else ["NO POST"]
         rs2 = list(EE._RESTING.values())
-        shot_ok = rs2 and abs(rs2[0].limit - want2) < 1e-9 and before2 == CAP_READ and want2 >= want1 - 1e-9
+        shot_ok = (rs2 and abs(rs2[0].signal.staged.limit - want2) < 1e-9 and abs(rs2[0].limit - live_px(rs2[0])) < 1e-9
+                   and before2 == CAP_READ and want2 >= want1 - 1e-9)   # r209: the keyed led row staged, live posts
         led_differs = any(x.cells[e].limit != x.cells[e].limit0 for x in rl for e in x.cells
                           if x.cells[e].limit is not None)
         ok = bool(fire_ok and shot_ok and led_differs and not extra)
-        det = (f"fire {rs[0].limit if rs else None} want {want1} (k {rec.get('lead_k')}, lead {rec.get('lead')}) before "
-               f"{before} | shot {rs2[0].limit if rs2 else None} want {want2} before {before2} | some led "
+        det = (f"fire {rs[0].signal.staged.limit if rs else None} want {want1} (k {rec.get('lead_k')}, lead {rec.get('lead')}) before "
+               f"{before} | shot {rs2[0].signal.staged.limit if rs2 else None} want {want2} before {before2} | some led "
                f"{led_differs} fire-path extra {extra}")
     except Exception as exc:                                    # noqa: BLE001
         import traceback

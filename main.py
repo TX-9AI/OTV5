@@ -1,5 +1,8 @@
 """
-main.py  v5.60
+main.py  v5.61
+v5.61  2026-12-20  OTV5 r209 (ENTRY.12) — the observer slice keeps calling runaway_plan.fire_armed / next_due while a pointer
+      fire's candle audit is pending (`_RP.ARMED or _RP.AUDIT`, was `_RP.ARMED`): a new tick disarms the matrix, the
+      audit (strategy/runaway_plan v5.9 audit_armed) still runs when the bar's final row lands. Nothing else changes.
 v5.60  2026-12-17  OTV5 r207 (BOXF.9; REC-20261217-7; the operator 2026-12-17: "Make 1 contract the default for SPX trades on
       paper & cash. With the option to increase it later." / "SPX will be number of contracts. Make sure the cash risk
       limit doesn't conflict with or override it.") — A BOX'S EXACT CONTRACT COUNT FOR A SETUP (r206's cap, replaced):
@@ -7448,7 +7451,8 @@ def _armed_next_due():
     try:
         from strategy import runaway_plan as _RP
         from execution import entry_engine as _ee
-        ds = [d for d in ((_RP.next_due() if _RP.ARMED else None), _ee.next_shot_due()) if d is not None]
+        ds = [d for d in ((_RP.next_due() if (_RP.ARMED or _RP.AUDIT) else None), _ee.next_shot_due())
+              if d is not None]                                 # r209: also while a pointer fire's candle audit waits
         return min(ds) if ds else None                         # r205: also a resting shot's next quote look
     except Exception:                                          # noqa: BLE001
         return None
@@ -7459,7 +7463,7 @@ def _observer_slice(state: BotState) -> None:
     lookup, no read), then the resting entries' fills-only tend. Never raises."""
     try:
         from strategy import runaway_plan as _RP
-        if _RP.ARMED:
+        if _RP.ARMED or _RP.AUDIT:                              # r209: the candle audit of a pointer fire
             _RP.fire_armed()
     except Exception as exc:                                   # noqa: BLE001
         logger.error(f"[armed] slice fire failed ({type(exc).__name__}: {exc}) - the tick decides")

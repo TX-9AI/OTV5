@@ -1,5 +1,23 @@
 """
-execution/entry_engine.py  v5.30
+execution/entry_engine.py  v5.31
+v5.31 2026-12-20  OTV5 r209 (ENTRY.12; the operator 2026-12-20: "At the close event (trigger) use the next .25s read that
+      comes in & pad it (lightly) over mark. Don't wait 1 or 2 seconds, and rapid fire if you have to chase. Our bot is
+      faster than the tape.") — A STAGED RUNAWAY POST IS PRICED ON THE CONTRACT'S LIVE 0.25 s READ, NOT THE STAGED ROW.
+      _live_ask_cap(..., live=True) (the staged branch of _oneshot_entry: the ARMED fire, rapid shots 2 / 3, the ready
+      path's staged order): the SAME one read (lead_entry.read_book + lead_entry.fresh, r208) - and, only when that read
+      is not usable, ONE more after the feed's next 0.25 s store write (LIVE_READ_WAIT_S 0.30 s at most, polled every
+      0.05 s; never longer; still not usable -> r208's ASKCAP_REFUSED path unchanged) - then limit =
+      runaway_plan.live_limit(live bid, live ask, the contract's tick) = min(mid + 0.5 x half-spread, ask - 1 tick), the
+      mid snapped up when that is under the mid (one-tick market: the ask; locked: the ask = the mid), then r208's cap
+      (never above the live ask snapped down). The ASK CAP line names the staged row price beside the live one ("staged
+      X, live B / A, limit L (bound)"), so the matrix's projection error stays measured. RAPID FIRE at 0.25 s:
+      _shot_tested also reads the contract's chain_marks row (written every 0.25 s; quote_series rides the 2 s flush) -
+      a quote received after the post with mark AND ask above the resting limit is the miss; _rapid_shot then posts the
+      next shot through the same staged branch, so its price is the live formula off the newest read (the keyed ladder
+      row is logged as its staged price; the move's ledger, ARMED_MAX_POSTS 3, the 3rd miss the MATRIX_FAIL -
+      unchanged; shots go to a post that carries pre-staged follow-ups, as before: every ARMED row and ready-path
+      staged order does). Broker calls: none added (the post and the
+      cancel only; every read is the local store).
 v5.30 2026-12-18  OTV5 r208 (ENTRY.11; live safety; the operator 2026-12-18 "Yes" to the cash-gate read's C1; his
       standing rule 2026-12-10: "one entry order led to the predicted mark, capped at ask" - never bid off a stale
       quote) — EVERY STAGED RUNAWAY POST IS CAPPED AT THE LIVE ASK READ AT THE MOMENT OF THE POST. 12-18 SPX: the r205d
@@ -1780,6 +1798,8 @@ SHOT_REST_S = ((0.05, 4.5), (0.15, 3.0), (None, 1.5))
 # one-shot's ordinary rules, and its RAN cancel is the MATRIX_FAIL.
 SHOT_POLL_S = 0.25          # while a shot rests the observer slice reads the quote store this often (a store read only)
 LIVE_SHOT_READ_S = 2.0      # a LIVE shot's broker status read keeps the r187 slice cadence (no extra broker calls)
+LIVE_READ_WAIT_S = 0.30     # r209: an unusable first read waits for the feed's next 0.25 s store write, never longer
+LIVE_READ_POLL_S = 0.05     # r209: ... looked at this often (a local store read)
 
 
 def shot_rest_s(bid, ask) -> float:
@@ -1845,12 +1865,32 @@ def _shot_tested(r):
         if r.t_post is None or not r.sym:
             return None
         lim = float(r.limit) + 1e-9
-        for q in _PF.quotes_between(r.sym, r.t_post + _PF.POST_EPS_S, time.time()):
+        qs = list(_PF.quotes_between(r.sym, r.t_post + _PF.POST_EPS_S, time.time()))
+        cm = _marks_row(r.sym)                                  # r209: the 0.25 s row (quote_series is the 2 s flush)
+        if cm is not None and cm[0] > r.t_post + _PF.POST_EPS_S and (not qs or cm[0] > qs[-1][0]):
+            qs.append(cm)
+        for q in qs:
             b, a = float(q[1] or 0.0), float(q[2] or 0.0)
             if a <= 0 or b < 0 or a < b:
                 continue
             if (a + b) / 2.0 > lim and a > lim:
                 return float(q[0]), b, a
+    except Exception:                                          # noqa: BLE001
+        return None
+    return None
+
+
+def _marks_row(sym):
+    """r209 - (updated_epoch, bid, ask) of the contract's chain_marks row (the feed upserts it every 0.25 s), else None.
+    One local read-only store read; no broker call."""
+    try:
+        c = _LE._ro(None)
+        try:
+            q = c.execute("SELECT updated_epoch, bid, ask FROM chain_marks WHERE streamer_symbol = ?", (sym,)).fetchone()
+        finally:
+            c.close()
+        if q and q[0] is not None:
+            return float(q[0]), float(q[1] or 0.0), float(q[2] or 0.0)
     except Exception:                                          # noqa: BLE001
         return None
     return None
@@ -1894,6 +1934,7 @@ def _rapid_shot(eng, r, tested=None):
         st.limit, st.S, how = float(pick[0]), pick[1], pick[2]
     else:
         st.limit, how = float(r.shots[k]), "the pre-staged next row (no keyed row)"
+    how += "; posted at the live formula on the newest 0.25 s read"   # r209: _oneshot_entry's staged branch prices it
     base = getattr(st, "why_base", None) or str(getattr(st, "why", "") or "")
     st.why_base = base
     st.why = f"RAPID SHOT {n_before + 1} ({how}); shot 1 was {base}"   # r205d one suffix; r208: shot 1 named as such
@@ -2093,13 +2134,15 @@ def _lead_book(contract, strategy: str = ""):
         time.sleep(_LE.FRESH_POLL_S)
 
 
-def _live_ask_cap(contract, staged, limit, symbol: str = ""):
+def _live_ask_cap(contract, staged, limit, symbol: str = "", live: bool = False):
     """r208 (ENTRY.11) - THE LIVE-ASK CAP of a staged post: (limit or None, live book or None, capped, why, ms).
     ONE read of the contract's newest quote from the feed store the bot already reads (lead_entry.read_book - local,
     read-only; no broker call, no REST, no wait), judged by lead_entry.fresh (the existing rule: QUOTE_HARD_CAP_S own
     age, MAX_QUOTE_AGE_S info age). limit = min(staged price, the live ask snapped DOWN to the contract's tick - never
     above the ask). None (with why) = no post: no usable / stale quote, crossed, zero bid or ask, no grid price at or
-    under the ask. Never raises."""
+    under the ask. r209: live=True prices the post on that read (runaway_plan.live_limit: min(mid + 0.5 x half, ask - 1
+    tick), never under the mid) before the cap, and an unusable first read gets ONE wait for the next 0.25 s store write
+    (LIVE_READ_WAIT_S, polled every LIVE_READ_POLL_S). Never raises."""
     t0 = _perf()
     book = None
     try:
@@ -2109,6 +2152,17 @@ def _live_ask_cap(contract, staged, limit, symbol: str = ""):
         now = time.time()
         book = _LE.read_book(sym, INSTRUMENT, now)
         ok, fwhy = _LE.fresh(book, now)
+        if live and not (ok and book is not None and float(book.ask) >= float(book.bid) > 0):
+            t_end = now + LIVE_READ_WAIT_S                      # r209: the next 0.25 s write, never longer
+            k0 = float(getattr(book, "known", 0.0) or 0.0) if book is not None else 0.0
+            while time.time() < t_end:
+                time.sleep(min(LIVE_READ_POLL_S, max(0.0, t_end - time.time())))
+                if _LE.known_through() <= k0:
+                    continue
+                now = time.time()
+                book = _LE.read_book(sym, INSTRUMENT, now)
+                ok, fwhy = _LE.fresh(book, now)
+                break
         ms = (_perf() - t0) * 1000.0
         if book is None:
             return None, None, False, f"no usable live quote ({_bad_quote_txt(sym, now)})", ms
@@ -2126,6 +2180,12 @@ def _live_ask_cap(contract, staged, limit, symbol: str = ""):
         if cap > a + 1e-9 or cap <= 1e-9:
             return None, book, False, f"no {inc:.2f}-tick price at or under the live ask {a:.2f}", ms
         lim = float(limit)
+        if live:                                                # r209: the live formula on this read
+            from strategy.runaway_plan import live_limit as _ll
+            _lv, _bd, _how = _ll(b, a, inc)
+            if _lv is None:
+                return None, book, False, _how, ms
+            lim, fwhy = float(_lv), f"{fwhy}; {_how}"
         if lim > cap + 1e-9:
             return round(cap, 4), book, True, fwhy, ms
         return lim, book, False, fwhy, ms
@@ -2307,13 +2367,15 @@ def _oneshot_entry(eng, signal, contracts: int):
         now = time.time()
         limit, lwhy, scls = float(staged.limit), str(getattr(staged, "lwhy", "") or ""), "POST"
         _m0 = limit                                             # r208 (ENTRY.11): the live-ask cap, at the post
-        _cl, _lb, _cap, _cwhy, _cms = _live_ask_cap(contract, staged, limit)
+        _cl, _lb, _cap, _cwhy, _cms = _live_ask_cap(contract, staged, limit, live=True)   # r209: the live formula
         if _cl is None:
             _ask_cap_refused(eng, rk, signal, staged, _mv, occ, limit, _lb, _cwhy, now_m)
             return None, "", 0
-        logger.info("[oneshot] %s ASK CAP: matrix %.2f, live %.2f / %.2f, limit %.2f, capped %s (%s; read %.2f ms)",
+        logger.info("[oneshot] %s ASK CAP: matrix %.2f (staged row), live %.2f / %.2f, limit %.2f (live formula), "
+                    "capped %s (%s; read %.2f ms)",
                     occ, _m0, _lb.bid, _lb.ask, _cl, "yes" if _cap else "no", _cwhy, _cms)
         _pbook, book, limit = book, _lb, float(_cl)            # r208: the live book from here (the band: projected)
+        lwhy = f"LIVE limit {_cl:.2f} (staged row {_m0:.2f}: {lwhy})"   # r209: the live price, the staged one beside it
         if _cap:
             lwhy = f"{lwhy}; CAPPED at the live ask {_cl:.2f} (matrix {_m0:.2f})"
     else:

@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-tests/check_runaway_entry_thesis.py  v5.2
+tests/check_runaway_entry_thesis.py  v5.3
+v5.3  2026-12-20  OTV5 r209 (ENTRY.12) — E1 RE-POINTED, NOT DROPPED: on the fresh 3.45 / 3.55 quote the staged fire posts the
+      LIVE formula (runaway_plan.live_limit: min(mid + 0.5 x half, ask - 1 tick) = 3.52) in the same call, "capped no",
+      still with one read_book + one fresh and zero rest_quote; the stale half (4.7 s: nothing posts, ASKCAP_REFUSED,
+      not spent, zero broker calls, one read: the store's known_through never advances, so the bounded wait re-reads
+      nothing) is unchanged.
 v5.2  2026-12-18  OTV5 r208 (ENTRY.11; the operator 2026-12-18 "Yes": every staged Runaway post is capped at the live ask
       read at the post; never bid off a stale quote) — E1 RE-POINTED, NOT DROPPED: the staged fire on the same 4.7 s-old
       stored quote now posts NOTHING (live-ask cap refused: stale under lead_entry.fresh), with zero rest_quote calls,
@@ -173,7 +178,7 @@ def main():
     reads = {"read_book": 0, "fresh": 0}
     LE.read_book, LE.fresh = _cnt("read_book", _rb), _cnt("fresh", _fr)
     b = H.CountingBroker()
-    want = 3.55
+    want = 3.52                 # r209: the live formula on 3.45 / 3.55 (min(3.50 + 0.025 -> 3.52, 3.54)), not the cap
     try:
         with H.bind(b, EE):
             sg = staged_sig(3.60)
@@ -185,7 +190,8 @@ def main():
         LE.read_book, LE.fresh = _rb, _fr
     posted = H.posts(b)
     ok1 = (ok_stale and stub.n == 0 and b.n["place"] == 1 and t1 == t0 and posted and abs(posted[0] - want) < 1e-9
-           and reads == {"read_book": 1, "fresh": 1} and not logs("REST snapshot") and logs("capped yes"))
+           and reads == {"read_book": 1, "fresh": 1} and not logs("REST snapshot")
+           and any("(live formula), capped no" in x for x in logs("ASK CAP")))
     EE._RESTING.clear()
     EE._MOVE_POSTS.clear()
     reset()
@@ -198,7 +204,7 @@ def main():
     finally:
         undo()
     check("E1 (r208) a STAGED Runaway fire on a 4.7 s-old quote posts NOTHING (live-ask cap: stale; ASKCAP_REFUSED miss; "
-          "not spent; zero REST / broker calls); on a fresh quote it posts min(staged 3.60, ask 3.55) in the same call "
+          "not spent; zero REST / broker calls); on a fresh quote it posts (r209) the live formula 3.52 in the same call "
           "with one read_book + one fresh and zero rest_quote; an unstaged fire on a fresh quote takes no snapshot",
           ok1 and stub2.n == 0 and b2.n["place"] == 1,
           f"stale ok {ok_stale} ret {r_st} ledger {led} | rest {stub.n} reads {reads} place {b.n} t {t0}->{t1} "

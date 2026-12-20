@@ -1,6 +1,18 @@
 #!/usr/bin/env python3
 """
-tests/check_entry_ask_cap.py  v5.0
+tests/check_entry_ask_cap.py  v5.1
+v5.1  2026-12-20  OTV5 r209 (ENTRY.12; the operator 2026-12-20: "use the next .25s read that comes in & pad it (lightly)
+      over mark") — RE-POINTED, NONE DROPPED: a staged post's limit is now the LIVE formula on that same read
+      (runaway_plan.live_limit: min(mid + 0.5 x half, ask - 1 tick), never under the mid), then r208's cap (never above
+      the live ask snapped down) - the staged row's price is no longer what posts, it is named beside it ("matrix X
+      (staged row)"). C1: staged 3.60 on 3.45 / 3.55 posts 3.52 live and on paper (was 3.55 capped); C2: staged 3.50 on
+      the same book posts 3.52 too (was 3.50 unchanged) - every staged price posts the live one; C5: SPX staged 16.41 on
+      15.50 / 15.60 still posts BUY 1 @ 15.60 (a one-tick book: the mid snapped up is the ask), 2 stay 2; C6: the stubs
+      take r209's `live` keyword, and _live_ask_cap's one `sleep(` is the bounded wait for the next 0.25 s store write
+      (LIVE_READ_WAIT_S <= 0.30 s, only on an unusable first read) - every other banned word still banned; C8: the fire
+      posts the live formula on the fresh book (the staged row named, capped no); C9: shots 2 and 3 on the newer one-tick
+      book post its ask (the live formula's mid snapped up), capped no. C3 / C4 / C7 / C10 unchanged (C4 exercises the
+      cap itself, live=False).
 v5.0  2026-12-18  OTV5 r208 (ENTRY.11) — new. EVERY STAGED RUNAWAY POST IS CAPPED AT THE LIVE ASK READ AT THE POST.
       The operator, 2026-12-18: "Yes" (the cash-gate read's C1: 12-18 SPX, the r205d ARMED row posted BUY 16.41 against a
       live 15.50 / 15.60 book); his standing rule 2026-12-10: "one entry order led to the predicted mark, capped at ask" -
@@ -109,10 +121,11 @@ def part_b() -> dict:
         rs = list(EE._RESTING.values())
         before = ev[:ev.index("POST")] if "POST" in ev else ["NO POST"]
         capl = ee_lines("ASK CAP")
-        ok8 = (rec is not None and rec.get("S") == row.S and len(rs) == 1 and abs(rs[0].limit - ask) < 1e-9
-               and before == AF.CAP_READ and len(capl) == 1 and "capped yes" in capl[0]
+        want8 = RP.live_limit(round(ask - 0.10, 2), ask, 0.01)[0]       # r209: the live formula on the fresh book
+        ok8 = (rec is not None and rec.get("S") == row.S and len(rs) == 1 and abs(rs[0].limit - want8) < 1e-9
+               and before == AF.CAP_READ and len(capl) == 1 and "capped no" in capl[0]
                and f"matrix {rec_lim(rec, lim)}" in capl[0] and rs[0].contracts == row.contracts)
-        out["C8"] = [bool(ok8), f"staged {lim} live ask {ask} posted {[x.limit for x in rs]} before {before} {capl}"]
+        out["C8"] = [bool(ok8), f"staged {lim} live ask {ask} want {want8} posted {[x.limit for x in rs]} before {before} {capl}"]
         AF.fresh_engine_state()
 
         # ── C9 shots 2 and 3 capped, their text their own ────────────────────────────────────────────────────────────
@@ -158,7 +171,7 @@ def part_b() -> dict:
                and all(f"RAPID SHOT {n} limit" in b_ for n, b_ in zip((2, 3), buy))
                and all(f"on {a - 0.01:.2f} / {a:.2f}" in b_ and b_.split(" (", 1)[1].startswith(f"RAPID SHOT {n} (")
                        for n, a, b_ in zip((2, 3), asks, buy))
-               and sum("capped yes" in c_ for c_ in capl) == 2)
+               and sum("capped no" in c_ and "(live formula)" in c_ for c_ in capl) == 2)   # r209: one-tick -> the ask
         out["C9"] = [bool(ok9), f"posted {posted} keyed {keyed} live asks {asks} sizes {sizes} buy {buy} cap {capl}"]
         AF.fresh_engine_state()
 
@@ -318,16 +331,17 @@ def part_a(nrest):
     b, ret, sg = post(3.60)
     capl = logs("ASK CAP")
     buy = logs("BUY 1 order @")
-    live_ok = (H.posts(b) == [3.55] and len(capl) == 1
-               and "matrix 3.60, live 3.45 / 3.55, limit 3.55, capped yes" in capl[0]
-               and buy and "on 3.45 / 3.55" in buy[0] and "CAPPED at the live ask 3.55 (matrix 3.60)" in buy[0])
+    live_ok = (H.posts(b) == [3.52] and len(capl) == 1                  # r209: the live formula, the staged row named
+               and "matrix 3.60 (staged row), live 3.45 / 3.55, limit 3.52 (live formula), capped no" in capl[0]
+               and buy and "on 3.45 / 3.55" in buy[0] and "LIVE limit 3.52 (staged row 3.60" in buy[0])
     reset()
     H.set_quote(H.STREAM, 3.45, 3.55)
     bp, retp, _ = post(3.60, paper=True)
     rs = list(EE._RESTING.values())
-    paper_ok = bp.calls() == 0 and (rs and abs(rs[0].limit - 3.55) < 1e-9 or (retp[0] is not None and retp[0] <= 3.55))
-    check("C1 CAPPED ABOVE THE ASK: staged 3.60 on a fresh 3.45 / 3.55 posts 3.55 live and on paper; one ASK CAP line "
-          "(matrix, live bid / ask, limit, capped yes); the BUY line names the live book and the cap",
+    paper_ok = bp.calls() == 0 and (rs and abs(rs[0].limit - 3.52) < 1e-9 or (retp[0] is not None and retp[0] <= 3.52))
+    check("C1 (r209) A STAGED PRICE OVER THE ASK POSTS THE LIVE FORMULA: staged 3.60 on a fresh 3.45 / 3.55 posts 3.52 "
+          "(min(mid + 0.5 x half, ask - 1 tick)) live and on paper; one ASK CAP line (staged row, live bid / ask, live "
+          "limit, capped no); the BUY line names the live book and the live limit beside the staged one",
           live_ok and paper_ok, f"live {H.posts(b)} cap {capl} buy {buy[:1]} | paper calls {bp.calls()} "
                                 f"resting {[x.limit for x in rs]} ret {retp}")
 
@@ -336,8 +350,10 @@ def part_a(nrest):
     H.set_quote(H.STREAM, 3.45, 3.55)
     b, ret, sg = post(3.50)
     capl = logs("ASK CAP")
-    check("C2 UNCAPPED BELOW THE ASK: staged 3.50 on 3.45 / 3.55 posts 3.50 exactly, 'capped no'",
-          H.posts(b) == [3.50] and len(capl) == 1 and "limit 3.50, capped no" in capl[0], f"{H.posts(b)} {capl}")
+    check("C2 (r209) A STAGED PRICE UNDER THE ASK POSTS THE LIVE FORMULA TOO: staged 3.50 on 3.45 / 3.55 posts 3.52, "
+          "'capped no' (the staged row's price is named, not posted)",
+          H.posts(b) == [3.52] and len(capl) == 1 and "matrix 3.50 (staged row)" in capl[0]
+          and "limit 3.52 (live formula), capped no" in capl[0], f"{H.posts(b)} {capl}")
 
     # ── C3 refusals ───────────────────────────────────────────────────────────────────────────────────────────────────
     cases = (("missing", None, "no quote stored"), ("own age 4.7 s", (3.45, 3.55, 4.7), "stale"),
@@ -441,7 +457,8 @@ def part_a(nrest):
     check("C5 SPX 1 CONTRACT UNCHANGED: the 12-18 case on SPX's tick - staged 16.41, live 15.50 / 15.60 -> BUY 1 @ 15.60 "
           "(leg quantity 1); 2 contracts stay 2",
           H.posts(b1) == [15.60] and q1 == [1] and H.posts(b2) == [15.60] and q2 == [2] and capl
-          and "matrix 16.41, live 15.50 / 15.60, limit 15.60, capped yes" in capl[0],
+          and "matrix 16.41 (staged row), live 15.50 / 15.60, limit 15.60 (live formula), capped no" in capl[0]
+          and "(mid bound;" in capl[0],                                  # r209: one-tick SPX book -> the mid up = ask
           f"posts {H.posts(b1)} q {q1} | {H.posts(b2)} q {q2} | {capl}")
 
     # ── C6 no broker call added ───────────────────────────────────────────────────────────────────────────────────────
@@ -451,7 +468,8 @@ def part_a(nrest):
     reset()
     H.set_quote(H.STREAM, 3.45, 3.55)
     real_cap = EE._live_ask_cap
-    EE._live_ask_cap = lambda contract, staged, limit, symbol="": (float(limit), staged.book, False, "r207 stub", 0.0)
+    EE._live_ask_cap = lambda contract, staged, limit, symbol="", **kw: (float(limit), staged.book, False, "r207 stub",
+                                                                         0.0)
     try:
         b_207, _r, _ = post(3.50)
     finally:
@@ -462,6 +480,9 @@ def part_a(nrest):
     src = "".join(inspect.getsource(f) for f in (EE._live_ask_cap, EE._bad_quote_txt, EE._ask_cap_refused))
     banned = [w for w in ("get_session", "get_account", "place_order", "get_order", "rest_quote", "get_market_data",
                           "sleep(", "requests", "snapshot_book") if w in src]
+    if banned == ["sleep("] and src.count("sleep(") == 1 and "time.sleep(min(LIVE_READ_POLL_S, max(0.0, t_end - time.time())))" in src \
+            and "t_end = now + LIVE_READ_WAIT_S" in src and 0 < EE.LIVE_READ_WAIT_S <= 0.30:
+        banned = []                     # r209: the one bounded wait for the next 0.25 s store write (unusable read only)
     knob = []
     for f in ("config.py", "configure.sh", os.path.join("docs", "ENV.md")):
         p = os.path.join(ROOT, f)

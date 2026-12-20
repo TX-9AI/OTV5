@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """
-tests/check_paper_liquid.py  v5.3
+tests/check_paper_liquid.py  v5.4
+v5.4  2026-12-20  OTV5 r209 (ENTRY.12) — L5c RE-PINNED, NOT WEAKENED: r209 changes entry_engine.py on purpose (the operator
+      2026-12-20: "use the next .25s read that comes in & pad it (lightly) over mark ... rapid fire if you have to
+      chase": _live_ask_cap live=True prices every staged post on its live read - runaway_plan.live_limit - with one
+      bounded wait LIVE_READ_WAIT_S for the next store write; NEW _marks_row lets _shot_tested see the 0.25 s
+      chain_marks row; tests/check_live_pointer_fire). L5c's question is unchanged: entry_engine.py still passes no
+      post_n / kind to paper_fill; the file is pinned to r209's digest R209_EE 39d2528e228d9f21 (r208's R208_EE kept).
 v5.3  2026-12-18  OTV5 r208 (ENTRY.11) — L5c RE-PINNED, NOT WEAKENED: r208 changes entry_engine.py on purpose (the operator
       2026-12-18 "Yes": every staged Runaway post is capped at the live ask read at the post - NEW _live_ask_cap /
       _bad_quote_txt / _ask_cap_refused, the staged branch of _oneshot_entry, the rapid shot's own log text; tests/
@@ -93,6 +99,7 @@ if PF is None:
 R204_EE = "3729ceeee3b4da6e"   # r204: sha256(unlog8(entry_engine.py) without its header docstring)[:16] - ENTRY.9 changes entries
 R205_EE = "f6b5639ea890e61d"   # r205 (as landed, r205d): ARMED + MARK_TOUCH + quote-driven keyed shots (r205c 2fcb3a175a834cf9, r205b 396c3be507603347)
 R208_EE = "d83668394aca2117"   # r208 (ENTRY.11): the live-ask cap at every staged post + the rapid shot's own text
+R209_EE = "39d2528e228d9f21"   # r209 (ENTRY.12): the live formula at every staged post, the 0.25 s shot test
 R201 = {   # sha256(source without its header docstring [and without _paper_close_strict])[:16] at r201 e6937dc
     "execution/entry_engine.py": "436f7645672c7b92",
     "execution/exit_engine.py": "bf98a496d8662477",
@@ -303,10 +310,10 @@ def l5():
     src = open(os.path.join(ROOT, "execution", "entry_engine.py")).read()
     got = digest(unlog8(src), _DROP["execution/entry_engine.py"])     # r204 (LOG.8): its log-only notice removed
     check("L5c entry_engine.py passes no post_n / kind to paper_fill and, but for its header docstring and r204's "
-          "log-only LOG.8 notice, is byte-identical to r205's pin (every paper and live entry path; r204 ENTRY.9 "
+          "log-only LOG.8 notice, is byte-identical to r209's pin (every paper and live entry path; r204 ENTRY.9 "
           "re-pinned it from r201's, r205 ARMED from r204's)",
-          "post_n" not in src and "kind=\"exit\"" not in src and got == R208_EE,
-          f"digest {got} pinned {R208_EE} (r208; r205 was {R205_EE}, r204 {R204_EE}, r201 "
+          "post_n" not in src and "kind=\"exit\"" not in src and got == R209_EE,
+          f"digest {got} pinned {R209_EE} (r209; r208 was {R208_EE}, r205 {R205_EE}, r204 {R204_EE}, r201 "
           f"{R201['execution/entry_engine.py']})")
     S.setup()
     m0 = S.last_id()

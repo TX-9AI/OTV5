@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-tests/check_paper_shot_fill.py  v5.1
+tests/check_paper_shot_fill.py  v5.2
+v5.2  2026-12-20  OTV5 r209 (ENTRY.12) — RE-POINTED, NONE DROPPED: a staged post now posts the LIVE formula on its read
+      (runaway_plan.live_limit; on the harness's 3.40 / 3.70 book min(mid 3.55 + 0.5 x half 0.15, ask - 1 tick) = 3.62),
+      not the staged 3.55; S2 / S3 / S6 assert the fills at that posted limit (LIVE, worked out here) - every quote path
+      still sits on the same side of it (the touch 3.54, the lift 3.65). S7's live harness order rests at 3.62; nothing
+      else changed.
 v5.1  2026-12-17  OTV5 r205 (r205c, the final build) — THE OPERATOR RULED: PAPER_SHOT_FILL = "MARK_TOUCH" (2026-12-17,
       "Concur, on all points"); MARK_HOLD3 stays the other value. S1 asserts the new default (the lever, its two values,
       no config / env / configure.sh key - unchanged); the harness puts the default back after each case (it set
@@ -60,6 +65,7 @@ EE = H.EE
 HAVE = hasattr(EE, "PAPER_SHOT_FILL") and hasattr(EE, "PAPER_SHOT_FILLS")
 EE.logger.setLevel(logging.INFO)
 LIMIT = 3.55
+LIVE = 3.62     # r209: the live formula on the harness's 3.40 / 3.70 book (min(3.55 + 0.075 -> 3.62, 3.69)) - what posts
 DEFAULT = getattr(EE, "PAPER_SHOT_FILL", None)   # r205c: the shipped default, put back after every case
 
 
@@ -138,14 +144,14 @@ def main():
     l2, g2, r2, _ = paper(three, "MARK_HOLD3")
     check("S2 MARK_HOLD3: one mark <= limit then lifted -> no fill; three in a row -> filled AT the limit "
           "(paper mark-hold fill)",
-          l1 == LIMIT and g1 is None and l2 == LIMIT and g2 is not None and abs(g2[0] - LIMIT) < 1e-9
+          l1 == LIVE and g1 is None and l2 == LIVE and g2 is not None and abs(g2[0] - LIVE) < 1e-9
           and detail(r2, "paper mark-hold fill"), f"{l1} {g1} | {l2} {g2} {[x.get('detail') for x in r2]}")
     # ── S3 ─────────────────────────────────────────────────────────────────────
     l3, g3, r3, _ = paper(one_touch, "MARK_TOUCH")
     st3 = [x for x in r3 if x.get("filled")]
     check("S3 MARK_TOUCH: the staged shot fills AT its limit on the first quote with mark <= limit (paper mark-touch "
           "fill, stamped at that quote: the first stored quote after the post, read 1.5 s in)",
-          l3 == LIMIT and g3 is not None and abs(g3[0] - LIMIT) < 1e-9 and detail(r3, "paper mark-touch fill")
+          l3 == LIVE and g3 is not None and abs(g3[0] - LIVE) < 1e-9 and detail(r3, "paper mark-touch fill")
           and st3 and float(st3[0].get("seconds_to_fill") or 99.0) <= 1.5 + 1e-6,
           f"{l3} {g3} {[(x.get('detail'), x.get('seconds_to_fill')) for x in r3]}")
     # ── S4 ─────────────────────────────────────────────────────────────────────
@@ -183,7 +189,7 @@ def main():
     o_h, rows_h, _sp_h = res6["MARK_HOLD3"]
     check("S6 the cancel: a mark touch during the rest that no tend read -> MARK_TOUCH fills it in the cancel race at the "
           "limit (not spent); MARK_HOLD3 -> no fill",
-          o_t is not None and o_t[0] is not None and abs(float(o_t[0]) - LIMIT) < 1e-9
+          o_t is not None and o_t[0] is not None and abs(float(o_t[0]) - LIVE) < 1e-9
           and detail(rows_t, "paper mark-touch fill") and not sp_t and (o_h is None or o_h[0] is None),
           f"touch {o_t} {[x.get('detail') for x in rows_t]} spent={sp_t} | hold {o_h}")
     # ── S7 live untouched ──────────────────────────────────────────────────────

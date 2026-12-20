@@ -1,5 +1,31 @@
 """
-strategy/runaway_plan.py  v5.8
+strategy/runaway_plan.py  v5.9
+v5.9  2026-12-20  OTV5 r209 (ENTRY.12; the operator 2026-12-20: "Dont wait the 2 seconds then. You're giving up the speed and
+      accuracy we already have." / "At the close event (trigger) use the next .25s read that comes in & pad it (lightly)
+      over mark. Don't wait 1 or 2 seconds, and rapid fire if you have to chase. Our bot is faster than the tape.") — THE
+      ARMED FIRE KEYS ITS ACCEPTANCE FROM THE LIVE UNDERLYING POINTER, NOT THE 2 s CANDLE FLUSH. NEW pointer_1m: at the
+      minute boundary b, ONE read-only look at the underlying's chain_marks row (the candle feed upserts every received
+      quote there every MARKS_INTERVAL_S 0.25 s) + lead_entry.known_through; it is a FRESH POST-BOUNDARY OBSERVATION when
+      the store is current past b (known_through >= b) and lead_entry.fresh passes on it (the existing rule: own age <=
+      QUOTE_HARD_CAP_S 3 s, info age <= MAX_QUOTE_AGE_S 0.5 s) on a usable bid / ask (ask >= bid > 0); the price is its
+      mid. WHY THE MID (PTR_REPLAY_20261220, 215 minute boundaries around the 11 Runaway fires 12-17 / 12-18): the last
+      trade at the boundary equals the candle close best (70% the identical row) but the feed stores trades and the
+      forming bar on the 2 s flush only (the forming bar as stored at the boundary: 30% identical, 1.2 s old) - the mid is
+      the one underlying price written every 0.25 s (33% identical, 54% within one step, |mid - close| median 2 ticks;
+      acceptance agreed on 11 / 11 fires and on 208 / 209 boundaries). fire_armed: the same acceptance predicate (a close
+      beyond the 50) on the pointer's price, the row looked up by it (m.lookup), the elapsed column keyed by now - b as
+      before (the post lands in the 0 s column; ARMED_ELAPSED_S kept as the fallback's axis); no fresh pointer -> today's
+      candle path (closed_1m) unchanged, never a refusal. After the boundary the observer slice looks every
+      ARMED_POINTER_POLL_S 0.05 s (a store read) until the pointer is fresh, then every ARMED_POLL_S as before. THE CANDLE
+      IS THE AUDIT: every pointer-decided boundary (fire, held or no fire) is queued (AUDIT); when that bar's final row
+      lands (closed_1m, within ARMED_AUDIT_S 6 s) one INFO line "[armed] POINTER AUDIT" carries both prices, both rows,
+      both acceptances and the step difference; a different acceptance or a row more than one step away is a
+      MATRIX_DISAGREE (the existing record-only machinery: ARMED_STATS["disagree"], one WARNING, a "matrix_disagree"
+      signal-journal row; nothing is cancelled or re-posted by it). The existing r205 withdraw still applies: an ARMED
+      fire whose FINAL close is not beyond the 50 is withdrawn by the plan's next tick (_armed_fire_unconfirmed,
+      unchanged). The FIRE line names the key ("pointer mid" or "candle close"). main v5.61 keeps the observer slice
+      calling fire_armed / next_due while an audit is pending (ARMED or AUDIT). No config, env, configure.sh, unit or
+      schema change.
 v5.8  2026-12-18  OTV5 r208 (ENTRY.11) — LOG TEXT ONLY: the FIRE line no longer says "no quote read"; it says "no pricing -
       the row as staged, capped at the live ask at the post" (execution/entry_engine v5.30 _live_ask_cap reads the
       contract's newest stored quote once at the post and posts min(staged price, live ask); a stale / missing /
@@ -347,6 +373,10 @@ ARMED_LIMIT_TERMS = ("m*", "mid+0.5half", "ask-1tick")   # the limit = min of th
 ARMED_FRESH_S = 1.0              # MATRIX_DISAGREE: a second observation this fresh that keys a row > 1 step away
 ARMED_POLL_S = 0.25              # after a minute boundary the observer slice looks every 0.25 s ...
 ARMED_CLOSE_WATCH_S = 3.0        # ... for this long (the bar's final flush lands within one 2 s flush)
+ARMED_POINTER_POLL_S = 0.05      # r209: until the live pointer is fresh after a boundary the slice looks this often (one
+                                 # read-only store read; the feed writes the underlying's quote every 0.25 s)
+ARMED_AUDIT_S = 6.0              # r209: the candle audit waits this long past the boundary for the bar's final row (the
+                                 # 2 s flush + the 0.5 s final slack, three flushes); none by then -> one line, no audit
 UNDERLYING_TICK = 0.01           # one underlying tick (every roster symbol trades in cents)
 ARMED_LATENCY_S = 2.0            # dt_lat, close -> post -> fill: the slice posts <= 0.3 s after the close reaches the store
                                  # (tests/check_armed_fire F6) and the order works ~1-2 s (the paper mark-hold fills in
@@ -372,6 +402,7 @@ ARMED_STATS = {"built": 0, "fires": 0, "held": 0, "off_grid": 0, "no_fire_closes
                "disagree": 0, "keyed_S": 0, "keyed_mid": 0, "keyed_delta": 0}
 MISS_LOG: list = []              # the last MATRIX_MISS records (dicts), newest last; kept to 50
 ARMED_LOG: list = []             # the last fires (dicts: projected vs realised), newest last; kept to 50
+AUDIT: dict = {}                 # r209: name -> the pointer-decided boundary awaiting its candle row (the audit)
 
 
 class ArmedRow:
@@ -799,6 +830,39 @@ def price_row(row, book, now_u, t_fire, theta=0.0, drift=0.0, elapsed=0.0, ivs=N
         return row
 
 
+LIVE_LIMIT_TERMS = ("mid+0.5half", "ask-1tick")   # r209: the post's limit on the contract's LIVE read = min of these
+                                 # (ARMED_LIMIT_TERMS' own two live-book terms: the pad is a quarter of the spread over the
+                                 # mark, never the ask; the projected m* term has no live meaning), never under the mid
+
+
+def live_limit(bid, ask, inc):
+    """r209 - THE LIVE PRICE of a staged post (the operator 2026-12-20: "use the next .25s read that comes in & pad it
+    (lightly) over mark"): on the contract's live bid / ask and its tick `inc`, (limit, bound, how):
+    min("mid+0.5half" = mid + 0.5 x half-spread snapped DOWN, "ask-1tick" = the first tick under the ask - price_row's
+    own two terms); when that is under the mid (a one-tick or locked market: ask - 1 tick = the bid), the mid snapped UP
+    to the tick ("mid" bound: on a one-tick market that is the ask, on a locked market the ask = the mid); never above
+    the ask (the caller's r208 cap also holds it). None on an unusable book. Pure."""
+    try:
+        from execution.tick_size import snap_fill
+        b, a, inc = float(bid), float(ask), float(inc)
+        if not (a >= b > 0) or inc <= 0:
+            return None, "", f"unusable live book {b} / {a}"
+        m, h = 0.5 * (a + b), 0.5 * (a - b)
+        terms = {"mid+0.5half": snap_fill(m + 0.5 * h + 1e-9, "sell", inc=inc),
+                 "ask-1tick": snap_fill(a - 0.5 * inc, "sell", inc=inc)}
+        terms = {k: v for k, v in terms.items() if k in LIVE_LIMIT_TERMS}
+        bound = min(terms, key=lambda k: (terms[k], list(LIVE_LIMIT_TERMS).index(k)))
+        lim = terms[bound]
+        if lim < m - 1e-9:
+            lim, bound = snap_fill(m - 1e-9, "buy", inc=inc), "mid"
+        lim = min(lim, a)
+        how = (f"live {b:.2f} / {a:.2f}: min(mid + 0.5 x half {terms.get('mid+0.5half', float('nan')):.2f}, ask - 1 tick "
+               f"{terms.get('ask-1tick', float('nan')):.2f}) = {lim:.2f} ({bound} bound; mid {m:.3f}, tick {inc:g})")
+        return round(lim, 4), bound, how
+    except Exception as exc:                                    # noqa: BLE001
+        return None, "", f"live price failed ({type(exc).__name__}: {exc})"
+
+
 def _r_of(row, prem):
     try:
         if row.run is None or row.run <= 0 or not prem or prem <= 0:
@@ -1188,29 +1252,113 @@ def closed_1m(symbol, now, db_path=None):
         return None
 
 
-def next_due(now=None, name="RunawayContinuation"):
-    """The epoch the observer slice should next look at by (main's sleep_observing due_fn): the next minute boundary
-    while a staged matrix stands, then every ARMED_POLL_S for ARMED_CLOSE_WATCH_S after it; None otherwise."""
+def pointer_1m(symbol, now, boundary, db_path=None):
+    """r209 - THE LIVE POINTER at a minute boundary: {"close" (the underlying's quote mid), "ts" (its receipt), "age",
+    "known"} from the underlying's chain_marks row (written every 0.25 s by the candle feed) when the store is current
+    past the boundary (lead_entry.known_through >= boundary: a post-boundary observation exists) and the EXISTING
+    freshness rule lead_entry.fresh passes on it; None otherwise (the caller keeps today's candle path). ONE read-only
+    store read; no pricing. Never raises."""
     try:
-        m = ARMED.get(name)
-        if m is None or not m.staged or m.fired:
+        from types import SimpleNamespace as _SNs
+        from execution import lead_entry as _LE
+        c = _LE._ro(db_path)
+        try:
+            kt = _LE.known_through(conn=c)
+            r = c.execute("SELECT bid, ask, updated_epoch FROM chain_marks WHERE streamer_symbol = ?",
+                          (str(symbol),)).fetchone()
+        finally:
+            c.close()
+        if not r or kt < float(boundary) or r[2] is None:
             return None
-        now = time.time() if now is None else float(now)
-        if now - m.built_at > ARMED_TTL_S:
+        b, a, ts = float(r[0] or 0.0), float(r[1] or 0.0), float(r[2])
+        if not (a >= b > 0):
             return None
-        b = (now // 60.0) * 60.0
-        if now - b <= ARMED_CLOSE_WATCH_S and b > m.seen_bar_end and m.checked_end < b:
-            return now + ARMED_POLL_S
-        return b + 60.0 + 0.05
+        ok, _why = _LE.fresh(_SNs(q_rx=ts, known=kt), float(now))
+        if not ok:
+            return None
+        return {"close": 0.5 * (a + b), "ts": ts, "age": round(float(now) - ts, 3), "known": kt}
     except Exception:                                           # noqa: BLE001
         return None
 
 
-def fire_armed(now=None, reader=None, name="RunawayContinuation"):
-    """THE FIRE (header v5.7): one read of the newest closed 1m bar; on the first BODY close beyond the 50 since the
-    build, the nearest row (lookup) is posted at once through the staged poster. Nothing is priced, read for a quote,
-    checked for freshness, sized or gated here - every one of those is a field of the row. Returns the fire record
-    (dict) or None. Never raises."""
+def audit_armed(now=None, reader=None):
+    """r209 - THE CANDLE AUDIT of every pointer-decided boundary: once the bar's final row lands (closed_1m), one INFO
+    line with both prices, rows, acceptances and the step difference; a different acceptance or a row more than one
+    step away is a MATRIX_DISAGREE (record only). No row by ARMED_AUDIT_S -> one line, dropped. Never raises."""
+    for name in list(AUDIT):
+        try:
+            a = AUDIT[name]
+            m = a["m"]
+            now = time.time() if now is None else float(now)
+            got = (reader or closed_1m)(m.symbol, now)
+            if got is None or got[0][0] != a["start"] or not got[1]:
+                if now - a["b"] > ARMED_AUDIT_S:
+                    AUDIT.pop(name, None)
+                    logger.info("[armed] POINTER AUDIT %s %s: no final candle row by +%g s - not audited (pointer %.4f)",
+                                m.symbol, _hhmm(a["start"]), ARMED_AUDIT_S, a["ptr"])
+                continue
+            AUDIT.pop(name, None)
+            close = float(got[0][1])
+            long_ = m.direction == "long"
+            acc_c = close > m.tp50 if long_ else close < m.tp50
+            rc, _off = m.lookup(close)
+            rp = a["row"]
+            steps = None
+            if rc is not None and rp is not None and rc in m.rows and rp in m.rows:
+                steps = m.rows.index(rc) - m.rows.index(rp)
+            dS = close - a["ptr"]
+            rec = a.get("rec")
+            line = (f"pointer {a['ptr']:.4f} (quote age {a['age']:.2f} s) {'FIRE' if a['acc'] else 'no fire'} -> row S "
+                    f"{_n(rp.S if rp else None)}; candle {close:.4f} {'FIRE' if acc_c else 'no fire'} -> row S "
+                    f"{_n(rc.S if rc else None)}; difference {dS:+.4f} = "
+                    f"{(f'{steps:+d} step(s)') if steps is not None else 'no row'} (step {m.step:.4f})")
+            logger.info("[armed] POINTER AUDIT %s %s: %s", m.symbol, _hhmm(a["start"]), line)
+            if rec is not None:
+                rec.update({"audit_close": close, "audit_steps": steps, "audit_accept": acc_c})
+            if acc_c != a["acc"] or (steps is not None and abs(steps) > 1):
+                ARMED_STATS["disagree"] = ARMED_STATS.get("disagree", 0) + 1
+                logger.warning("[armed] MATRIX_DISAGREE %s %s: the pointer keyed %s but the candle %s (record only)",
+                               m.symbol, _hhmm(a["start"]), f"{a['ptr']:.4f}", line)
+                try:
+                    from analysis import signal_journal as _SJ
+                    _SJ.journal("matrix_disagree", disagree={"symbol": m.symbol, "keyed": "pointer", "value": a["ptr"],
+                                                             "row_S": rp.S if rp else None,
+                                                             "others": [{"var": "candle", "value": close,
+                                                                         "row_S": rc.S if rc else None,
+                                                                         "steps": steps, "accept": acc_c}]})
+                except Exception:                               # noqa: BLE001
+                    pass
+        except Exception:                                       # noqa: BLE001
+            AUDIT.pop(name, None)
+
+
+def next_due(now=None, name="RunawayContinuation"):
+    """The epoch the observer slice should next look at by (main's sleep_observing due_fn): the next minute boundary
+    while a staged matrix stands, then every ARMED_POLL_S for ARMED_CLOSE_WATCH_S after it; None otherwise."""
+    try:
+        now = time.time() if now is None else float(now)
+        aud = (now + ARMED_POLL_S) if AUDIT else None           # r209: a pointer fire's candle audit is pending
+        m = ARMED.get(name)
+        if m is None or not m.staged or m.fired:
+            return aud
+        if now - m.built_at > ARMED_TTL_S:
+            return aud
+        b = (now // 60.0) * 60.0
+        if now - b <= ARMED_CLOSE_WATCH_S and b > m.seen_bar_end and m.checked_end < b:
+            return now + ARMED_POINTER_POLL_S                   # r209: the pointer is read within 0.05 s of its write
+        return min(b + 60.0 + 0.05, aud) if aud else b + 60.0 + 0.05
+    except Exception:                                           # noqa: BLE001
+        return None
+
+
+def fire_armed(now=None, reader=None, name="RunawayContinuation", pointer=None):
+    """THE FIRE (header v5.7; r209 v5.9): at the minute boundary the live pointer (pointer_1m: the underlying's 0.25 s
+    store mid, fresh by lead_entry.fresh) - else one read of the newest closed 1m bar; on the first price beyond the 50
+    since the build, the nearest row (lookup) is posted at once through the staged poster (which prices it on the
+    contract's live read, entry_engine v5.31). Nothing is sized or gated here - those are fields of the row. A pointer
+    fire queues its candle audit (AUDIT). Returns the fire record (dict) or None. Never raises."""
+    if AUDIT:
+        audit_armed(now, reader)                                # r209: the candle audits the pointer's fire
     m = ARMED.get(name)
     if m is None or not m.staged or m.fired or m.poster is None:
         return None
@@ -1218,7 +1366,14 @@ def fire_armed(now=None, reader=None, name="RunawayContinuation"):
         now = time.time() if now is None else float(now)
         if now - m.built_at > ARMED_TTL_S:
             return None
-        got = (reader or closed_1m)(m.symbol, now)
+        bnd = (now // 60.0) * 60.0                              # r209: the live pointer first (no candle wait)
+        ptr = None
+        if bnd > m.seen_bar_end and m.checked_end < bnd:
+            ptr = (pointer or pointer_1m)(m.symbol, now, bnd)
+        if ptr is not None:
+            got = ((bnd - 60.0, float(ptr["close"])), True)
+        else:
+            got = (reader or closed_1m)(m.symbol, now)          # no fresh pointer: today's candle path
         if got is None:
             return None
         (start, close), final = got
@@ -1227,16 +1382,24 @@ def fire_armed(now=None, reader=None, name="RunawayContinuation"):
             return None
         m.checked_end = end
         long_ = m.direction == "long"
+        if ptr is not None:                                     # r209: the candle row audits this boundary
+            AUDIT[name] = {"m": m, "b": end, "start": start, "ptr": close, "age": float(ptr["age"]),
+                           "acc": bool(close > m.tp50 if long_ else close < m.tp50), "row": None, "rec": None}
         if not (close > m.tp50 if long_ else close < m.tp50):
+            if ptr is not None:
+                AUDIT[name]["row"] = m.lookup(close)[0]
             ARMED_STATS["no_fire_closes"] += 1
-            logger.info("[armed] %s the %s close %.2f is not beyond the 50 %.2f - no fire (the matrix stands to the "
-                        "next tick)", name, _hhmm(start), close, m.tp50)
+            logger.info("[armed] %s the %s %s %.2f is not beyond the 50 %.2f - no fire (the matrix stands to the "
+                        "next tick)", name, _hhmm(start), "pointer mid" if ptr is not None else "close", close, m.tp50)
             return None
         row, off = m.lookup(close)
         el = now - end                                          # the time axis: seconds since the close
         col = min(ARMED_ELAPSED_S, key=lambda c: abs(c - el))   # the nearest column - a pick
         late = el > ARMED_ELAPSED_S[-1] + 0.5
         rec0 = {}
+        if ptr is not None:                                     # r209: keyed by the live pointer at the boundary
+            rec0.update({"key_src": "pointer", "ptr_age": float(ptr["age"])})
+            AUDIT[name]["row"] = row
         if row is not None and row.contract is not None:       # the freshest variable keys the row (a pick)
             row = _key_row(m, row, col, now, rec0)
         if row is not None and row.cells.get(col) is not None:
@@ -1255,20 +1418,24 @@ def fire_armed(now=None, reader=None, name="RunawayContinuation"):
                "limit0": getattr(row, "limit0", None) if row else None}
         if off:
             rec["miss_pending"] = True
+        if ptr is not None:
+            AUDIT[name]["rec"] = rec
         if hold:
             ARMED_STATS["held"] += 1
-            logger.info("[armed] %s FIRE HELD on the %s body close %.2f beyond the 50 %.2f -> row S %s%s: %s", name,
-                        _hhmm(start), close, m.tp50, _n(row.S if row else None), " (OFF GRID, edge row)" if off else "",
+            logger.info("[armed] %s FIRE HELD on the %s %s %.2f beyond the 50 %.2f -> row S %s%s: %s", name,
+                        _hhmm(start), "pointer mid" if ptr is not None else "body close", close, m.tp50, _n(row.S if row else None), " (OFF GRID, edge row)" if off else "",
                         hold)
             _keep(rec)
             if off:
                 _miss_offgrid(m, row, close, rec, now)
             return rec
-        logger.info("[armed] %s FIRE on the %s body close %.2f beyond the 50 %.2f -> row S %.2f%s keyed by %s (age %s "
-                    "s), column +%gs (%.2f s since the close%s): %s BUY x%d @ %.2f "
+        logger.info("[armed] %s FIRE on the %s %s %.2f beyond the 50 %.2f -> row S %.2f%s keyed by %s (age %s "
+                    "s), column +%gs (%.2f s since the close%s): %s BUY x%d, staged row %.2f "
                     "(projected m* %.3f at the drifted S %+.3f incl. Vega x dIV %+.3f, projected ask %.3f, the %s cap bound, "
-                    "R %s; no pricing - the row as staged, capped at the live ask at the post)", name,
-                    _hhmm(start), close, m.tp50, row.S, " (OFF GRID, edge row)" if off else "",
+                    "R %s; the post is priced on the contract's live 0.25 s read: min(mid + 0.5 x half, ask - 1 tick), "
+                    "never under the mid, capped at the live ask)", name,
+                    _hhmm(start), ("pointer mid (quote age %.2f s; the candle audits it)" % float(ptr["age"]))
+                    if ptr is not None else "body close", close, m.tp50, row.S, " (OFF GRID, edge row)" if off else "",
                     rec.get("keyed", "close"), rec.get("key_age"), col, el,
                     ", LATE" if late else "", row.occ,
                     int(row.contracts), float(row.limit), float(row.m_star), float(row.drift or 0.0),

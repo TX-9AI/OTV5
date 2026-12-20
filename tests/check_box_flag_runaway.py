@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_box_flag_runaway.py  v5.1
+tests/check_box_flag_runaway.py  v5.2
+v5.2  2026-12-20  OTV5 r209 (ENTRY.12) — R5 RE-POINTED, NOT WEAKENED: its fire runs the candle path (the fallback; the live
+      pointer stubbed to None exactly as check_armed_fire v5.6's F1-F15 - the pointer path is check_live_pointer_fire's);
+      every R5 assertion (N staged on every row, the spied fire reads exactly CAP_READ, one staged note) unchanged.
 v5.1  2026-12-18  OTV5 r208 (ENTRY.11) — R5 RE-POINTED, NOT WEAKENED: a staged post now reads the live quote once to cap
       at the live ask (execution/entry_engine._live_ask_cap), so R5's fire runs under check_armed_fire v5.5's
       resend_at_post (the fixture's stream resends the unchanged quote at the post) and its "before" list must be
@@ -434,10 +437,15 @@ def _r5(spx):
         M.logger.addHandler(cap)
         freeze(spx)
         undo_resend = AF.resend_at_post()                       # r208: the stream resends at the post
+        real_ptr = RP.pointer_1m if hasattr(RP, "pointer_1m") else None
+        if real_ptr is not None:                                # r209: the candle path (check_armed_fire v5.6's F1-F15)
+            RP.pointer_1m = lambda *a, **k: None
         try:
             AF.setup_clock(end + 0.6)
             rec = RP.fire_armed(now=end + 0.6, reader=AF.bar(336.05))
         finally:
+            if real_ptr is not None:
+                RP.pointer_1m = real_ptr
             undo_resend()
             undo()
             for mod, fn, real in extra:

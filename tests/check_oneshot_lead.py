@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_oneshot_lead.py  v5.7
+tests/check_oneshot_lead.py  v5.8
+v5.8  2026-12-20  OTV5 r209 (ENTRY.12) — O14d RE-POINTED, NOT WEAKENED: _observer_slice's test is now
+      `if _RP.ARMED or _RP.AUDIT:` (a pointer fire's candle audit keeps the slice calling fire_armed after a new tick
+      disarms the matrix); still a dict test when nothing is staged or pending. Every other assertion unchanged.
 v5.7  2026-12-17  OTV5 r205 (ARMED) — O14d RE-POINTED, NOT WEAKENED: main's slice_fn is now _observer_slice(state)
       (the ARMED fire first, then _tend_resting_entries(state, fills_only=True) exactly as before); O14d asserts that
       wiring, that _observer_slice does nothing but a dict test when nothing is staged (`if _RP.ARMED:`), and every
@@ -705,7 +708,7 @@ def o14():
           "_tend_resting_entries(state, fills_only=True), which returns before any read when has_resting() is False",
           b.calls() == 0 and len(per) == 8 and not EE._RESTING
           and "slice_fn=lambda: _observer_slice(state)" in msrc                     # r205: the ARMED fire, then ...
-          and "    _tend_resting_entries(state, fills_only=True)\n" in msrc and "if _RP.ARMED:" in msrc
+          and "    _tend_resting_entries(state, fills_only=True)\n" in msrc and "if _RP.ARMED or _RP.AUDIT:" in msrc   # r209: + a pending candle audit
           and "tend_resting(fills_only=fills_only)" in msrc and "if not _ee.has_resting():" in msrc,
           f"calls {b.n} slices {len(per)}")
     # (e) live, resting (no touch): <= 1 get_order per slice, none past ONESHOT_MAX_REST_S, no slice cancels
