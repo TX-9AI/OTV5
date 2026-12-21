@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """
-tests/check_park_equity_paper.py  v5.1
+tests/check_park_equity_paper.py  v5.2
+v5.2  2026-12-21  OTV5 r210 (BOXF.10) — RE-POINTED, NOTHING DROPPED: SOFI IS A DATA-ONLY BOX (the operator, 2026-12-21:
+      "Consider culling SOFI. We added it to test order fills on a cheap stock. Not to actually day trade it." / "I
+      agree"): deploy/box_flags/SOFI reads park = off and runaway = off. E1 / E2 / E5 read the EIGHT trading roster files
+      (the six equities AMZN CVX GOOGL NFLX TSLA UNH + QQQ + SPX) exactly as before, and E1 also reads SOFI at park = off,
+      nothing refused; E2's child also runs on SOFI and must read PARK and Runaway DORMANT, both routes DORMANT; E3 runs on
+      all nine (SOFI keeps the QQQ pair tape - data); E4 over the nine: never LIVE, the eight PAPER, SOFI DORMANT; E5:
+      SOFI quotes the 2026-12-21 ruling. SOFI's own gate is tests/check_sofi_data_only.py.
 v5.1  2026-12-17  OTV5 r207 (BOXF.9) — E2 RE-POINTED, NOTHING DROPPED: the [flags] start line's values part now names every
       lane key, park and r207's `runaway` (default on, no file sets it), so E2 reads " · park=paper_only runaway=on · ".
 v5.0  2026-12-13  OTV5 r195 (BOXF.7) — new. PARK RUNS ON ALL NINE ROSTER BOXES, ON PAPER ONLY, WHATEVER THE BOX'S ACCOUNT
@@ -40,9 +47,12 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-NON_INDEX = ("AMZN", "CVX", "GOOGL", "NFLX", "SOFI", "TSLA", "UNH")
+NON_INDEX = ("AMZN", "CVX", "GOOGL", "NFLX", "TSLA", "UNH")     # r210: SOFI is data-only (DATA_ONLY)
 INDEXES = ("QQQ", "SPX")
-ROSTER = tuple(sorted(NON_INDEX + INDEXES))
+ROSTER = tuple(sorted(NON_INDEX + INDEXES))                       # r210: the eight TRADING roster boxes
+DATA_ONLY = ("SOFI",)                                             # r210 (BOXF.10): park = off, runaway = off
+NINE = tuple(sorted(ROSTER + DATA_ONLY))
+RULING_SOFI = "Not to actually day trade it."
 RULING_ALL = "All boxes run the PARK setup, paper only until the edge is reconfirmed"
 RULING = "PARK stays on paper until we see it start winning trades again. I want the setup turned back on for our non-index symbols"
 FAILED = []
@@ -121,12 +131,17 @@ def main():
         if not (os.path.isfile(BF.path_for(s)) and f.status == "ok" and not f.problems and f.values.get("park") == "paper_only"
                 and "park(paper_only, default on)" in f.differs):
             bad[s] = (f.status, f.values, f.problems, f.differs)
-    check("E1 the nine roster box files (AMZN CVX GOOGL NFLX QQQ SOFI SPX TSLA UNH) exist and read park = paper_only, "
-          "status ok, nothing refused", not bad, f"{bad}")
+    for s in DATA_ONLY:                                         # r210: SOFI reads park = off (data-only)
+        f = BF.load(s)
+        if not (os.path.isfile(BF.path_for(s)) and f.status == "ok" and not f.problems and f.values.get("park") == "off"
+                and "park(off, default on)" in f.differs):
+            bad[s] = (f.status, f.values, f.problems, f.differs)
+    check("E1 the eight trading roster box files (AMZN CVX GOOGL NFLX QQQ SPX TSLA UNH) exist and read park = paper_only, "
+          "status ok, nothing refused; SOFI (data-only, r210) reads park = off", not bad, f"{bad}")
 
     # ── E2 / E3 each box in its own interpreter ─────────────────────────────
     e2, e3 = {}, {}
-    for s in ROSTER:
+    for s in NINE:
         o, r = child(s)
         if o is None or o.get("err"):
             e2[s] = e3[s] = f"child failed: {o and o.get('err')} rc={r.returncode} {r.stderr[-400:]}"
@@ -138,6 +153,11 @@ def main():
                and o["describe"] == "paper_only (walled on a live box)"
                and " · park=paper_only runaway=on · " in o["start_line"] and o["close_live_paper_row"] == "PAPER"
                and o["runaway"] == "active")
+        if s in DATA_ONLY:                                      # r210: data-only - nothing asked, nothing routed
+            ok2 = (o["park"] == "off" and o["source"] == os.path.relpath(BF.path_for(s), ROOT)
+                   and o["state"] == "dormant" and o["runaway"] == "dormant"
+                   and o["route_live"] == "DORMANT" and o["route_paper"] == "DORMANT"
+                   and " · park=off runaway=off · " in o["start_line"])
         if not ok2:
             e2[s] = {k: o.get(k) for k in ("park", "source", "state", "route_live", "walled_live", "route_paper",
                                            "walled_paper", "describe", "start_line", "close_live_paper_row",
@@ -149,15 +169,18 @@ def main():
             e3[s] = {k: o.get(k) for k in ("is_index", "indexes", "pair")}
     check("E2 on each box (its own interpreter, the real file): PARK ACTIVE, an opening PARK order routes PAPER on a "
           "LIVE box (walled) and PAPER on a paper box, Service words 'paper_only (walled on a live box)', the [flags] "
-          "line reads park=paper_only, a paper row closes PAPER on a live box; Runaway ACTIVE", not e2, f"{e2}")
+          "line reads park=paper_only, a paper row closes PAPER on a live box; Runaway ACTIVE; on SOFI (r210) PARK and Runaway "
+          "DORMANT, both routes DORMANT", not e2, f"{e2}")
     check("E3 the gates stay: is_index False and the QQQ pair subscribed on the seven equities, is_index True and no pair "
           "on QQQ / SPX, PARK_INDEXES (SPX, QQQ)",
           not e3, f"{e3}")
 
     # ── E4 never LIVE ───────────────────────────────────────────────────────
-    live = {s: RT.route("PARK", False, BF.load(s).values.get("park")) for s in ROSTER}
-    check("E4 no roster box can send a live PARK order: route(PARK, live box) over the nine real flags is never LIVE",
-          all(v != RT.LIVE for v in live.values()) and all(v == RT.PAPER for v in live.values()), f"{live}")
+    live = {s: RT.route("PARK", False, BF.load(s).values.get("park")) for s in NINE}
+    check("E4 no roster box can send a live PARK order: route(PARK, live box) over the nine real flags is never LIVE "
+          "(the eight PAPER, SOFI DORMANT)",
+          all(v != RT.LIVE for v in live.values()) and all(live[s] == RT.PAPER for s in ROSTER)
+          and all(live[s] == RT.DORMANT for s in DATA_ONLY), f"{live}")
 
     # ── E5 the ruling quoted ────────────────────────────────────────────────
     miss = []
@@ -168,13 +191,22 @@ def main():
             txt = ""
         if (RULING_ALL if s == "QQQ" else RULING) not in txt or "2026-12-13" not in txt:
             miss.append(s)
-    check("E5 the seven equity files and QQQ quote the operator's 2026-12-13 ruling", not miss, f"missing: {miss}")
+    for s in DATA_ONLY:                                         # r210: SOFI quotes the 2026-12-21 ruling
+        try:
+            txt = open(BF.path_for(s), encoding="utf-8").read()
+        except OSError:
+            txt = ""
+        if RULING_SOFI not in txt or "2026-12-21" not in txt:
+            miss.append(s)
+    check("E5 the six equity files and QQQ quote the operator's 2026-12-13 ruling; SOFI its 2026-12-21 ruling",
+          not miss, f"missing: {miss}")
 
     if FAILED:
         print(f"RED — {len(FAILED)} failed: {' '.join(FAILED)}")
         return 1
-    print("GREEN — PARK is asked on all nine roster boxes and routes PAPER on a paper box and on a live box (the wall), "
-          "never LIVE; the equity commitment gate and the QQQ pair stay on the equities (E1-E5)")
+    print("GREEN — PARK is asked on the eight trading roster boxes and routes PAPER on a paper box and on a live box (the "
+          "wall), never LIVE; SOFI (data-only, r210) asks nothing and routes DORMANT; the equity commitment gate and the "
+          "QQQ pair stay on the equities (E1-E5)")
     return 0
 
 

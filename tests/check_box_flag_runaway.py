@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_box_flag_runaway.py  v5.2
+tests/check_box_flag_runaway.py  v5.3
+v5.3  2026-12-21  OTV5 r210 (BOXF.10) — R9 RE-POINTED, NOT WEAKENED: deploy/box_flags/SOFI now sets `runaway = off` (SOFI is
+      a data-only box, the operator 2026-12-21: "Not to actually day trade it." / "I agree"), so R9's "no box file sets a
+      `runaway` lane" becomes "the ONLY box file with a `runaway` lane is SOFI, and it reads off" (every other box reads on,
+      no file sets paper_only). SOFI's own gate is tests/check_sofi_data_only.py.
 v5.2  2026-12-20  OTV5 r209 (ENTRY.12) — R5 RE-POINTED, NOT WEAKENED: its fire runs the candle path (the fallback; the live
       pointer stubbed to None exactly as check_armed_fire v5.6's F1-F15 - the pointer path is check_live_pointer_fire's);
       every R5 assertion (N staged on every row, the spied fire reads exactly CAP_READ, one staged note) unchanged.
@@ -48,8 +52,8 @@ v5.0  2026-12-17  OTV5 r207 (BOXF.9) — new. SPX RUNAWAY IS A NUMBER OF CONTRAC
       01` and a duplicate count each load with runaway OFF (named), PARK untouched; the router reads Runaway DORMANT and
       plan_state DORMANT; check_box_flags' F4 refuses `runaway = maybe` and `runaway_contracts = 0`
   R9  A BOX FLAG, NOT A KNOB: no config.py / configure.sh / docs/ENV.md line names runaway_contracts / park_contracts or
-      a runaway lane, no module reads them from the environment; only deploy/box_flags/SPX sets a count; no box file
-      sets a `runaway` lane yet
+      a runaway lane, no module reads them from the environment; only deploy/box_flags/SPX sets a count; (v5.3) the only
+      box file that sets a `runaway` lane is deploy/box_flags/SOFI, at off (r210, the data-only box)
 
 Born red on r206 (BOXF.8, the park cap tree) at R1-R9: no `runaway` key, no COUNTS / count_for / box_count_sizing.
 Mutants, each red: the count applied after the refusal (R2 R3 R5); _size_rows without the count (R5); the count read at
@@ -350,7 +354,8 @@ def main():
                         hits.append(os.path.relpath(pp, ROOT) + " (env read)")
         others = {s: BF.load(s).counts for s in BF.files() if s != "SPX" and BF.load(s).counts}
         lanes = {s: BF.load(s).values.get("runaway") for s in BF.files() if BF.load(s).values.get("runaway") != "on"}
-        return (not hits and not others and not lanes), f"knob hits={hits} counts elsewhere={others} lanes={lanes}"
+        return (not hits and not others and lanes == {"SOFI": "off"}), \
+            f"knob hits={hits} counts elsewhere={others} lanes={lanes} (r210: only SOFI = off)"
     guard("R9", r9)
 
     shutil.rmtree(_TD, ignore_errors=True)

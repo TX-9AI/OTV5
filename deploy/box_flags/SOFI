@@ -1,3 +1,5 @@
-# PARK is back on this equity box, on paper only (the operator, 2026-12-13: "PARK stays on paper until we see it start winning trades again. I want the setup turned back on for our non-index symbols").
-# On a paper box paper_only trades exactly as on; on a live box PARK paper-trades behind the wall (zero broker calls, outside the cash cap). Replaces the r156 (BOXF.3) C5 park = off line. OTV5 r195 (BOXF.7); docs/ROUTING.md.
-park = paper_only  # SOFI: PARK paper on every account mode until the operator enables it on the cash side
+# SOFI IS A DATA-ONLY BOX: NO ENTRIES, PAPER INCLUDED (the operator, 2026-12-21: "Consider culling SOFI. We added it to test order fills on a cheap stock. Not to actually day trade it." / "I agree").
+# Both lanes off: PARK and Runaway are DORMANT here (never asked, write nothing; an order is refused by the router), on a paper box and a live box alike.
+# The box is NOT retired: it keeps its Project=day_trader tag, wakes at 09:15 and runs the bot for its data (the candle feed, the chain and quote stores, the S3 push) and hosts the nightly option-chain snapshot (dtp r614 CHAIN.1). Its history stays. OTV5 r210 (BOXF.10); replaces r195 (BOXF.7)'s park = paper_only.
+park = off  # SOFI: data-only box, no PARK entries in any mode (the operator 2026-12-21)
+runaway = off  # SOFI: data-only box, no Runaway entries in any mode (the operator 2026-12-21)
