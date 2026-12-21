@@ -1,5 +1,20 @@
 """
-execution/entry_engine.py  v5.31
+execution/entry_engine.py  v5.32
+v5.32 2026-12-21  OTV5 r211 (ENTRY.13; the operator 2026-12-21: "it's important we figure that out. Today it was only one
+      trade, in the future it will be more.") — A RAPID SHOT IS NO LONGER HELD BEHIND THE 2 s CANDLE FLUSH (paper) OR A
+      2 s POST-CANCEL SLEEP (live). The 12-21 diagnosis: r209's miss test was fast (_marks_row reached, the traded
+      contract's chain_marks row written within 0.0-0.3 s of each quote, the slice polling every SHOT_POLL_S - CVX's
+      shot 2 was cancelled 0 s after its post), but the cancel then blocked: paper _cancel ran paper_fill.settle(wait=
+      True), sleeping until quote_series (the 2 s flush) covered the cancel instant (CVX shot 3 posted 2.3 s after a miss
+      read at +0.2 s; TSLA 1.8 s); live, confirm_order_fill re-reads once after delete_order and, unless the broker has
+      already confirmed, sleeps LIVE_FILL_POLL_SECONDS 2 s (QQQ 12-03: 2 s). Paper: a SHOT cancel decides its race on what
+      is stored at once (settle wait=False + the r205b mark-touch on the stored quotes) and posts the next shot; the rest of
+      the cancelled window is decided when the flush stores it (NEW r.priors on the next shot, NEW _settle_priors from
+      _tend): a quote that reached it books THAT order's fill (live would have filled it in its cancel race) and the newer
+      shot is withdrawn as never posted; no quote -> its miss record is written then. Any other cancel of a shot with
+      undecided priors settles them first with the old wait. Live: the SHOT cancel passes NEW SHOT_CANCEL_POLL_S 0.25 s
+      to confirm_order_fill (order_confirm v5.4 poll_s; every other caller unchanged), broker reads only while a chase
+      cancel is in flight (none idle). Gate NEW tests/check_shot_pace.py SP1-SP8.
 v5.31 2026-12-20  OTV5 r209 (ENTRY.12; the operator 2026-12-20: "At the close event (trigger) use the next .25s read that
       comes in & pad it (lightly) over mark. Don't wait 1 or 2 seconds, and rapid fire if you have to chase. Our bot is
       faster than the tape.") — A STAGED RUNAWAY POST IS PRICED ON THE CONTRACT'S LIVE 0.25 s READ, NOT THE STAGED ROW.
@@ -1800,6 +1815,7 @@ SHOT_POLL_S = 0.25          # while a shot rests the observer slice reads the qu
 LIVE_SHOT_READ_S = 2.0      # a LIVE shot's broker status read keeps the r187 slice cadence (no extra broker calls)
 LIVE_READ_WAIT_S = 0.30     # r209: an unusable first read waits for the feed's next 0.25 s store write, never longer
 LIVE_READ_POLL_S = 0.05     # r209: ... looked at this often (a local store read)
+SHOT_CANCEL_POLL_S = 0.25   # r211 (ENTRY.13): a LIVE rapid shot's cancel is re-read this often (not the 2 s fill poll)
 
 
 def shot_rest_s(bid, ask) -> float:
@@ -1952,6 +1968,17 @@ def _rapid_shot(eng, r, tested=None):
     finally:
         eng._post_fill_hook = hook
         _owed_miss(r)                                           # r205c: the missed shot's record, after the post
+        if not r.live and (getattr(r, "race_win", None) is not None or getattr(r, "priors", None)):
+            pend = list(getattr(r, "priors", None) or []) + ([r] if getattr(r, "race_win", None) is not None else [])
+            r.priors = []
+            nxt = _RESTING.get(r.rk)
+            if nxt is not None and nxt is not r and (got is None or got[0] is None):
+                nxt.priors = pend                               # r211: decided by the next shot once stored
+            else:                                               # no next shot rests: decide now (the old wait)
+                r.priors = pend
+                pr = _settle_priors(eng, r, wait=True)
+                if pr is not None:                              # the older order filled first: that is the booking
+                    got = pr
     return got if got is not None and got[0] is not None else None
 
 
@@ -2627,7 +2654,14 @@ def _tend(eng, r, asked: bool, gone: str = "", judge: bool = True):
                         f.detail if f else "?")
             return None
     else:
-        _qs = _PF.quotes_between(r.sym, r.t_post + _PF.POST_EPS_S, time.time())
+        if getattr(r, "priors", None):                          # r211: an older shot's stored race first
+            got = _settle_priors(eng, r, wait=False)
+            if got is not None:
+                return got
+        if getattr(r, "priors", None):                          # r211: its window not stored yet - r's own fill waits
+            _qs = []
+        else:
+            _qs = _PF.quotes_between(r.sym, r.t_post + _PF.POST_EPS_S, time.time())
         hit = _PF.first_touch("buy", r.limit, _qs)
         held, _rname, _rtext = _paper_mark_fill(r, _qs)         # r204 (ENTRY.9 D) mark-hold / r205b the shot lever
         if held is not None and (hit is None or held[0] < hit[0]):
@@ -2662,6 +2696,73 @@ def _tend(eng, r, asked: bool, gone: str = "", judge: bool = True):
     return _cancel(eng, r, gone)
 
 
+def _paper_race(r, t_end: float, wait: bool):
+    """r211 (ENTRY.13) - the paper cancel race of r's window [post, t_end] (r205b's rule, unchanged): paper_fill.settle
+    (wait: until the 2 s flush has stored the window, as before; no wait: what is stored now), and for a shot the
+    MARK_TOUCH lever on the stored quotes. The filled outcome, or None. No pricing, no broker call. Never raises."""
+    try:
+        w = _SN(side="buy", posted=r.limit, t_post=r.t_post, t_cancel=t_end, sym=r.sym)
+        ph = _PF.settle(w, time, wait=wait)
+        if ph is None and PAPER_SHOT_FILL == "MARK_TOUCH" and _is_shot(r):   # r205b: the whole rest, to the cancel
+            mt = _mark_touch(r, _PF.quotes_between(r.sym, r.t_post + _PF.POST_EPS_S, t_end))
+            if mt is not None:
+                return _SN(filled=True, seconds=round(max(0.0, mt[0] - r.t_post), 3), fill_bid=mt[1], fill_ask=mt[2],
+                           fill_price=float(r.limit), t_post=r.t_post,
+                           detail=(f"paper mark-touch fill @ {r.limit:.2f} (PAPER_SHOT_FILL MARK_TOUCH: the mark at or "
+                                   f"under the limit on a quote: {mt[1]:.2f} / {mt[2]:.2f})"))
+        if ph is not None:
+            return _paper_outcome(r, (r.t_post + ph.seconds, ph.fill_bid, ph.fill_ask))
+    except Exception:                                          # noqa: BLE001
+        return None
+    return None
+
+
+def _settle_priors(eng, r, wait: bool):
+    """r211 (ENTRY.13) - the cancelled shots before r (r.priors, oldest first) whose cancel race was decided on a partly
+    stored window: once the flush has stored a window (or now, with wait), decide it. A quote that reached it -> THAT
+    order filled in its cancel race (live: confirm_order_fill reads the fill and no newer shot is posted): its outcome is
+    recorded, r and any newer prior are withdrawn as never posted, and (price, oid, qty) is returned for the booking.
+    None -> its miss record is written; an undecided window (not stored yet, no wait) stays on r. Never raises."""
+    try:
+        pr = list(getattr(r, "priors", None) or [])
+        while pr:
+            p = pr[0]
+            t_c = float(p.race_win.t_cancel)
+            if not wait and _PF.flushed_through() < t_c:
+                break
+            pr.pop(0)
+            r.priors = pr
+            o = _paper_race(p, t_c, wait=wait)
+            if o is None:
+                _paper_record(p, _paper_outcome(p, None, t_c), reason=p.race_win.tag)
+                continue
+            _paper_record(p, o)
+            r.priors = []
+            try:                                                # the withdrawn shots' rungs leave the timing ledger
+                t = _TIMING.get(eng._timing_key(p.signal))
+                while t and t["events"] and t["events"][-1][1] != str(p.oid):
+                    t["events"].pop()
+            except Exception:                                  # noqa: BLE001
+                pass
+            eng._timing_outcome(p.signal, _SN(filled=True, net_price=o.fill_price, order_id=p.oid,
+                                              quantity=p.contracts, detail=o.detail, working_order_id=None,
+                                              fill_ids=None))
+            mv = _MOVE_POSTS.get(r.rk)
+            for e in ((mv or {}).get("posts") or []):
+                if int(e.get("n") or 0) > int(getattr(p, "shot_n", 0) or 0):
+                    e["withdrawn"] = f"shot {getattr(p, 'shot_n', '?')} filled in its cancel race"
+            _end(eng, r, "filled", spent=False)
+            logger.info("[PAPER oneshot] %s shot %s @ %.2f filled in its cancel race @ %.2f (%s; seen once the flush "
+                        "stored its window)%s", p.occ, getattr(p, "shot_n", "?"), p.limit, o.fill_price, o.detail,
+                        "" if r is p else f" - shot {getattr(r, 'shot_n', '?')} @ {r.limit:.2f} is withdrawn as never "
+                                          f"posted")
+            return o.fill_price, p.oid, p.contracts
+    except Exception as exc:                                   # noqa: BLE001
+        logger.error("[oneshot] %s prior shot race unreadable (%s: %s)", getattr(r, "occ", "?"), type(exc).__name__,
+                     exc)
+    return None
+
+
 def _cancel(eng, r, gone: str, defer_miss: bool = False):
     """Cancel the resting order (ONE_SHOT_GONE_<gone>), resolve the race, spend the fire. r205c defer_miss (a rapid shot
     replacing r): the miss record and the quote path wait until the next shot is out (_owed_miss)."""
@@ -2671,7 +2772,8 @@ def _cancel(eng, r, gone: str, defer_miss: bool = False):
     path = "(written after the next shot)" if defer_miss else _quote_path(r.sym, r.t_post, t_end, r.limit)
     if r.live:
         fill = confirm_order_fill(r.session, r.account, r.placed, [(r.occ, 1, +1)],
-                                  what=f"single-leg entry ({tag} {r.limit:.2f})", deadline_s=0.0)
+                                  what=f"single-leg entry ({tag} {r.limit:.2f})", deadline_s=0.0,
+                                  poll_s=SHOT_CANCEL_POLL_S if gone == "SHOT" else None)   # r211: no 2 s sleep
         eng._timing_outcome(sig, fill)
         _oneshot_rec_fate(eng, r, fill)                         # r191 (PRE.7): record only
         if fill.filled and fill.net_price is not None:
@@ -2684,32 +2786,23 @@ def _cancel(eng, r, gone: str, defer_miss: bool = False):
             _guard.after_failure(r.key, r.placed, r.session, r.account, "single-leg entry (cancel unconfirmed)",
                                  booking=r.booking)
     else:
-        w = _SN(side="buy", posted=r.limit, t_post=r.t_post, t_cancel=t_end, sym=r.sym)
-        ph = _PF.settle(w, time, wait=True)
-        if ph is None and PAPER_SHOT_FILL == "MARK_TOUCH" and _is_shot(r):   # r205b: the whole rest, to the cancel
-            mt = _mark_touch(r, _PF.quotes_between(r.sym, r.t_post + _PF.POST_EPS_S, t_end))
-            if mt is not None:
-                o = _SN(filled=True, seconds=round(max(0.0, mt[0] - r.t_post), 3), fill_bid=mt[1], fill_ask=mt[2],
-                        fill_price=float(r.limit), t_post=r.t_post,
-                        detail=(f"paper mark-touch fill @ {r.limit:.2f} (PAPER_SHOT_FILL MARK_TOUCH: the mark at or "
-                                f"under the limit on a quote: {mt[1]:.2f} / {mt[2]:.2f})"))
-                _paper_record(r, o)
-                eng._timing_outcome(sig, _SN(filled=True, net_price=o.fill_price, order_id=r.oid, quantity=r.contracts,
-                                             detail=o.detail, working_order_id=None, fill_ids=None))
-                _end(eng, r, "filled", spent=False)
-                logger.info("[PAPER oneshot] %s %s: filled in the cancel race @ %.2f (limit %.2f; %s)", r.occ, tag,
-                            o.fill_price, r.limit, o.detail)
-                return o.fill_price, r.oid, r.contracts
-        if ph is not None:
-            o = _paper_outcome(r, (r.t_post + ph.seconds, ph.fill_bid, ph.fill_ask))
+        if getattr(r, "priors", None) and not defer_miss:      # r211: an older shot's race first (the old wait)
+            got = _settle_priors(eng, r, wait=True)
+            if got is not None:
+                return got
+        o = _paper_race(r, t_end, wait=not defer_miss)          # r211: a SHOT cancel decides on what is stored now
+        if o is not None:
             _paper_record(r, o)
             eng._timing_outcome(sig, _SN(filled=True, net_price=o.fill_price, order_id=r.oid, quantity=r.contracts,
                                          detail=o.detail, working_order_id=None, fill_ids=None))
             _end(eng, r, "filled", spent=False)
-            logger.info("[PAPER oneshot] %s %s: filled in the cancel race @ %.2f (limit %.2f)", r.occ, tag,
-                        o.fill_price, r.limit)
+            logger.info("[PAPER oneshot] %s %s: filled in the cancel race @ %.2f (limit %.2f; %s)", r.occ, tag,
+                        o.fill_price, r.limit, o.detail)
             return o.fill_price, r.oid, r.contracts
-        _paper_record(r, _paper_outcome(r, None, t_end), reason=tag)
+        if defer_miss:                                          # r211: the unstored tail is decided by the next shot
+            r.race_win = _SN(t_cancel=t_end, tag=tag)
+        else:
+            _paper_record(r, _paper_outcome(r, None, t_end), reason=tag)
         eng._timing_outcome(sig, _SN(filled=False, net_price=None, order_id=r.oid, quantity=0, detail=tag,
                                      working_order_id=None, fill_ids=None))
     eng._timing_end(sig)

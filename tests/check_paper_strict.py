@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_paper_strict.py  v5.5
+tests/check_paper_strict.py  v5.6
+v5.6  2026-12-21  OTV5 r211 (ENTRY.13) — P4a RE-PINS execution/order_confirm.py: confirm_order_fill takes an optional
+      poll_s (the caller's read spacing for that call; None = config LIVE_FILL_POLL_SECONDS, every existing caller), passed
+      as SHOT_CANCEL_POLL_S 0.25 s by entry_engine for a Runaway rapid shot's cancel only (tests/check_shot_pace SP4).
+      Every other price, order, cancel, deadline and return is unchanged; the other 28 digests are untouched.
 v5.5  2026-12-16  OTV5 r203 (PAPER.4) — RE-POINTED TO THE LIQUID-CHAIN MODEL, NONE DROPPED (paper_fill v5.3: a paper close
       fills no later than its 3rd post, at that post's price; the operator 2026-12-16). P2a: on the static 1.00 / 1.20
       book posts 1 and 2 at 1.10 stay unfilled (filled = 0) and post 3 fills at 1.10 ("liquid-chain"); was: never
@@ -365,7 +369,7 @@ LIVE_DIGESTS = {   # r179 f15ed5e: sha256(source)[:16]. A deliberate later LIVE 
     "execution/entry_ladder.py": "4cdea9ea89e606d4",
     "execution/ladder_registry.py": "2ded5d4517b99793",
     "execution/mark_order.py": "6e81cc4cf8139fb7",           # r184 (LEAD.1) re-pin: stream_epoch = known_through
-    "execution/order_confirm.py": "ac2f9389d6f80f24",   # r191 (PRE.7): record only
+    "execution/order_confirm.py": "d5b73b1a1ee78956",   # r191 (PRE.7) record only; r211 (ENTRY.13) poll_s (was ac2f9389d6f80f24)
     "execution/order_guard.py": "b21a134e760dc671",   # r191 (PRE.7) + r192 (REC.3): record only
     "execution/tick_size.py": "5a92b2650cc24b77",
 }

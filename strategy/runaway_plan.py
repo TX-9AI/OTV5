@@ -1,5 +1,15 @@
 """
-strategy/runaway_plan.py  v5.9
+strategy/runaway_plan.py  v5.10
+v5.10 2026-12-21  OTV5 r211 (ENTRY.13) — THE ROW IS KEYED BY THE FRESH S, NOT THE 2 s FLUSH. fresh_obs (the observations
+      _key_row and the rapid shots' _keyed_shot key the row by) read quote_series only - the 2 s flush - so at a pointer
+      fire 0.05 s after the boundary the "freshest" S was up to 2 s old and re-keyed the pointer's row (QQQ 12-21
+      09:42:00: pointer 676.56 -> row 676.57, re-keyed by S 676.65 age 1.54 s -> row 676.66, three steps off; the
+      MATRIX_DISAGREE beside it compared two 1.5 s-old reads). fresh_obs now takes, per variable, the newer of the
+      chain_marks row (the 0.25 s store the pointer reads) and the newest quote_series event; delta stays on
+      greeks_series. At a pointer fire the S observation is the pointer's read (or a newer one), so the posted row is
+      the pointer's unless a FRESHER option mid keys another (the operator 2026-12-17 freshest-variable rule, unchanged);
+      the keyed row decides the hold (R floor, sizing), the size, the shots ladder and the recorded S. A store without
+      chain_marks reads as before. No pricing change, no broker call.
 v5.9  2026-12-20  OTV5 r209 (ENTRY.12; the operator 2026-12-20: "Dont wait the 2 seconds then. You're giving up the speed and
       accuracy we already have." / "At the close event (trigger) use the next .25s read that comes in & pad it (lightly)
       over mark. Don't wait 1 or 2 seconds, and rapid fire if you have to chase. Our bot is faster than the tape.") — THE
@@ -1588,6 +1598,15 @@ def fresh_obs(sym_u, sym_o, now, db_path=None):
                 r = c.execute("SELECT ts_epoch, bid_price, ask_price FROM quote_series WHERE streamer_symbol = ? AND "
                               "ts_epoch >= ? AND ts_epoch <= ? ORDER BY ts_epoch DESC LIMIT 1",
                               (sym, float(now) - 60.0, float(now))).fetchone()
+                try:                                            # r211: the 0.25 s row (quote_series is the 2 s flush)
+                    cm = c.execute("SELECT updated_epoch, bid, ask FROM chain_marks WHERE streamer_symbol = ? AND "
+                                   "updated_epoch >= ? AND updated_epoch <= ?",
+                                   (sym, float(now) - 60.0, float(now))).fetchone()
+                except Exception:                               # noqa: BLE001  (no chain_marks: quote_series only)
+                    cm = None
+                if cm and cm[1] is not None and cm[2] is not None and float(cm[2]) >= float(cm[1]) > 0 and (
+                        not r or float(cm[0]) > float(r[0])):
+                    r = cm
                 if r and r[1] is not None and r[2] is not None and float(r[2]) >= float(r[1]) > 0:
                     out.append((kind, 0.5 * (float(r[1]) + float(r[2])), float(r[0])))
             try:

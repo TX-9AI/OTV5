@@ -1,5 +1,11 @@
 """
-execution/order_confirm.py  v5.3
+execution/order_confirm.py  v5.4
+v5.4  2026-12-21  OTV5 r211 (ENTRY.13; record of the 12-21 shot-pace diagnosis) — confirm_order_fill takes an optional
+      poll_s: the seconds between its order reads (the post-cancel re-reads included) for THIS call; None (the default,
+      every existing caller) keeps config LIVE_FILL_POLL_SECONDS. execution/entry_engine passes SHOT_CANCEL_POLL_S
+      (0.25 s) for a Runaway rapid shot's cancel only, so the next shot is not held a 2 s sleep behind a cancel the
+      broker had not yet confirmed on its first re-read. Every return, the cancel attempts and the 6 s race grace are
+      unchanged.
 v5.3  2026-12-12  OTV5 r191 (PRE.7; record only) — EntryFill carries `rec`: what the polls already held, for the
       prepared-plan record's entry_rung / entry_fill (contract v1.1b s5.1-s5.2): cancel_req_at (local time right before
       the first delete_order), cancel_conf_at / cancel_conf_src (the broker's cancelled_at, else terminal_at, from the
@@ -212,7 +218,8 @@ def _rec_out(rec: dict) -> dict:
 
 def confirm_order_fill(session, account, placed, basis: Basis,
                        what: str = "entry",
-                       deadline_s: Optional[float] = None) -> EntryFill:
+                       deadline_s: Optional[float] = None,
+                       poll_s: Optional[float] = None) -> EntryFill:
     """Poll `placed` (a just-submitted PlacedOrder) to a bounded deadline and
     return what ACTUALLY filled. Never invents a price; never reports more
     than the broker confirms. Cancels the remainder at deadline."""
@@ -221,6 +228,8 @@ def confirm_order_fill(session, account, placed, basis: Basis,
         return EntryFill(filled=False, detail=f"{what}: no order id in response")
 
     poll     = max(0.0, float(getattr(_cfg, "LIVE_FILL_POLL_SECONDS", 2.0)))
+    if poll_s is not None:                  # r211 (ENTRY.13): the caller's read spacing for this call only
+        poll = max(0.0, float(poll_s))
     # r104 — THE CALLER MAY OWN THE DEADLINE. The ladder posts ONE RUNG per
     # tick and needs a slice of the entry budget, not all of it: spending 20s on
     # rung 1 against a 15s tick means the walk never reaches mark inside a fill
