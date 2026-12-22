@@ -1,5 +1,15 @@
 """
-main.py  v5.61
+main.py  v5.62
+v5.62  2026-12-22  OTV5 r213 (RUNW.3) — THE PIN-PROXIMITY GATE NO LONGER REFUSES A RUNAWAY ENTRY (the operator 2026-12-21:
+      "If it's inconclusive, I'd lean towards disabling it for a runaway at the open."; the L-113 study
+      PIN_PULL_TOD_L113_20261221: no first-hour pull toward the pin, pooled -0.013 ATR, CI90 [-0.065, +0.039]).
+      NEW PIN_RETIRED = ("RunawayContinuation",) beside PIN_EXEMPT (a code constant, not a knob) and NEW
+      _pin_retired_audit: where the old gate would have refused, ONE INFO "[pin] would-refuse (gate retired for
+      Runaway r213) prox=..." line, nothing else (no journal row, no counterfactual, no score). The two places it could
+      refuse a Runaway fire: _execute_entry_signal's pin block (a NEW PIN_RETIRED branch ahead of the refusing one) and
+      _stage_runaway_armed's admission predicate (its pin clause replaced by the audit). PARK / OGAP (PIN_EXEMPT, the
+      counterfactual row), Breakout (the gate and BRK.16's pin-ahead lift) and pin_proximity_verdict unchanged; the gate
+      feeds no size, COMMIT.2 or matrix price. _log_only's observed line still names what the gate would say.
 v5.61  2026-12-20  OTV5 r209 (ENTRY.12) — the observer slice keeps calling runaway_plan.fire_armed / next_due while a pointer
       fire's candle audit is pending (`_RP.ARMED or _RP.AUDIT`, was `_RP.ARMED`): a new tick disarms the matrix, the
       audit (strategy/runaway_plan v5.9 audit_armed) still runs when the bar's final row lands. Nothing else changes.
@@ -5588,6 +5598,25 @@ def _noise_floor_of(df_1m) -> float:
 # same names _STRUCTURE_BY_NAME carries; a strategy not listed here never
 # supplied geometry in the first place, so True for it changes nothing.
 PIN_EXEMPT = ("PARK", "OGAP")   # r288 (PARK.1): measured without the pin-proximity gate; logged, never refused (OGAP.1: same)
+PIN_RETIRED = ("RunawayContinuation",)   # r213 (RUNW.3): the gate retired for Runaway - an audit line, never refused
+
+
+def _pin_retired_audit(signal, ctx) -> bool:
+    """r213 (RUNW.3) — a PIN_RETIRED strategy is never refused by the pin-proximity gate (the operator 2026-12-21: "If
+    it's inconclusive, I'd lean towards disabling it for a runaway at the open."; L-113: no first-hour pin pull). Where
+    the old gate WOULD have refused (pin_proximity_verdict refuses, BRK.16's pin-ahead lift does not apply), ONE INFO
+    line; nothing else - no journal row, no counterfactual, no score. True when that line was logged. Never raises."""
+    try:
+        v = pin_proximity_verdict(ctx)
+        _r, _fr, _env, _pin, _why = v
+        if not _r or _fr is None or pin_ahead_allows(signal, ctx, v):
+            return False
+        logger.info("[pin] would-refuse (gate retired for Runaway r213) prox=%.3f EM from pin %g (floor %.2f, %s) "
+                    "price %.2f %s %s - NOT refused", _fr, _pin, PIN_PROXIMITY_MIN_FRAC, _env,
+                    float(ctx.get("price") or 0), getattr(signal, "strategy_name", ""), getattr(signal, "direction", ""))
+        return True
+    except Exception:                                           # noqa: BLE001
+        return False
 
 
 def _record_pin_counterfactual(signal, ctx, verdict, error: str = "") -> None:
@@ -5982,6 +6011,9 @@ def _execute_entry_signal(signal, ctx, ms, state, _sigj=None, *, additive: bool 
             _record_pin_counterfactual(signal, ctx, pin_proximity_verdict(ctx))
         except Exception as _pg_exc:                           # noqa: BLE001
             _record_pin_counterfactual(signal, ctx, None, error=f"{type(_pg_exc).__name__}: {_pg_exc}")
+    elif PIN_PROXIMITY_ACTIVE and _struct == "long_debit" and signal.strategy_name in PIN_RETIRED:
+        # r213 (RUNW.3) — the gate retired for Runaway (the operator 2026-12-21; L-113): never refused, one audit line.
+        _pin_retired_audit(signal, ctx)
     elif PIN_PROXIMITY_ACTIVE and _struct == "long_debit":
         _refuse, _pin_frac, _pin_env, _pin, _pin_why = pin_proximity_verdict(ctx)
         if _pin_frac is None:
@@ -7473,7 +7505,7 @@ def _observer_slice(state: BotState) -> None:
 def _stage_runaway_armed(ctx, ms, state, _sigj=None) -> None:
     """r205 (ARMED) — complete the Runaway plan's matrix built THIS tick with what _execute_entry_signal would decide
     for its order, so the fire decides nothing: ONE admission predicate (the lane, the admission table, the one-per-
-    session cap, the afternoon debit cutoff, OBS.1, the pin-proximity gate on the centre row's signal), COMMIT.2 as ONE
+    session cap, the afternoon debit cutoff, OBS.1; r213: the pin gate is retired for Runaway - an audit line), COMMIT.2 as ONE
     isolated predicate (analysis/commitment.blocks, this tick's state), each priced row's size (size_for exactly as
     the order path calls it) and the poster. Logs one line. Never raises: an error leaves the matrix unstaged (it
     never fires)."""
@@ -7508,10 +7540,8 @@ def _stage_runaway_armed(ctx, ms, state, _sigj=None) -> None:
             why = "observed past its entry end (OBS.1, log only)"
         elif any(_sig_num(r.signal, "underlying_stop") for r in rows):
             why = "a row carries an underlying stop - ENT.1 belongs to the tick funnel; a staged post carries none"
-        elif PIN_PROXIMITY_ACTIVE and name not in PIN_EXEMPT:
-            _v = pin_proximity_verdict(ctx)
-            if _v[1] is not None and _v[0] and not pin_ahead_allows(cen.signal, ctx, _v):
-                why = f"pin proximity: {_v[1]:.3f} EM from pin {_v[3]:g} in a PINNING regime"
+        elif PIN_PROXIMITY_ACTIVE and name in PIN_RETIRED:
+            _pin_retired_audit(cen.signal, ctx)                # r213 (RUNW.3): the pin gate never refuses Runaway
         m.admit_ok, m.admit_why = (not why), (why or "admitted")
         from analysis import commitment as _cm
         _blk, _st, _cwhy = _cm.blocks(cen.signal, ctx, mode=COMMIT_GATE_MODE)      # COMMIT.2: the one predicate

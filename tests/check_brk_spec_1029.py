@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_brk_spec_1029.py  v5.4
+tests/check_brk_spec_1029.py  v5.5
+v5.5  2026-12-22  OTV5 r213 (RUNW.3) — P4 RE-WORDED, ITS ASSERTION UNCHANGED: P4 drives pin_ahead_allows (BRK.16's lift) and
+      the verdict only, and still proves the lift is Breakout's alone; "every other strategy keeps today's gate" is no
+      longer true of RunawayContinuation (r213 retires the gate for Runaway; tests/check_runaway_no_pin N1-N7) nor of
+      PARK (PIN_EXEMPT since r288), so the label now says what is asserted. Nothing dropped.
 v5.4  2026-11-15  OTV5 r123 (HYG.27) — FIXTURES RE-POINTED (the Saturday brief 11-14 section 5 item 10): P4's ORBStrategy -> PARK; what each check proves is unchanged; OT_RESTING_DB leaves the scratch env (r118 deleted execution/resting_orders.py, its only reader).
 v5.3  2026-11-09  OTV5 r103 (RETIRE.5 step 2) — P1-P5 read the expected move from analysis.volatility_measures.expected_move_session (the pin gate's own source since r103; the GEX fly module is removed).
 v5.2  2026-10-31  OTV5 r68 (CFG.5) — OT_RESTING_STOP_STATE leaves the scratch env: the resting stop and its state file are deleted
@@ -46,7 +50,7 @@ v5.0  2026-10-29  OTV5 r54 (BRK.16) — THE OPERATOR'S 2026-10-29 BREAKOUT SPEC,
   P1  pin_ahead_allows: a Breakout long with the pin ABOVE price inside the band is ALLOWED
   P2  a pin BEHIND (below a long / above a short) stays refused
   P3  a pin exactly AT price stays refused
-  P4  every other strategy keeps today's gate (ORBStrategy / RunawayContinuation / LiquidityHunt with a pin ahead)
+  P4  BRK.16's lift is Breakout's alone (PARK / RunawayContinuation / LiquidityHunt with a pin ahead: not lifted)
   P5  outside the band (no refusal) nothing changes; the gate's branch logs "[pin] ALLOWED" (source)
   H1  the LiquidityHunt still reads the level board (board_for called)
 
@@ -358,7 +362,8 @@ def main():
     ra, aa = verdict("Breakout", "long", px)
     check("P3 a pin exactly AT price stays refused", ra and not aa, f"refuse={ra} allow={aa}")
     others = [(n, verdict(n, "long", px + near)) for n in ("PARK", "RunawayContinuation", "LiquidityHunt")]
-    check("P4 every other strategy keeps today's gate (a pin ahead is still refused)",
+    check("P4 BRK.16's pin-ahead lift is Breakout's alone: the verdict refuses and nothing lifts it for any other strategy "
+          "(r213: whether a strategy consults the gate at all is check_runaway_no_pin / check_park)",
           all(v[0] and not v[1] for _, v in others), f"{others}")
     far = em * (C.PIN_PROXIMITY_MIN_FRAC + 0.2)
     rf, af = verdict("Breakout", "long", px + far)
