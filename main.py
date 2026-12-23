@@ -1,5 +1,10 @@
 """
-main.py  v5.62
+main.py  v5.63
+v5.63  2026-12-23  OTV5 r217 (FADE.1; record only; lead L-120) — NEW _fade_record_pass(): utils/fade_record.pass_() (the
+      "15:45 trend fade" SPX 0DTE debit spread, written down and never traded: entry 15:45, 15:55 mark, settle, official
+      close; a no-op on every box but SPX). Called in the hard-close branch right after _runaway_depth_pass(_hc_ctx)
+      (after the close work) and in the observing branch right after _iv_rank_pass() (the settle after 16:00 and a late
+      box's catch-up). Nothing else changes; it places nothing and reads only the feed store, read-only.
 v5.62  2026-12-22  OTV5 r213 (RUNW.3) — THE PIN-PROXIMITY GATE NO LONGER REFUSES A RUNAWAY ENTRY (the operator 2026-12-21:
       "If it's inconclusive, I'd lean towards disabling it for a runaway at the open."; the L-113 study
       PIN_PULL_TOD_L113_20261221: no first-hour pull toward the pin, pooled -0.013 ATR, CI90 [-0.065, +0.039]).
@@ -5275,6 +5280,16 @@ def _overnight_record_pass() -> None:
         logger.debug("[overnight] pass skipped: %s", exc)
 
 
+def _fade_record_pass() -> None:
+    """r217 (FADE.1) — RECORD ONLY: utils/fade_record.pass_() writes the day's 15:45 fade record phases once each (SPX
+    box only). The hard-close branch: after the close work; the observing branch: after _iv_rank_pass. Never raises."""
+    try:
+        from utils import fade_record as _fr
+        _fr.pass_()
+    except Exception as exc:                                    # noqa: BLE001
+        logger.debug("[fade1545] pass skipped: %s", exc)
+
+
 def _iv_rank_pass() -> None:
     """r200 (IVR.1) — RECORD ONLY: utils/iv_rank.pass_() starts at most one background /market-metrics refresh when the
     cached IV rank is due (never waits on it). Pre-open: every observing pass; RTH: after the tick's orders. Never
@@ -6724,6 +6739,7 @@ def main_loop(state: BotState):
                 # the morning this exists for.
                 _overnight_record_pass()                        # r197 (OVN.1): record only, pre-open, once a day
                 _iv_rank_pass()                                 # r200 (IVR.1): record only, a background refresh
+                _fade_record_pass()                             # r217 (FADE.1): record only, SPX; settle + catch-up
                 if _rehearsal_disabled():
                     _rehearsal_note(state)
                     secs = seconds_until_rth_open()
@@ -6831,6 +6847,7 @@ def main_loop(state: BotState):
                 _paper_wall_close_pass(state, _hc_ctx)          # r150 (OGAP.5): live box only, after the cash close
                 _park_shadow_pass()                             # r196 (PARK.SHADOW): record only, after the close work
                 _runaway_depth_pass(_hc_ctx)                    # r197 (RUN.13): record only, after the close work
+                _fade_record_pass()                             # r217 (FADE.1): record only, SPX; 15:45 / 15:55
                 _preempt_step(state, (_hc_ctx or {}).get("df_1m"), closed_out=True)   # r191 (PRE.7): the 15:40 branch
                 _hard_close_observe(state, pos_mgr, _hc_ctx)    # r197 (DER.1): a FLAT box keeps deriving to 16:00
                 time.sleep(POLL_INTERVAL_SECONDS)
