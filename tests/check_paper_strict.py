@@ -1,6 +1,16 @@
 #!/usr/bin/env python3
 """
-tests/check_paper_strict.py  v5.7
+tests/check_paper_strict.py  v5.9
+v5.9  2026-12-23  OTV5 r216b (LEAD.6) — P4a RE-PINS THREE live-close digests: _exit_limit (an index stop-class close posts
+      lead_matrix.stop_limit through NEW _stop_close_px), _close_single_leg (its tick snap does not clamp an index stop to
+      the bid: NEW _snap_bid) and _confirm_and_book_live_exit_pass (the poll loop's re-read is NEW _close_px_now). Every
+      assertion unchanged; tests/check_index_stop IS1-IS10 prove the new behaviour.
+v5.8  2026-12-23  OTV5 r216 (LEAD.5) — P4a RE-PINS TWO live-close digests for r216's named changes:
+      ExitEngine._exit_limit (a mark-priced single-leg close posts lead_matrix's led price through NEW _led_close_px when
+      the leg's fresh read can move the map; else the r178 mark price, unchanged) and
+      ExitEngine._confirm_and_book_live_exit_pass (a LED close rests min_life_s, polls lead_matrix.POLL_S and is replaced
+      only when its led price moves to another row). The other 27 digests are untouched; every assertion is unchanged
+      (tests/check_lead_exit LX1-LX9 prove the new behaviour).
 v5.7  2026-12-21  OTV5 r214 (EXIT.21) — P4a RE-PINS THREE live-close digests for r214's named changes:
       ExitEngine._confirm_and_book_live_exit_pass (the replace at a mark order's deadline, the hard cap before a fresh
       close, the replaced-order harvest / follow), _mark_close_loop (ctl: the tick's order count and ceiling asked by the
@@ -359,12 +369,12 @@ LIVE_DIGESTS = {   # r179 f15ed5e: sha256(source)[:16]. A deliberate later LIVE 
     "EntryEngine._walk_price": "bd4f6e3bece0b396",
     "EntryEngine._walk_refused": "2a45250e4165c703",
     "EntryEngine._walk_stop": "e2e4c907e8d50e73",
-    "ExitEngine._close_single_leg": "662988b4507ec611",
+    "ExitEngine._close_single_leg": "ac26cd8f12c6ca9f",   # r216b (LEAD.6) the index stop's snap (was 662988b4507ec611)
     "ExitEngine._close_watch_begin": "22b056c8eea2ca5b",
     "ExitEngine._close_watch_end": "807a2ad179cf561c",
     "ExitEngine._confirm_and_book_live_exit": "683592aab82a2268",
-    "ExitEngine._confirm_and_book_live_exit_pass": "afc3891eaeb64810",   # r214 (EXIT.21) (was e2581beb3bf95382)
-    "ExitEngine._exit_limit": "1327533387211c81",
+    "ExitEngine._confirm_and_book_live_exit_pass": "c7aebfebf5612188",   # r216b (LEAD.6) stop re-read (r216 19b9f1a61146f955, r214 afc3891eaeb64810)
+    "ExitEngine._exit_limit": "0aad118bb1d3a90f",   # r216b (LEAD.6) the index stop (r216 a5e2b058118409c6, r214 1327533387211c81)
     "ExitEngine._mark_close_loop": "ade8d83a55875f1d",   # r214 (EXIT.21) ctl (was 055a772ffe3950ea)
     "ExitEngine._place": "d85b962ea8577f39",   # r214 (EXIT.21) replace branch (was 083fff7ad374d5f9)
     "ExitEngine._post_mark": "2aa6378cf19ddabd",

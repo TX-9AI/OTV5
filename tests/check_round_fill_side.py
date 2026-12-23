@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_round_fill_side.py  v5.1
+tests/check_round_fill_side.py  v5.2
+v5.2  2026-12-23  OTV5 r216 (LEAD.5) — R6's ROUND_ALLOW names execution/lead_matrix's ROW index
+      round((s_rest - float(u)) / step) - a count of underlying steps, not an order price; every lead_matrix price goes
+      through snap_fill (tests/check_lead_exit LX1). Every other assertion unchanged.
 v5.1  2026-12-04  OTV5 r181 (PAPER.1) — this check's paper fixtures pin the pre-r181 INSTANT paper fill
       (execution/paper_fill.INSTANT = True, set right after the sys.path insert): since r181 a paper order fills only
       when the market reaches its price (tests/check_paper_strict.py). Every assertion is unchanged.
@@ -290,6 +293,7 @@ ROUND_ALLOW = {
     ("strategy/iron_condor_strategy.py", "plan.max_price_seen"),         # the plan's record of the underlying
     ("strategy/iron_condor_strategy.py", "plan.min_price_seen"),
     ("strategy/shadow_rules.py", "(int(ts) - t0) / 60000"),              # minutes
+    ("execution/lead_matrix.py", "(s_rest - float(u)) / step"),          # r216: a matrix ROW index (underlying steps)
 }
 FLOOR_ALLOW = {("execution/tick_size.py", "snap_fill"), ("strategy/ogap_plan.py", "contracts_for")}
 GONE = ("_snap_mark_in_our_favour", "_snap_in_our_favour", "_snap_toward_mark", "round_to_increment",

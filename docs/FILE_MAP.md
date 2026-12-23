@@ -4,9 +4,9 @@
 Do not edit by hand: the generator runs inside the land command and
 the canary fails on drift (WORKING_AGREEMENT 33).
 
-628 Python modules across 12 local packages.
+631 Python modules across 12 local packages.
 
-**Reached by:** 144 imported · 25 declared entry points · 374 referenced from a script, unit or doc but never imported · **85 by nothing here**.
+**Reached by:** 145 imported · 25 declared entry points · 376 referenced from a script, unit or doc but never imported · **85 by nothing here**.
 
 ⚠️ The last group is a REVIEW LIST, not a delete list. A
 `land.spec CHECK` line ships inside a tarball and is never
@@ -34,7 +34,7 @@ execution.exit_engine); every such edge is listed below like any other.
   FEASIBILITY. **Foundational conditions are tested inline
   against no constant** - the safest form, since there is nothing
   to relax even by mistake.
-- `execution/exit_engine.py` - 106 methods on `ExitEngine`.
+- `execution/exit_engine.py` - 110 methods on `ExitEngine`.
   ⚠️ **F0: a function inserted at column 0 above a method bisected
   this class and every intraday exit became dead code for seven
   revisions behind a green board.** `check_exit_executes.py`
@@ -42,7 +42,7 @@ execution.exit_engine); every such edge is listed below like any other.
 - `analysis/market_state.py` - the structural state assembly.
   **Carries the vocabulary, classifies nothing.**
 
-**Where the evidence lives:** `tests/` holds 415 standing
+**Where the evidence lives:** `tests/` holds 417 standing
 checks (`check_*.py`, all run by `tools/boot_sweep.py` at boot)
 plus the studies that produced every threshold in
 `docs/TRADES.md`. **A number in a strategy file should be
@@ -59,7 +59,7 @@ Change these with the most care; a break here reaches everything downstream.
 | `strategy/__init__.py` | 97 | breakout_plan.py, check_anchors.py, check_armed_fire.py, check_armed_iv_term.py |
 | `execution/exit_engine.py` | 85 | check_absent_inputs.py, check_alert_direct.py, check_blind_reacquire.py, check_blind_stays_up.py |
 | `database/trade_logger.py` | 83 | breakout_plan.py, check_absent_inputs.py, check_alert_direct.py, check_boot_order_sweep.py |
-| `execution/__init__.py` | 78 | check_admission_wired.py, check_armed_fire.py, check_armed_iv_term.py, check_armed_matrix.py |
+| `execution/__init__.py` | 81 | check_admission_wired.py, check_armed_fire.py, check_armed_iv_term.py, check_armed_matrix.py |
 | `utils/__init__.py` | 78 | box_flags_show.py, candle_feed.py, check_admission_wired.py, check_armed_fire.py |
 | `main.py` | 73 | check_admission_wired.py, check_adx_stamp.py, check_alert_direct.py, check_armed_fire.py |
 | `execution/position_manager.py` | 57 | check_absent_inputs.py, check_admission.py, check_admission_wired.py, check_blind_reacquire.py |
@@ -315,7 +315,7 @@ Change these with the most care; a break here reaches everything downstream.
 
 ### `execution/__init__.py`
 - **calls:** (none)
-- **called by:** `execution/entry_engine.py`, `execution/exit_engine.py`, `execution/paper_wall.py`, `execution/position_manager.py`, `main.py`, `strategy/condor_roll.py`, `strategy/runaway_plan.py`, `tests/check_admission_wired.py`, `tests/check_armed_fire.py`, `tests/check_armed_iv_term.py`, `tests/check_armed_matrix.py`, `tests/check_boot_order_sweep.py`, `tests/check_box_flag_runaway.py`, `tests/check_breakout_exit_line.py`, `tests/check_buyback_side.py`, `tests/check_buying_power.py`, `tests/check_cap_all.py`, `tests/check_credit_remainder.py`, `tests/check_decay_stop.py`, `tests/check_entry_fresh_rung1.py`, `tests/check_entry_ladder_5s.py`, `tests/check_entry_suspect_block.py`, `tests/check_entry_tick_grid.py`, `tests/check_entry_timing.py`, `tests/check_eod_schedule.py`, `tests/check_et_day_bounds.py`, `tests/check_exhaust_evidence.py`, `tests/check_exhaust_session.py`, `tests/check_exit_correctness.py`, `tests/check_exit_latch.py`, `tests/check_exit_quote.py`, `tests/check_exit_replace.py`, `tests/check_expiry_settlement.py`, `tests/check_fill_basis.py`, `tests/check_hunt_wick_since_entry.py`, `tests/check_intraday_adopt.py`, `tests/check_ladder_wired.py`, `tests/check_live_exit_paths.py`, `tests/check_live_stop_escalation.py`, `tests/check_lost_post.py`, `tests/check_mark_rapid.py`, `tests/check_no_mark_close.py`, `tests/check_no_parc.py`, `tests/check_no_zero_price.py`, `tests/check_ogap.py`, `tests/check_ogap_mark.py`, `tests/check_ogap_paper_on_live.py`, `tests/check_oneshot_lead.py`, `tests/check_oneshot_noquote.py`, `tests/check_oneshot_notes.py`, `tests/check_orb_1m_canonical.py`, `tests/check_orb_geometry_size.py`, `tests/check_order_guard.py`, `tests/check_order_routing.py`, `tests/check_paper_liquid.py`, `tests/check_paper_strict.py`, `tests/check_park.py`, `tests/check_park_entry_mark.py`, `tests/check_park_equity_paper.py`, `tests/check_park_late_shadow.py`, `tests/check_park_paper_wall.py`, `tests/check_park_x1_stop.py`, `tests/check_plan_observe.py`, `tests/check_preempt_record.py`, `tests/check_probe_dryrun.py`, `tests/check_record_fills.py`, `tests/check_resting_entry_line.py`, `tests/check_retired_gone.py`, `tests/check_round_fill_side.py`, `tests/check_runaway_cap_adopted.py`, `tests/check_runaway_no_pin.py`, `tests/check_runaway_r_floor.py`, `tests/check_shot_pace.py`, `tests/check_sofi_data_only.py`, `tests/check_telegram_queue.py`, `tests/check_vix_stamp.py`, `tools/probe_order_dryrun.py`, `utils/preempt_record.py`
+- **called by:** `execution/entry_engine.py`, `execution/exit_engine.py`, `execution/lead_matrix.py`, `execution/paper_wall.py`, `execution/position_manager.py`, `main.py`, `strategy/condor_roll.py`, `strategy/runaway_plan.py`, `tests/check_admission_wired.py`, `tests/check_armed_fire.py`, `tests/check_armed_iv_term.py`, `tests/check_armed_matrix.py`, `tests/check_boot_order_sweep.py`, `tests/check_box_flag_runaway.py`, `tests/check_breakout_exit_line.py`, `tests/check_buyback_side.py`, `tests/check_buying_power.py`, `tests/check_cap_all.py`, `tests/check_credit_remainder.py`, `tests/check_decay_stop.py`, `tests/check_entry_fresh_rung1.py`, `tests/check_entry_ladder_5s.py`, `tests/check_entry_suspect_block.py`, `tests/check_entry_tick_grid.py`, `tests/check_entry_timing.py`, `tests/check_eod_schedule.py`, `tests/check_et_day_bounds.py`, `tests/check_exhaust_evidence.py`, `tests/check_exhaust_session.py`, `tests/check_exit_correctness.py`, `tests/check_exit_latch.py`, `tests/check_exit_quote.py`, `tests/check_exit_replace.py`, `tests/check_expiry_settlement.py`, `tests/check_fill_basis.py`, `tests/check_hunt_wick_since_entry.py`, `tests/check_index_stop.py`, `tests/check_intraday_adopt.py`, `tests/check_ladder_wired.py`, `tests/check_lead_exit.py`, `tests/check_live_exit_paths.py`, `tests/check_live_stop_escalation.py`, `tests/check_lost_post.py`, `tests/check_mark_rapid.py`, `tests/check_no_mark_close.py`, `tests/check_no_parc.py`, `tests/check_no_zero_price.py`, `tests/check_ogap.py`, `tests/check_ogap_mark.py`, `tests/check_ogap_paper_on_live.py`, `tests/check_oneshot_lead.py`, `tests/check_oneshot_noquote.py`, `tests/check_oneshot_notes.py`, `tests/check_orb_1m_canonical.py`, `tests/check_orb_geometry_size.py`, `tests/check_order_guard.py`, `tests/check_order_routing.py`, `tests/check_paper_liquid.py`, `tests/check_paper_strict.py`, `tests/check_park.py`, `tests/check_park_entry_mark.py`, `tests/check_park_equity_paper.py`, `tests/check_park_late_shadow.py`, `tests/check_park_paper_wall.py`, `tests/check_park_x1_stop.py`, `tests/check_plan_observe.py`, `tests/check_preempt_record.py`, `tests/check_probe_dryrun.py`, `tests/check_record_fills.py`, `tests/check_resting_entry_line.py`, `tests/check_retired_gone.py`, `tests/check_round_fill_side.py`, `tests/check_runaway_cap_adopted.py`, `tests/check_runaway_no_pin.py`, `tests/check_runaway_r_floor.py`, `tests/check_shot_pace.py`, `tests/check_sofi_data_only.py`, `tests/check_telegram_queue.py`, `tests/check_vix_stamp.py`, `tools/probe_order_dryrun.py`, `utils/preempt_record.py`
 
 ### `execution/broker_reconcile.py`
 - **calls:** `config.py`, `strategy/structure.py`, `utils/time_utils.py`
@@ -335,10 +335,10 @@ Change these with the most care; a break here reaches everything downstream.
 
 ### `execution/entry_ladder.py`
 - **calls:** `execution/tick_size.py`, `utils/math_utils.py`
-- **called by:** `execution/entry_engine.py`, `execution/ladder_registry.py`, `execution/lead_entry.py`, `execution/mark_order.py`, `strategy/condor_roll.py`, `strategy/runaway_plan.py`, `tests/check_armed_fire.py`, `tests/check_credit_remainder.py`, `tests/check_entry_tick_grid.py`, `tests/check_fill_basis.py`, `tests/check_fly_mark_cap.py`, `tests/check_no_zero_price.py`, `tests/check_oneshot_lead.py`, `tests/check_round_fill_side.py`, `tests/check_stress_entry_path.py`, `utils/preempt_record.py`
+- **called by:** `execution/entry_engine.py`, `execution/ladder_registry.py`, `execution/lead_entry.py`, `execution/lead_matrix.py`, `execution/mark_order.py`, `strategy/condor_roll.py`, `strategy/runaway_plan.py`, `tests/check_armed_fire.py`, `tests/check_credit_remainder.py`, `tests/check_entry_tick_grid.py`, `tests/check_fill_basis.py`, `tests/check_fly_mark_cap.py`, `tests/check_no_zero_price.py`, `tests/check_oneshot_lead.py`, `tests/check_round_fill_side.py`, `tests/check_stress_entry_path.py`, `utils/preempt_record.py`
 
 ### `execution/exit_engine.py`
-- **calls:** `analysis/trend_strength.py`, `config.py`, `data/derived_store.py`, `data/options_chain.py`, `data/tasty_client.py`, `database/trade_logger.py`, `execution/__init__.py`, `execution/broker_reconcile.py`, `execution/fill_observers.py`, `execution/ladder_registry.py`, `execution/limit_ladder.py`, `execution/mark_order.py`, `execution/order_guard.py`, `execution/paper_fill.py`, `execution/runaway_structure.py`, `execution/tick_size.py`, `notifications/alert_manager.py`, `strategy/__init__.py`, `strategy/breakout_plan.py`, `strategy/park_plan.py`, `strategy/structure.py`, `utils/heartbeat.py`, `utils/math_utils.py`, `utils/paths.py`, `utils/time_utils.py`
+- **calls:** `analysis/trend_strength.py`, `config.py`, `data/derived_store.py`, `data/options_chain.py`, `data/tasty_client.py`, `database/trade_logger.py`, `execution/__init__.py`, `execution/broker_reconcile.py`, `execution/fill_observers.py`, `execution/ladder_registry.py`, `execution/lead_entry.py`, `execution/lead_matrix.py`, `execution/limit_ladder.py`, `execution/mark_order.py`, `execution/order_guard.py`, `execution/paper_fill.py`, `execution/runaway_structure.py`, `execution/tick_size.py`, `notifications/alert_manager.py`, `strategy/__init__.py`, `strategy/breakout_plan.py`, `strategy/park_plan.py`, `strategy/structure.py`, `utils/heartbeat.py`, `utils/math_utils.py`, `utils/paths.py`, `utils/time_utils.py`
 - **called by:** `analysis/entry_snapshot.py`, `execution/paper_wall.py`, `execution/position_manager.py`, `strategy/condor_roll.py`, `strategy/management.py`, `tests/check_absent_inputs.py`, `tests/check_alert_direct.py`, `tests/check_blind_reacquire.py`, `tests/check_blind_stays_up.py`, `tests/check_boot_order_sweep.py`, `tests/check_breakout_exit_line.py`, `tests/check_brk_noprog.py`, `tests/check_brk_spec_1029.py`, `tests/check_buyback_side.py`, `tests/check_column_readers.py`, `tests/check_condor_mgmt.py`, `tests/check_condor_sibling_default.py`, `tests/check_condor_spec.py`, `tests/check_condor_stop_suppression.py`, `tests/check_dead_paths.py`, `tests/check_decay_stop.py`, `tests/check_double_close.py`, `tests/check_entry_ladder_5s.py`, `tests/check_entry_suspect_block.py`, `tests/check_entry_tick_grid.py`, `tests/check_entry_timing.py`, `tests/check_eod_expiry_value.py`, `tests/check_eod_hold_log.py`, `tests/check_eod_schedule.py`, `tests/check_excursion_plan_exit.py`, `tests/check_exhaust_evidence.py`, `tests/check_exhaust_session.py`, `tests/check_exit_clock_seam.py`, `tests/check_exit_correctness.py`, `tests/check_exit_deadline.py`, `tests/check_exit_executes.py`, `tests/check_exit_partial_persist.py`, `tests/check_exit_pricing.py`, `tests/check_exit_quote.py`, `tests/check_exit_resume_safety.py`, `tests/check_exit_single_grid.py`, `tests/check_fill_observers.py`, `tests/check_fizzle_fallbacks.py`, `tests/check_fvg_one_finder.py`, `tests/check_handoff_entry_time.py`, `tests/check_hard_stop_label.py`, `tests/check_hunt_ogap_retired.py`, `tests/check_hunt_stop5m.py`, `tests/check_hunt_wick_since_entry.py`, `tests/check_intraday_adopt.py`, `tests/check_key_vocabulary.py`, `tests/check_ladder_wired.py`, `tests/check_last_closed_bar.py`, `tests/check_liquidity_hunt.py`, `tests/check_live_exit_paths.py`, `tests/check_live_stop_escalation.py`, `tests/check_lock_mark.py`, `tests/check_management_plan.py`, `tests/check_mark_rapid.py`, `tests/check_market_time.py`, `tests/check_no_mark_close.py`, `tests/check_ogap.py`, `tests/check_ogap_all_boxes.py`, `tests/check_ogap_mark.py`, `tests/check_ogap_paper_on_live.py`, `tests/check_paper_close_watch.py`, `tests/check_park.py`, `tests/check_park_flag.py`, `tests/check_park_late_shadow.py`, `tests/check_park_paper_wall.py`, `tests/check_park_shadow.py`, `tests/check_park_x1_stop.py`, `tests/check_probe_dryrun.py`, `tests/check_record_fills.py`, `tests/check_round_fill_side.py`, `tests/check_runaway_plan.py`, `tests/check_runaway_structure.py`, `tests/check_sdk_async.py`, `tests/check_spx_tick.py`, `tests/check_stress_entry_path.py`, `tests/check_structure_stop_ramp.py`, `tests/check_tick_read_times.py`, `tests/check_trail_restart.py`, `tools/probe_order_dryrun.py`, `tools/stress_theta_bleed.py`
 
 ### `execution/fill_observers.py`
@@ -351,7 +351,11 @@ Change these with the most care; a break here reaches everything downstream.
 
 ### `execution/lead_entry.py`
 - **calls:** `data/__init__.py`, `data/tasty_client.py`, `execution/entry_ladder.py`, `execution/tick_size.py`, `utils/paths.py`, `utils/time_utils.py`
-- **called by:** `execution/entry_engine.py`, `execution/mark_order.py`, `strategy/runaway_plan.py`, `tests/check_armed_iv_term.py`, `tests/check_armed_matrix.py`, `tests/check_mark_rapid.py`, `tests/check_oneshot_lead.py`
+- **called by:** `execution/entry_engine.py`, `execution/exit_engine.py`, `execution/lead_matrix.py`, `execution/mark_order.py`, `strategy/runaway_plan.py`, `tests/check_armed_iv_term.py`, `tests/check_armed_matrix.py`, `tests/check_lead_exit.py`, `tests/check_mark_rapid.py`, `tests/check_oneshot_lead.py`
+
+### `execution/lead_matrix.py`
+- **calls:** `execution/__init__.py`, `execution/entry_ladder.py`, `execution/lead_entry.py`, `execution/mark_order.py`, `execution/tick_size.py`
+- **called by:** `execution/exit_engine.py`, `tests/check_index_stop.py`, `tests/check_lead_exit.py`
 
 ### `execution/limit_ladder.py`
 - **calls:** `config.py`, `execution/tick_size.py`, `utils/time_utils.py`
@@ -359,7 +363,7 @@ Change these with the most care; a break here reaches everything downstream.
 
 ### `execution/mark_order.py`
 - **calls:** `execution/entry_ladder.py`, `execution/lead_entry.py`, `execution/tick_size.py`
-- **called by:** `execution/entry_engine.py`, `execution/exit_engine.py`, `tests/check_alert_direct.py`, `tests/check_buyback_side.py`, `tests/check_buying_power.py`, `tests/check_double_close.py`, `tests/check_entry_fresh_rung1.py`, `tests/check_entry_suspect_block.py`, `tests/check_entry_timing.py`, `tests/check_exit_correctness.py`, `tests/check_exit_deadline.py`, `tests/check_exit_partial_persist.py`, `tests/check_exit_resume_safety.py`, `tests/check_lost_post.py`, `tests/check_mark_rapid.py`, `tests/check_paper_liquid.py`, `tests/check_park_entry_mark.py`, `tests/check_park_x1_stop.py`, `tests/check_probe_dryrun.py`
+- **called by:** `execution/entry_engine.py`, `execution/exit_engine.py`, `execution/lead_matrix.py`, `tests/check_alert_direct.py`, `tests/check_buyback_side.py`, `tests/check_buying_power.py`, `tests/check_double_close.py`, `tests/check_entry_fresh_rung1.py`, `tests/check_entry_suspect_block.py`, `tests/check_entry_timing.py`, `tests/check_exit_correctness.py`, `tests/check_exit_deadline.py`, `tests/check_exit_partial_persist.py`, `tests/check_exit_resume_safety.py`, `tests/check_lost_post.py`, `tests/check_mark_rapid.py`, `tests/check_paper_liquid.py`, `tests/check_park_entry_mark.py`, `tests/check_park_x1_stop.py`, `tests/check_probe_dryrun.py`
 
 ### `execution/order_confirm.py`
 - **calls:** `config.py`, `data/tasty_client.py`, `utils/heartbeat.py`
@@ -391,7 +395,7 @@ Change these with the most care; a break here reaches everything downstream.
 
 ### `execution/tick_size.py`
 - **calls:** `config.py`
-- **called by:** `data/options_chain.py`, `execution/entry_engine.py`, `execution/entry_ladder.py`, `execution/exit_engine.py`, `execution/ladder_registry.py`, `execution/lead_entry.py`, `execution/limit_ladder.py`, `execution/mark_order.py`, `main.py`, `strategy/condor_roll.py`, `strategy/park_plan.py`, `strategy/park_shadow.py`, `strategy/runaway_plan.py`, `tests/check_armed_fire.py`, `tests/check_entry_fresh_rung1.py`, `tests/check_entry_ladder_5s.py`, `tests/check_entry_suspect_block.py`, `tests/check_entry_tick_grid.py`, `tests/check_entry_timing.py`, `tests/check_fly_mark_cap.py`, `tests/check_mark_rapid.py`, `tests/check_oneshot_lead.py`, `tests/check_park_shadow.py`, `tests/check_preempt_record.py`, `tests/check_probe_dryrun.py`, `tests/check_round_fill_side.py`, `utils/preempt_record.py`
+- **called by:** `data/options_chain.py`, `execution/entry_engine.py`, `execution/entry_ladder.py`, `execution/exit_engine.py`, `execution/ladder_registry.py`, `execution/lead_entry.py`, `execution/lead_matrix.py`, `execution/limit_ladder.py`, `execution/mark_order.py`, `main.py`, `strategy/condor_roll.py`, `strategy/park_plan.py`, `strategy/park_shadow.py`, `strategy/runaway_plan.py`, `tests/check_armed_fire.py`, `tests/check_entry_fresh_rung1.py`, `tests/check_entry_ladder_5s.py`, `tests/check_entry_suspect_block.py`, `tests/check_entry_tick_grid.py`, `tests/check_entry_timing.py`, `tests/check_fly_mark_cap.py`, `tests/check_index_stop.py`, `tests/check_lead_exit.py`, `tests/check_mark_rapid.py`, `tests/check_oneshot_lead.py`, `tests/check_park_shadow.py`, `tests/check_preempt_record.py`, `tests/check_probe_dryrun.py`, `tests/check_round_fill_side.py`, `utils/preempt_record.py`
 
 ### `main.py`
 - **calls:** `analysis/__init__.py`, `analysis/chain_snapshot.py`, `analysis/commitment.py`, `analysis/condor_trigger_map.py`, `analysis/entry_snapshot.py`, `analysis/gap_measure.py`, `analysis/gate_report.py`, `analysis/market_state.py`, `analysis/orb_engine.py`, `analysis/pitchfork.py`, `analysis/pitchfork_observer.py`, `analysis/signal_journal.py`, `analysis/structure_analyzer.py`, `analysis/trade_readiness.py`, `analysis/trend_engine.py`, `analysis/volatility_engine.py`, `analysis/volatility_measures.py`, `config.py`, `data/__init__.py`, `data/candle_feed.py`, `data/data_cache.py`, `data/derived_store.py`, `data/disk_watch.py`, `data/gex_data.py`, `data/macro_data.py`, `data/market_data.py`, `data/options_chain.py`, `data/tasty_client.py`, `database/trade_logger.py`, `derived/__init__.py`, `derived/anchors.py`, `derived/base.py`, `derived/registry.py`, `execution/__init__.py`, `execution/broker_reconcile.py`, `execution/buying_power.py`, `execution/credit_remainder.py`, `execution/entry_engine.py`, `execution/fill_observers.py`, `execution/ladder_registry.py`, `execution/limit_ladder.py`, `execution/order_confirm.py`, `execution/order_guard.py`, `execution/order_router.py`, `execution/paper_wall.py`, `execution/position_manager.py`, `execution/tick_size.py`, `notifications/alert_manager.py`, `notifications/alert_route.py`, `notifications/telegram_sender.py`, `risk/risk_manager.py`, `risk/session_guard.py`, `strategy/__init__.py`, `strategy/base_strategy.py`, `strategy/breakout.py`, `strategy/condor_roll.py`, `strategy/iron_condor_strategy.py`, `strategy/liquidity_hunt.py`, `strategy/management.py`, `strategy/observe.py`, `strategy/ogap.py`, `strategy/park.py`, `strategy/park_shadow.py`, `strategy/plan.py`, `strategy/plan_state.py`, `strategy/runaway_continuation.py`, `strategy/runaway_depth.py`, `strategy/runaway_plan.py`, `utils/__init__.py`, `utils/blind_reacquire.py`, `utils/blindness_latch.py`, `utils/box_flags.py`, `utils/heartbeat.py`, `utils/iv_rank.py`, `utils/mem_trace.py`, `utils/overnight_record.py`, `utils/preempt_record.py`, `utils/session_log.py`, `utils/shutdown_cause.py`, `utils/tick_reads.py`, `utils/time_utils.py`
@@ -1265,6 +1269,10 @@ Change these with the most care; a break here reaches everything downstream.
 - **calls:** `strategy/plan.py`
 - **called by:** (nothing — no importer and no mention in any script, unit or doc here)
 
+### `tests/check_index_stop.py`
+- **calls:** `execution/__init__.py`, `execution/lead_matrix.py`, `execution/tick_size.py`
+- **called by:** (not imported) — referenced in `docs/BACKLOG.md`
+
 ### `tests/check_indicator_votes.py`
 - **calls:** `analysis/trend_engine.py`, `data/derived_store.py`, `derived/indicators.py`
 - **called by:** (not imported) — referenced in `docs/BACKLOG.md`, `docs/ENV.md`
@@ -1328,6 +1336,10 @@ Change these with the most care; a break here reaches everything downstream.
 ### `tests/check_lazy_imports.py`
 - **calls:** `strategy/__init__.py`, `strategy/breakout_plan.py`
 - **called by:** (nothing — no importer and no mention in any script, unit or doc here)
+
+### `tests/check_lead_exit.py`
+- **calls:** `execution/__init__.py`, `execution/lead_entry.py`, `execution/lead_matrix.py`, `execution/tick_size.py`
+- **called by:** (not imported) — referenced in `docs/BACKLOG.md`
 
 ### `tests/check_ledger_parity.py`
 - **calls:** (none)

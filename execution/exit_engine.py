@@ -1,5 +1,30 @@
 """
-execution/exit_engine.py  v5.44
+execution/exit_engine.py  v5.46
+v5.46  2026-12-23  OTV5 r216b (LEAD.6; LIVE ORDER PRICING - the INDEX STOP; the operator's decision variant of r216, needs
+      his yes: it reverses "never post below the bid" for index stops only) — AN INDEX STOP-CLASS CLOSE POSTS ONE
+      MARKETABLE LIMIT ONE TICK UNDER THE FRESH BID. _exit_limit's mark branch asks NEW _stop_close_px first when
+      lead_matrix.is_stop_reason(reason) (runaway_floor_, runaway_structure_, hard / level stops, the delta floors; never
+      the fizzle, locks, trails, a handoff, thesis / backstop exits or the EOD close): on SPX / SPXW / QQQ, a fresh read
+      (lead_entry.fresh) and a spread of at most lead_matrix.STOP_MAX_SPREAD_TICKS (3), the price is
+      lead_matrix.stop_limit = snap_down(bid - 1 tick); record["_exit_lead"] carries stop True, so NEW _snap_bid lets the
+      tick snap (_close_single_leg, _paper_post_price, the poll loop's re-read) sit under the bid. The order is replaced in
+      place (r214 / r216's row-move rule: a new bid is a new price) through NEW _close_px_now. Anything else - an equity,
+      a stale read, a wide book, every other reason - is r216 exactly. No config, env or configure.sh key.
+v5.45  2026-12-23  OTV5 r216 (LEAD.5; LIVE ORDER PRICING - the mark close; the operator 2026-12-22: "you know what the
+      price should be, and you know that it's moving. What part am I missing here?" / "We have a matrix & millisecond
+      confirmation--use it."; REC-20261204-3 (2), "losing exits ... anticipating mark", never built until now) — A MARK
+      CLOSE POSTS ONE LED ORDER AND IS REPLACED ONLY WHEN ITS ROW MOVES. _exit_limit's mark branch (single leg) asks NEW
+      _led_close_px: one local read of the leg's freshest quote (lead_entry.read_book, judged by the existing
+      lead_entry.fresh) priced by NEW execution/lead_matrix.led_limit - the exit matrix's row (rows one option tick apart,
+      step = tick / |delta|) at the underlying expected at rest (S + v x lead_matrix.LATENCY_S), DOWN to the tick, never
+      over the r178 mark price, NEVER UNDER THE FRESH BID; the read's bid / ask are re-stashed as the exit quote. No map
+      move (|delta| < MIN_DELTA, no underlying, a stale / unusable read, a non-single) -> the r178 mark price, and the r214
+      cadence, exactly. The poll loop: a led close (reprice given, record["_exit_lead"]) rests min_life_s, polls every
+      lead_matrix.POLL_S (0.5 s; one get_order + one local read) and, at each poll past its life, REPLACES (r214's
+      _replace_close) only when the led price has moved to another row; the same row keeps resting (no broker write).
+      The tick's order ceiling / budget (MAX_ORDERS_PER_TICK, ctl.may()), the tick's last-order cancel, the hard cap,
+      paper's cadence (_paper_close_strict) and the instant paper fill (_paper_close_price) are unchanged; paper posts the
+      same led price (_paper_post_price -> _exit_limit). Entries untouched. No config, env or configure.sh key.
 v5.44  2026-12-21  OTV5 r214 (EXIT.21; LIVE SAFETY + EXIT PACE; the operator 2026-12-21 "Yes": "When we're closing, there
       is no harm done in stacking close-to-cover orders. The only danger is buy to open."; the account sells cash-secured
       puts but no naked calls, so an over-filled PUT close is a real short put) — A MARK CLOSE RE-PRICES BY REPLACING ITS
@@ -4937,6 +4962,15 @@ class ExitEngine:
         cancel_requested = False
         _pre_read = None                     # r139 (EXIT.18): the read taken after a cancel that raised
         _no_replace = False                  # r214 (EXIT.21): an over-covering replacement is cancelled, never re-priced
+        # r216 (LEAD.5): a LED mark close (reprice given, the lead on the record) rests at least the class's measured
+        # post -> rest time, polls every lead_matrix.POLL_S, and is REPLACED only when its led price moves to another
+        # row (one option tick); an unchanged row keeps resting. Anything else: r214's 2 s cadence, unchanged.
+        _led = reprice is not None and record.get("_exit_lead") is not None
+        if _led:
+            from execution import lead_matrix as _LM
+            _life = _LM.min_life_s(str(record.get("symbol", "") or ""))
+            poll = _LM.POLL_S
+            deadline = time.monotonic() + _life
         while True:
             _hb_touch("live-exit poll")      # r295 (LIVE.2): the watchdog must not read a laddering bot as hung
             if _pre_read is not None:
@@ -4997,6 +5031,22 @@ class ExitEngine:
 
             # Still working.
             if time.monotonic() >= deadline:
+                if (_led and not cancel_requested and not _no_replace and reprice.may()
+                        and record.get("_exit_lead") is not None):
+                    # r216 (LEAD.5): the same row -> keep resting (no broker write); another row -> the replace below.
+                    _sd = "buy" if record.get("is_short_position") else "sell"
+                    _npx, _nhow = self._close_px_now(record, _sd, reason)
+                    _wk = record.get("_exit_last_limit")
+                    if _npx is not None and _wk is not None:
+                        _qb, _qa = self._exit_quote(record)
+                        _nr = self._round_to_tick(_npx, record, single_leg=True, side=_sd,
+                                                  bid=self._snap_bid(record, _qb), ask=_qa)
+                        if abs(float(_nr) - float(_wk)) < 1e-6:
+                            deadline = time.monotonic() + poll
+                            time.sleep(poll)
+                            continue
+                        logger.info(f"LIVE exit {trade_id[:8]}: led row moved - working {float(_wk):.2f}, now "
+                                    f"{float(_nr):.2f} ({_nhow}) - replacing")
                 if not cancel_requested and reprice is not None and not _no_replace and reprice.may():
                     # 🔴 r214 (EXIT.21) — A RE-PRICE IS A REPLACE: the broker swaps the price on the working close in
                     # one call (exactly one working close, no cancel-confirm-dead wait). Any refusal / error / a
@@ -5013,6 +5063,8 @@ class ExitEngine:
                             done_qty = sum(q for q, _ in prior)
                             deadline = time.monotonic() + float(deadline_s if deadline_s is not None
                                                                 else _MO.MARK_ORDER_DEADLINE_S)
+                            if _led:
+                                deadline = time.monotonic() + _life     # r216: a replacement rests its own life
                             if rep.overcover:
                                 _no_replace = True
                                 deadline = 0.0         # cancel the over-covering replacement now (the path below)
@@ -5945,8 +5997,23 @@ class ExitEngine:
             px = (_MO.mark_limit(bid, ask, side, str(record.get("symbol", "") or ""))
                   if structure == "single" and ask > 0 else None)
             if px is None:
+                record.pop("_exit_lead", None)                 # r216b: no lead / stop carries to this price
                 px = limit_at_mark(mark, floor=self._tick_for(record), **_grid)
-            return px, f"{policy} — mark (rapid mark order)"
+                return px, f"{policy} — mark (rapid mark order)"
+            # r216b (LEAD.6): an INDEX STOP-CLASS close (lead_matrix.is_stop_reason: the floor, the r190 structure exit,
+            # the hard / level stops, the delta floors) posts ONE marketable limit one tick under the fresh bid
+            # (lead_matrix.stop_limit); off the index list, a stale read or a wide book -> the r216 led close.
+            from execution import lead_matrix as _LMs
+            if _LMs.is_stop_reason(reason):
+                _spx, _shw = self._stop_close_px(record, side)
+                if _spx is not None:
+                    return _spx, f"{policy} — {_shw} (marketable stop)"
+            # r216 (LEAD.5): THE LED CLOSE - the exit matrix's row at the underlying expected at rest (lead_matrix),
+            # never under the fresh bid, never further from the fill than the mark price above; no fresh read -> it.
+            _lpx, _lhow = self._led_close_px(record, side)
+            if _lpx is not None:
+                return _lpx, f"{policy} — {_lhow} (led mark order)"
+            return px, f"{policy} — mark (rapid mark order; {_lhow})"
         if policy == "floor" or ask <= 0:
             # No walk: mark, re-priced at mark every tick until it fills.
             return limit_at_mark(mark, floor=self._tick_for(record), **_grid),                 f"{policy} — mark, no walk"
@@ -5962,6 +6029,85 @@ class ExitEngine:
         except Exception as exc:                               # noqa: BLE001
             logger.warning("[ladder] exit pricing failed (%s) — mark", exc)
         return limit_at_mark(mark, floor=self._tick_for(record), **_grid), f"{policy} — mark"
+
+    @classmethod
+    def _stop_close_px(cls, record: TradeRecord, side: str):
+        """r216b (LEAD.6) - (price, how) of an INDEX STOP-CLASS single-leg SELL close: lead_matrix.stop_limit on one local
+        read of the leg's freshest quote (lead_entry.read_book + the existing lead_entry.fresh); price None (how says
+        why) otherwise - the caller takes the r216 led close. On a price the read's bid / ask are re-stashed and
+        record["_exit_lead"] carries stop True (the tick snap may then sit under the bid; the row-move replace applies:
+        a new bid is a new price). No broker call. Never raises."""
+        try:
+            legs = record.get("_mark_legs") or []
+            if side != "sell" or len(legs) != 1 or float(legs[0][1]) != 1.0:
+                record.pop("_exit_lead", None)
+                return None, "no index stop: not a single long sell"
+            from execution import lead_matrix as _LM
+            from execution import lead_entry as _LE
+            sym = str(record.get("symbol", "") or "")
+            if sym.upper() not in _LM.STOP_SYMBOLS:
+                record.pop("_exit_lead", None)
+                return None, f"no index stop: {sym}"
+            now = _epoch_now()
+            book = _LE.read_book(str(legs[0][0]), str(getattr(_cfg, "INSTRUMENT", "") or sym), now)
+            ok, fwhy = _LE.fresh(book, now)
+            if book is None or not ok:
+                record.pop("_exit_lead", None)
+                return None, f"no index stop: no fresh read ({fwhy})"
+            px, how = _LM.stop_limit(book, sym)
+            if px is None:
+                record.pop("_exit_lead", None)
+                return None, f"no index stop: {how}"
+            record["_exit_bid"], record["_exit_ask"] = round(float(book.bid), 4), round(float(book.ask), 4)
+            record["_exit_q_mono"] = time.monotonic()
+            record["_exit_lead"] = {"px": float(px), "row": None, "bound": "bid-1", "stop": True}
+            return float(px), how
+        except Exception as exc:                               # noqa: BLE001
+            record.pop("_exit_lead", None)
+            return None, f"no index stop ({type(exc).__name__}: {exc})"
+
+    def _close_px_now(self, record: TradeRecord, side: str, reason: str):
+        """r216b - the poll loop's re-read: the index stop price for a stop-class reason, else the r216 led price."""
+        try:
+            from execution import lead_matrix as _LMs
+            if _LMs.is_stop_reason(reason):
+                px, how = self._stop_close_px(record, side)
+                if px is not None:
+                    return px, how
+        except Exception:                                      # noqa: BLE001
+            pass
+        return self._led_close_px(record, side)
+
+    @staticmethod
+    def _snap_bid(record: TradeRecord, bid: float) -> float:
+        """r216b - the bid the tick snap clamps to: 0 (no clamp) for an index stop's marketable price, else the bid."""
+        return 0.0 if (record.get("_exit_lead") or {}).get("stop") else bid
+
+    @classmethod
+    def _led_close_px(cls, record: TradeRecord, side: str):
+        """r216 (LEAD.5) - (price, how) of a SINGLE-LEG mark close led by the exit matrix (execution/lead_matrix): one
+        local read of the leg's freshest quote (lead_entry.read_book + the existing lead_entry.fresh rule); price None
+        (how says why) on a non-single, an unreadable leg or a stale / unusable read - the caller keeps the mark price.
+        On a led price the read's bid / ask are re-stashed as the exit quote (the tick snap and the log agree with
+        it) and the lead is kept on the record (_exit_lead) for the replace rule. No broker call. Never raises."""
+        try:
+            legs = record.get("_mark_legs") or []
+            if len(legs) != 1 or float(legs[0][1]) != 1.0:
+                return None, "no lead: not a single long leg"
+            from execution import lead_matrix as _LM
+            sym = str(record.get("symbol", "") or "")
+            px, how, lead, book = _LM.read_led(str(legs[0][0]), str(getattr(_cfg, "INSTRUMENT", "") or sym),
+                                               side, sym, _epoch_now())
+            if px is None or book is None or lead is None or lead.row is None:
+                record.pop("_exit_lead", None)                 # no map move: the r178 / r214 mark close, unchanged
+                return None, (how if str(how).startswith("no lead") else f"no lead: {how}")
+            record["_exit_bid"], record["_exit_ask"] = round(float(book.bid), 4), round(float(book.ask), 4)
+            record["_exit_q_mono"] = time.monotonic()
+            record["_exit_lead"] = {"px": float(px), "row": lead.row, "bound": lead.bound, "S_rest": lead.S_rest}
+            return float(px), how
+        except Exception as exc:                               # noqa: BLE001
+            record.pop("_exit_lead", None)
+            return None, f"no lead ({type(exc).__name__}: {exc})"
 
     def _exit_walk_refused(self, record: TradeRecord, price: float) -> None:
         key = record.get("_exit_walk_key")
@@ -6082,7 +6228,8 @@ class ExitEngine:
             except Exception as exc:                           # noqa: BLE001
                 logger.debug("[PAPER] stop escalation unreadable (%s) - posting as before", exc)
         lim, why = self._exit_limit(record, reason, mark, side, "single")
-        return self._round_to_tick(lim, record, single_leg=True, side=side, bid=qb, ask=qa), why, False
+        return (self._round_to_tick(lim, record, single_leg=True, side=side, bid=self._snap_bid(record, qb), ask=qa),
+                why, False)
 
     def _paper_close_strict(self, record: TradeRecord, reason: str, mark_price: Optional[float]) -> FillResult:
         """r181 (PAPER.1) — post at live's price, rest on live's clock, fill only when the market reaches the price
@@ -6404,7 +6551,8 @@ class ExitEngine:
         else:
             _lim, _why = self._exit_limit(record, reason, mark_price, _side, "single")
         _qb, _qa = self._exit_quote(record)
-        limit = self._round_to_tick(_lim, record, single_leg=True, side=_side, bid=_qb, ask=_qa)   # TICK.1; r177 fill side
+        limit = self._round_to_tick(_lim, record, single_leg=True, side=_side, bid=self._snap_bid(record, _qb),
+                                    ask=_qa)   # TICK.1; r177 fill side; r216b: an index stop may sit under the bid
         record["_exit_last_limit"] = limit
         logger.info("[ladder] single CLOSE %s @ %.2f — %s; quote age %s",
                     str(record.get("trade_id", ""))[:8], limit, _why,
