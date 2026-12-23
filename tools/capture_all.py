@@ -1,6 +1,19 @@
 #!/usr/bin/env python3
 """
-tools/capture_all.py  v5.10 — EVERYTHING TASTYTRADE SERVES THAT THE FEED DOES NOT ALREADY KEEP, INTO THE WAREHOUSE.
+tools/capture_all.py  v5.11 — EVERYTHING TASTYTRADE SERVES THAT THE FEED DOES NOT ALREADY KEEP, INTO THE WAREHOUSE.
+v5.11 2026-12-22  OTV5 r215 (CAP.13) — SPY's EXTENDED-HOURS 1-MINUTE BARS, EVERY NIGHT, ON THE SPX BOX. RECORDING ONLY. Lead
+      L-112 (SPX_W_PROXY_L112_20261221) could not test SPY as the gap proxy for SPX's COMMIT.2 W: SPX_EXT has no
+      pre-market (an index has no overnight session) and no store anywhere held a SPY pre-market bar - candles-recent asks
+      SPY at 1m RTH only (v5.9) and the 1d_eth daily cannot show the morning. The operator, 2026-12-22: "Yes, collect &
+      monitor, but don't propose a change until we have a verdict". Now, on the SPX box, candles-recent ends with ONE more
+      stream (RECENT_ETH_PROXY): ETH_PROXY (SPY only) at 1m WITH extended hours (extended_trading_hours=True: pre-market,
+      RTH and after-hours), 3 calendar days back (a missed night is healed by the next; ~1,000-1,400 bars a session, far
+      inside the 8,000-bar cap), written under raw/candles_full/interval=1m_eth/sym=SPY/pulled=<day>_recent.csv.gz (every
+      Candle field, the 1d_eth naming; a key nothing else writes). It runs LAST, after the CONTEXT 1m stream, so a run cut
+      at the 300 s bound keeps everything before it; a session-limit refusal is retried like the 1m stream. The live feed
+      is untouched: no candle-feed subscription is added (the SPX box's live DXLink subscription count is unchanged), no
+      new session (one more stream in the same after-close run, with the bot and the feed stopped). No trading code reads
+      it (gate tests/check_spy_ext_capture.py X1-X8).
 v5.10 2026-11-27  OTV5 r167 (CAP.12) — A RUN THE TAKEDOWN STOPS SAYS HOW FAR IT GOT, AND THE NEXT ONE STARTS THERE. The SPX
       capture rerun 11-26 measured option-candles on the SPX box at ~45-55 min with a backlog; the conductor stops the box
       by 16:40 ET (runs of 1133 s / 1334 s on 11-24 / 11-25 were cut), and the run manifest was written only at the very
@@ -131,6 +144,8 @@ conductor and by self_close after the close):
            -> raw/candles_full/interval=<1d|1d_eth|1h|5m>/sym=<SYM>/pulled=<ET day>_recent.csv.gz (v5.3: never the
               `candles` key, which r98-r99 shared and so overwrote the backfill); v5.9: on the SPX box, one more stream of
               1m RTH (5 days) for CONTEXT minus FEED_1M -> raw/candles_full/interval=1m/sym=<SYM>/pulled=<day>_recent.csv.gz
+              v5.11: then one stream of SPY 1m with extended hours (3 days)
+              -> raw/candles_full/interval=1m_eth/sym=SPY/pulled=<day>_recent.csv.gz (record only, lead L-112)
   option-candles  (v5.6) every Candle field for each contract of the box's front-expiry chain, strikes within 15% of
            spot, for each day not yet captured: 1m quote candles (bid / ask / mark), then 1m, 5m, 1h, 1d trade candles,
            with the bot and the feed stopped (refuses like candles-recent).
@@ -181,6 +196,11 @@ RECENT = (("1d", 21, False, "1d"), ("1d", 21, True, "1d_eth"), ("1h", 5, False, 
 # sessions, so a night or two missed is healed; TastyTrade serves 1m RTH only ~21 sessions back (measured 10-25).
 RECENT_CONTEXT = (("1m", 5, False, "1m"),)
 FEED_1M = ("VIX", "QQQ")        # kept at 1m by the candle feed already (raw/candles: VIX on the SPX box, QQQ on its own)
+# v5.11 (CAP.13, lead L-112): the SPX box's extended-hours 1m for ETH_PROXY only, one stream after RECENT_CONTEXT. RECORDING
+# ONLY: a later study tests SPY's pre-market as SPX's gap proxy; no trading code reads it. 3 calendar days: a missed night
+# is healed by the next, and 3 sessions of 24h 1m stay well inside TastyTrade's 8,000-bar cap per subscription.
+ETH_PROXY = ("SPY",)
+RECENT_ETH_PROXY = (("1m", 3, True, "1m_eth"),)
 RECENT_RETRIES = 3              # a session-limit refusal of the 1m stream is retried ...
 RECENT_RETRY_S = 20.0           # ... after RECENT_RETRY_S x attempt seconds (20 + 40: inside the 300 s bound)
 # Front-month futures the SPX box pulls (the 11-08 backfill's set), resolved to streamer symbols each run.
@@ -502,7 +522,8 @@ async def _front_futures(session, products=FUT_PRODUCTS):
 async def _candles_recent(session, symbols, today, futures=False, sink=None, context=False):
     """Each lookback in RECENT order; `sink(label, got)` is called as soon as its stream ends (v5.4), so a run cut short
     keeps every interval that finished. Returns {label: got} as well. context (v5.9, the SPX box): then RECENT_CONTEXT
-    for CONTEXT minus FEED_1M, one stream, retried on the session-limit refusal."""
+    for CONTEXT minus FEED_1M, one stream, retried on the session-limit refusal; then (v5.11) RECENT_ETH_PROXY for
+    ETH_PROXY (SPY) with extended hours, one stream, retried the same way."""
     if futures:
         symbols = list(symbols) + [f for f in await _front_futures(session) if f not in symbols]
     got = {}
@@ -517,6 +538,13 @@ async def _candles_recent(session, symbols, today, futures=False, sink=None, con
             since = datetime.combine(today - timedelta(days=days), datetime.min.time(), tzinfo=timezone.utc)
             got[label] = await _pull_retrying(session, ctx, iv, since, idle_s=20.0, eth=eth,
                                               retries=RECENT_RETRIES, retry_s=RECENT_RETRY_S, who="CANDLES-RECENT 1m")
+            if sink is not None:
+                sink(label, got[label])
+        for iv, days, eth, label in RECENT_ETH_PROXY:            # v5.11 (CAP.13): SPY 1m extended hours, last
+            since = datetime.combine(today - timedelta(days=days), datetime.min.time(), tzinfo=timezone.utc)
+            got[label] = await _pull_retrying(session, list(ETH_PROXY), iv, since, idle_s=20.0, eth=eth,
+                                              retries=RECENT_RETRIES, retry_s=RECENT_RETRY_S,
+                                              who="CANDLES-RECENT 1m_eth")
             if sink is not None:
                 sink(label, got[label])
     return got

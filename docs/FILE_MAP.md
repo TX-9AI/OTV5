@@ -4,9 +4,9 @@
 Do not edit by hand: the generator runs inside the land command and
 the canary fails on drift (WORKING_AGREEMENT 33).
 
-627 Python modules across 12 local packages.
+628 Python modules across 12 local packages.
 
-**Reached by:** 144 imported · 25 declared entry points · 373 referenced from a script, unit or doc but never imported · **85 by nothing here**.
+**Reached by:** 144 imported · 25 declared entry points · 374 referenced from a script, unit or doc but never imported · **85 by nothing here**.
 
 ⚠️ The last group is a REVIEW LIST, not a delete list. A
 `land.spec CHECK` line ships inside a tarball and is never
@@ -42,7 +42,7 @@ execution.exit_engine); every such edge is listed below like any other.
 - `analysis/market_state.py` - the structural state assembly.
   **Carries the vocabulary, classifies nothing.**
 
-**Where the evidence lives:** `tests/` holds 414 standing
+**Where the evidence lives:** `tests/` holds 415 standing
 checks (`check_*.py`, all run by `tools/boot_sweep.py` at boot)
 plus the studies that produced every threshold in
 `docs/TRADES.md`. **A number in a strategy file should be
@@ -2101,6 +2101,10 @@ Change these with the most care; a break here reaches everything downstream.
 - **calls:** `data/candle_feed.py`, `main.py`
 - **called by:** (not imported) — referenced in `docs/BACKLOG.md`, `docs/ENV.md`
 
+### `tests/check_spy_ext_capture.py`
+- **calls:** `tools/capture_all.py`, `warehouse/s3_push.py`
+- **called by:** (not imported) — referenced in `docs/BACKLOG.md`, `docs/ENV.md`
+
 ### `tests/check_startup_alert.py`
 - **calls:** `notifications/alert_manager.py`
 - **called by:** (nothing — no importer and no mention in any script, unit or doc here)
@@ -2367,7 +2371,7 @@ Change these with the most care; a break here reaches everything downstream.
 
 ### `tools/capture_all.py`
 - **calls:** `data/tasty_client.py`
-- **called by:** `tests/check_capture_all.py`
+- **called by:** `tests/check_capture_all.py`, `tests/check_spy_ext_capture.py`
 
 ### `tools/capture_guard.py`
 - **calls:** (none)
@@ -2571,7 +2575,7 @@ Change these with the most care; a break here reaches everything downstream.
 
 ### `warehouse/s3_push.py`
 - **calls:** `utils/instrument.py`
-- **called by:** `tests/check_candle_closed.py`, `tests/check_candle_dt.py`, `tests/check_column_readers.py`, `tests/check_data_capture.py`, `tests/check_entry_timing.py`, `tests/check_et_day_bounds.py`, `tests/check_lineage.py`, `tests/check_park_commit.py`, `tests/check_predict_db.py`, `tests/check_predict_log.py`, `tests/check_preempt_record.py`, `tests/check_purge_pushed.py`, `tests/check_push_allowlist.py`, `tests/check_push_row_day.py`, `tests/check_reclaim_paths.py`, `tests/check_retired_gone.py`, `tests/check_series_catchup.py`
+- **called by:** `tests/check_candle_closed.py`, `tests/check_candle_dt.py`, `tests/check_column_readers.py`, `tests/check_data_capture.py`, `tests/check_entry_timing.py`, `tests/check_et_day_bounds.py`, `tests/check_lineage.py`, `tests/check_park_commit.py`, `tests/check_predict_db.py`, `tests/check_predict_log.py`, `tests/check_preempt_record.py`, `tests/check_purge_pushed.py`, `tests/check_push_allowlist.py`, `tests/check_push_row_day.py`, `tests/check_reclaim_paths.py`, `tests/check_retired_gone.py`, `tests/check_series_catchup.py`, `tests/check_spy_ext_capture.py`
 
 ### `warehouse/self_close.py`
 - **calls:** `notifications/alert_manager.py`, `utils/instrument.py`, `warehouse/__init__.py`, `warehouse/retention_purge.py`

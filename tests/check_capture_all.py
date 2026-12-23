@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_capture_all.py  v5.10
+tests/check_capture_all.py  v5.11
+v5.11 2026-12-22  OTV5 r215 (CAP.13) — re-pinned, none dropped: M1 now expects SIX streams on the SPX box - the four RECENT,
+      the CONTEXT 1m RTH stream (assertions on it unchanged), then r215's SPY 1m extended-hours stream (proved in full by
+      tests/check_spy_ext_capture.py X1-X8); C1's allow-list adds that gate (it names raw/candles_full).
 v5.10 2026-11-27  OTV5 r167 (CAP.12) — a run the takedown stops says how far it got, and the next one starts there; the
       spool race; IGV. P1 a REAL kill (SIGKILL, in a child process, inside the 1m series' second chunk) leaves the run's one
       manifest "partial" with chunks_done / planned, the finished series and the contracts still owed per (series, day)
@@ -124,7 +127,8 @@ def main() -> int:
                                                 "tests/gen_file_map.py", "deploy/install_capture_timer.sh",
                                                 "warehouse/retention_purge.py", "setup_ec2.sh",
                                                 "warehouse/self_close.py",
-                                                "tests/check_bootstrap.py")}
+                                                "tests/check_bootstrap.py",
+                                                "tests/check_spy_ext_capture.py")}       # r215 (CAP.13)
     pat = re.compile(r"capture_all|capture_spool|raw/market_metrics|raw/chain_rest|raw/chain_listing|"
                      r"raw/corporate_events|raw/candles_full|raw/option_candles_runs")
     hits = [os.path.relpath(p, ROOT) for p in _py_files() if p not in allowed and pat.search(open(p, errors="ignore").read())]
@@ -408,8 +412,8 @@ def main() -> int:
     first4 = [(o[1], (today - o[2]).days, o[3]) for o in streams_w[:4]]
     m1_last = streams_w[4] if len(streams_w) > 4 else None
     check("M1 SPX box: the four RECENT streams unchanged (same symbols each), then ONE 1m RTH stream 5 days back for "
-          "CONTEXT minus VIX/QQQ (SPY in; SPX and futures out)",
-          len(streams_w) == 5 and first4 == [("1d", 21, False), ("1d", 21, True), ("1h", 5, False), ("5m", 3, False)]
+          "CONTEXT minus VIX/QQQ (SPY in; SPX and futures out); r215: then SPY's 1m_eth stream (check_spy_ext_capture)",
+          len(streams_w) == 6 and streams_w[5][0] == ("SPY",) and first4 == [("1d", 21, False), ("1d", 21, True), ("1h", 5, False), ("5m", 3, False)]
           and len({o[0] for o in streams_w[:4]}) == 1 and m1_last is not None and m1_last[1] == "1m"
           and (today - m1_last[2]).days == 5 and m1_last[3] is False and m1_last[0] == ctx_want and "SPY" in m1_last[0]
           and not any(x in m1_last[0] for x in ("SPX", "VIX", "QQQ", "/ESZ26:XCME")),
