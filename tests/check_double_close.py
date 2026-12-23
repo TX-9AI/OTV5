@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-tests/check_double_close.py  v5.2
+tests/check_double_close.py  v5.3
+v5.3  2026-12-21  OTV5 r214 (EXIT.21) — D6 RE-PINNED, NOT WEAKENED: r214's hard cap reads the broker's positions before
+      every fresh close, so a broker that holds NOTHING now gets no first post at all (the cap refuses it). D6's question
+      is the lost-reply path when the position is gone: its broker now HOLDS the 1 contract for the first (raising) post
+      and the position is closed elsewhere before the next pass (b.hold(SYM, -1)); the assertion is unchanged (one post
+      in all, nothing after, never short). tests/check_exit_replace XR4 covers the cap itself.
 v5.2  2026-12-04  OTV5 r181 (PAPER.1) — this check's paper fixtures pin the pre-r181 INSTANT paper fill
       (execution/paper_fill.INSTANT = True, set right after the sys.path insert): since r181 a paper order fills only
       when the market reaches its price (tests/check_paper_strict.py). Every assertion is unchanged.
@@ -211,10 +216,11 @@ def close_cases():
           f"place_calls={b.place_calls} r2={r2.detail} working={b.working()}")
 
     # D6 — nothing in the book, and the broker no longer holds the position
-    b = _broker(hold=False); b.script_place("raise")
+    b = _broker(); b.script_place("raise")
     rec = _row(); e = _engine()
     with bind(b, EE):
         e._confirm_and_book_live_exit(rec, WHY, 1.20)
+        b.hold(SYM, -1, 1.00)                                         # r214: closed elsewhere after the lost post
         _age_lost(rec)
         r2 = e._confirm_and_book_live_exit(rec, WHY, 1.20)
         r3 = e._confirm_and_book_live_exit(rec, WHY, 1.20)

@@ -1,5 +1,36 @@
 """
-execution/exit_engine.py  v5.43
+execution/exit_engine.py  v5.44
+v5.44  2026-12-21  OTV5 r214 (EXIT.21; LIVE SAFETY + EXIT PACE; the operator 2026-12-21 "Yes": "When we're closing, there
+      is no harm done in stacking close-to-cover orders. The only danger is buy to open."; the account sells cash-secured
+      puts but no naked calls, so an over-filled PUT close is a real short put) — A MARK CLOSE RE-PRICES BY REPLACING ITS
+      WORKING ORDER, AND NO CLOSE IS SENT PAST THE BROKER-HELD POSITION. r178's rapid mark close cancelled each 2 s order,
+      waited for the broker to read the cancel dead (one LIVE_FILL_POLL_SECONDS 2 s sleep after "Cancel Requested", up to
+      the 6 s race grace) and only then posted the next - ~4 s per re-price, up to ~8 s. Now the poll loop, at a mark
+      order's deadline, asks _mark_close_loop's ceiling / budget (NEW ctl: ctl.n counts every order of the tick, ctl.may()
+      the unchanged MAX_ORDERS_PER_TICK / budget test) and NEW _replace_close re-prices the order with tastytrade's
+      Account.replace_order (PUT /accounts/{n}/orders/{id}: the same legs, the new LIMIT price; the reply is the
+      replacement): _close_single_leg prices it exactly as a fresh mark post (_post_mark, _exit_limit, _round_to_tick) and
+      _place's NEW replace branch sends it. After the reply NEW _after_replace reads the REPLACED order until terminal
+      (NEW REPLACE_SETTLE_READS 3 x REPLACE_SETTLE_STEP_S 0.25 s) and harvests its fills (a partial before the replace),
+      reads the replacement's working quantity from the broker's reply (never assumed) and, if that is more than the
+      record's remainder or the cap allows (or the replaced order is not yet terminal), cancels the replacement at once
+      through the unchanged cancel path (page replace-overcover). A replaced order whose fills are not final is kept in
+      NEW record["_live_exit_replaced"] (live_exit_state "replaced", survives a restart; NEW _harvest_replaced reads it at
+      the top of every pass) and no fresh close posts until it is. A replace that raises, is refused, is not offered by the
+      account, or meets an order that is not LIVE / RECEIVED / ROUTED, not editable, with nothing left to work or a MARKET (the 15:55
+      cross) -> today's cancel-confirm-dead-then-new path, unchanged; an old order that FILLED / died first is resolved by
+      the loop as before; a replace whose reply was LOST is found on the old order's replacing_order_id and ADOPTED (NEW
+      _follow_replacement, also on the resume read), else the LOST tag (r128) makes the next pass read the book. THE HARD
+      CAP: NEW _close_room = the broker-held quantity less every OTHER working close's remaining quantity on the contract
+      (book read first, then positions; None when unreadable -> the record's remainder, today's rule); a fresh close posts
+      at most that (none at 0: page close-cap, nothing posted) and a replace is not sent when the order works more. And
+      _book_from_fills books at most the contracts the trade opened: an over-fill books the first `total` (CRITICAL log +
+      page overfill naming a short put). The tick's LAST order is still cancelled and confirmed dead; EXIT.11's kept id,
+      EXIT.12, _resolve_lost_close and _give_up_kept_order are unchanged; entries are untouched. PAPER (_paper_close_strict):
+      re-posts at once on the same cadence, each replaced order's race decided on what is stored NOW (NEW `undecided`,
+      settle wait=False; a touch stored late books THAT order, the newer never worked) - the 2 s-flush wait only when the
+      pass ends (r211 waited after every re-post when the flush lagged). No config, env or configure.sh key.
+v5.43  2026-12-16  OTV5 r203 (PAPER.4; PAPER ONLY) — A PAPER CLOSE FILLS NO LATER THAN ITS 3rd POST, AT THAT POST'S PRICE
 v5.43  2026-12-16  OTV5 r203 (PAPER.4; PAPER ONLY) — A PAPER CLOSE FILLS NO LATER THAN ITS 3rd POST, AT THAT POST'S PRICE
       (paper_fill v5.3, the liquid-chain model; the operator 2026-12-16: "I guarantee we would probably get it by the
       second or the third. There's no way we would chase it all the way to the bid."). _paper_close_strict counts its
@@ -1363,6 +1394,10 @@ _telemetry_logged: set = set()
 # ADOPTED (polled, cancelled at the deadline, harvested - the ordinary close machinery); with none, nothing posts for
 # LOST_CLOSE_GRACE_S (an order still in flight), then a fresh close posts only while the broker still HOLDS the position.
 LOST_CLOSE_TAG = "LOST:"
+# r214 (EXIT.21): after a REPLACE the replaced order is read until terminal at most this many times this far apart
+# (its fills decide what the replacement may work); still working -> the replacement is cancelled (never assumed).
+REPLACE_SETTLE_READS = 3
+REPLACE_SETTLE_STEP_S = 0.25
 LOST_CLOSE_GRACE_S = 10.0
 # r171 (ROUTE.3): the box's own page for a LIVE close still open 90 s after its first attempt (alert only)
 STILL_UNFILLED_S = 90.0
@@ -4411,6 +4446,8 @@ class ExitEngine:
             record["_live_exit_fill_ids"] = [str(x) for x in st["fill_ids"]]
         if st.get("held_check"):                               # r138 (EXIT.14)
             record["_live_exit_held_check"] = 1
+        if st.get("replaced"):                                 # r214 (EXIT.21)
+            record["_live_exit_replaced"] = [str(x) for x in st["replaced"]]
         if st.get("reason"):                                   # r138 (EXIT.13): the started close's own reason
             record["_live_exit_reason"] = str(st["reason"])
             if st.get("pricing") in ("floor", "walk"):
@@ -4437,6 +4474,8 @@ class ExitEngine:
                 st["posted_ids"] = [str(x) for x in record["_live_exit_posted_ids"]]
             if record.get("_live_exit_held_check"):       # r138 (EXIT.14): fresh closes sized from the positions
                 st["held_check"] = 1
+            if record.get("_live_exit_replaced"):         # r214 (EXIT.21): replaced orders whose fills are not final
+                st["replaced"] = [str(x) for x in record["_live_exit_replaced"]]
             if record.get("_live_exit_reason"):           # r138 (EXIT.13): a restart finishes under the same reason
                 st["reason"] = str(record["_live_exit_reason"])
                 if record.get("_live_exit_pricing") in ("floor", "walk"):
@@ -4664,11 +4703,16 @@ class ExitEngine:
             budget = 15.0
         poll = max(0.0, float(getattr(_cfg, "LIVE_FILL_POLL_SECONDS", 2.0)))
         tid = str(record.get("trade_id", ""))[:8]
-        n = 0
+        # r214 (EXIT.21): the tick's orders are counted on `ctl` - every REPLACE inside the pass is one more order
+        # (ctl.n), and ctl.may() is this loop's own ceiling / budget test, asked by the pass before each replace.
+        ctl = SimpleNamespace(n=0)
+        ctl.may = lambda: (ctl.n < _MO.MAX_ORDERS_PER_TICK
+                           and time.monotonic() - t0 + _MO.MARK_ORDER_DEADLINE_S + poll <= budget)
         while True:
-            n += 1
+            ctl.n += 1
             res = self._confirm_and_book_live_exit_pass(record, reason, mark_price,
-                                                        deadline_s=_MO.MARK_ORDER_DEADLINE_S)
+                                                        deadline_s=_MO.MARK_ORDER_DEADLINE_S, reprice=ctl)
+            n = ctl.n
             if res.confirmed:
                 return res
             det = str(res.detail or "")
@@ -4688,7 +4732,7 @@ class ExitEngine:
 
     def _confirm_and_book_live_exit_pass(self, record: TradeRecord, reason: str,
                                          mark_price: Optional[float],
-                                         deadline_s: Optional[float] = None) -> FillResult:
+                                         deadline_s: Optional[float] = None, reprice=None) -> FillResult:
         """LIVE close with broker fill-confirmation.
 
         Books ONLY on a broker-confirmed fill at the broker's actual fill price.
@@ -4731,6 +4775,16 @@ class ExitEngine:
             logger.error(f"LIVE exit {trade_id[:8]}: broker session unavailable: {e}")
             return FillResult(confirmed=False, detail=f"broker session unavailable: {e}")
 
+        # r214 (EXIT.21): an order this close REPLACED whose own fills were not yet final when it was replaced is read
+        # again now; its fills join the record once it reads terminal (never assumed: until then nothing new posts).
+        if record.get("_live_exit_replaced"):
+            self._harvest_replaced(record, session, account)
+            prior = list(record.get("_live_exit_fills") or [])
+            done_qty = sum(q for q, _ in prior)
+            remaining = total - int(done_qty)
+            if remaining <= 0:
+                return self._book_from_fills(record, prior, total, record.get("_live_exit_last_order_id"))
+
         # ── 1. Resume a still-working prior order, else submit fresh ─────────
         order_id = record.get("_live_exit_order_id")
         placed   = None
@@ -4752,6 +4806,16 @@ class ExitEngine:
                 placed = sdk_result(account.get_order(session, order_id))   # B0
                 logger.info(f"LIVE exit {trade_id[:8]}: resuming order {order_id} "
                             f"(status={placed.status})")
+                if placed.status in self._DEAD_STATES and getattr(placed, "replacing_order_id", None):
+                    # r214 (EXIT.21): the kept order was REPLACED (a replace whose reply was lost): its fills are
+                    # harvested and the replacement is adopted - never orphaned, never a second close beside it.
+                    _fw = self._follow_replacement(record, session, account, placed, trade_id)
+                    if isinstance(_fw, FillResult):
+                        return _fw
+                    placed, order_id = _fw, _fw.id
+                    prior = list(record.get("_live_exit_fills") or [])
+                    done_qty = sum(q for q, _ in prior)
+                    remaining = total - int(done_qty)
             except Exception as e:
                 # 🔴 r138 (EXIT.11, M1): the kept order may still be WORKING; an unreadable read (429, timeout, 5xx,
                 # anything) is not a dead order. Keep its id, post NOTHING this pass, and re-read it on the next one
@@ -4803,6 +4867,11 @@ class ExitEngine:
                 return FillResult(confirmed=False, partial=done_qty > 0,
                                   detail="give-up: the broker holds none (or unreadable); nothing posted")
             remaining = min(remaining, int(held))
+        if placed is None and record.get("_live_exit_replaced"):
+            # r214 (EXIT.21): a replaced order's fills are not final yet - its quantity is unknown, so nothing posts.
+            return FillResult(confirmed=False, partial=done_qty > 0,
+                              detail=f"replaced order {record['_live_exit_replaced'][0]} not yet terminal; its fills "
+                                     f"decide the remainder; nothing posted")
         if placed is None:
             # 🔴 r139 (EXIT.17, audit S3): the close is priced off the feed store's marks as they stand NOW (a local
             # read, no broker call), and only when the quote itself is under EXIT_QUOTE_MAX_AGE_S old. No fresh mark
@@ -4814,6 +4883,26 @@ class ExitEngine:
                 return FillResult(confirmed=False, partial=done_qty > 0,
                                   detail=f"mark: no quote under {_MO.MARK_QUOTE_MAX_AGE_S:.0f} s old ({_stale}); "
                                          f"nothing posted")
+            # 🔴 r214 (EXIT.21) — THE HARD CAP: this close plus every other working close on the contract never
+            # exceeds what the broker holds (an over-fill on a put close is a real short put; no naked calls). Read
+            # only when an order can post (a single leg with no mark before the cross posts nothing: no read).
+            _can_post = (mark_price is not None or hard_close_order_mode(now_et()) == "market"
+                         or not self._paper_strict_shape(record))
+            room = self._close_room(record, session, account) if _can_post else None
+            if room is not None and room < remaining:
+                if room <= 0:
+                    self._alert_live_exit_once(
+                        trade_id, "close-cap",
+                        f"LIVE close {trade_id[:8]}: HARD CAP - the broker-held position less the other working "
+                        f"closes on the contract leaves {room} to close; the record expects {remaining} — NOTHING "
+                        f"posted (a close past the position opens a short). Check the broker.")
+                    return FillResult(confirmed=False, partial=done_qty > 0,
+                                      detail=f"hard cap: room {room} < {remaining}; nothing posted")
+                self._alert_live_exit_once(
+                    trade_id, "close-cap",
+                    f"LIVE close {trade_id[:8]}: HARD CAP - the broker-held position less the other working closes "
+                    f"on the contract leaves {room}; the record expects {remaining} — closing {room} only")
+                remaining = room
             placed = self._submit_live_close(record, remaining, mark_price,
                                              reason=reason)
             _refused = record.pop("_exit_refused", None)
@@ -4847,6 +4936,7 @@ class ExitEngine:
                                             else getattr(_cfg, "LIVE_FILL_DEADLINE_SECONDS", 30.0))
         cancel_requested = False
         _pre_read = None                     # r139 (EXIT.18): the read taken after a cancel that raised
+        _no_replace = False                  # r214 (EXIT.21): an over-covering replacement is cancelled, never re-priced
         while True:
             _hb_touch("live-exit poll")      # r295 (LIVE.2): the watchdog must not read a laddering bot as hung
             if _pre_read is not None:
@@ -4892,11 +4982,42 @@ class ExitEngine:
                                   detail=f"rejected: {why}")
 
             if status in self._DEAD_STATES:
+                if getattr(placed, "replacing_order_id", None) and not cancel_requested:
+                    # r214 (EXIT.21): replaced (a replace whose reply was lost): harvest it, adopt the replacement.
+                    _fw = self._follow_replacement(record, session, account, placed, trade_id)
+                    if isinstance(_fw, FillResult):
+                        return _fw
+                    placed, order_id = _fw, _fw.id
+                    prior = list(record.get("_live_exit_fills") or [])
+                    done_qty = sum(q for q, _ in prior)
+                    _pre_read = placed
+                    continue
                 return self._resolve_dead_order(record, placed, prior, total,
                                                 order_id, trade_id, reason=reason)
 
             # Still working.
             if time.monotonic() >= deadline:
+                if not cancel_requested and reprice is not None and not _no_replace and reprice.may():
+                    # 🔴 r214 (EXIT.21) — A RE-PRICE IS A REPLACE: the broker swaps the price on the working close in
+                    # one call (exactly one working close, no cancel-confirm-dead wait). Any refusal / error / a
+                    # condition not met -> rep.kind "legacy" and the cancel below runs exactly as before.
+                    rep = self._replace_close(record, session, account, placed, order_id, prior, total,
+                                              mark_price, reason, trade_id)
+                    if rep.kind == "result":
+                        return rep.res
+                    if rep.kind in ("replaced", "resolve"):
+                        if rep.kind == "replaced":
+                            reprice.n += 1
+                            order_id = rep.order.id
+                            prior = list(record.get("_live_exit_fills") or [])
+                            done_qty = sum(q for q, _ in prior)
+                            deadline = time.monotonic() + float(deadline_s if deadline_s is not None
+                                                                else _MO.MARK_ORDER_DEADLINE_S)
+                            if rep.overcover:
+                                _no_replace = True
+                                deadline = 0.0         # cancel the over-covering replacement now (the path below)
+                        _pre_read = rep.order
+                        continue
                 if not cancel_requested:
                     try:
                         sdk_result(account.delete_order(session, order_id))   # B0
@@ -4976,6 +5097,245 @@ class ExitEngine:
         except Exception:                                      # noqa: BLE001
             return None
         return min(held.get(sy, 0.0) for sy in syms) if syms else None
+
+    # ─── r214 (EXIT.21) — RE-PRICE BY REPLACE; THE CLOSE HARD CAP ─────────────
+    # The operator 2026-12-21: "When we're closing, there is no harm done in stacking close-to-cover orders. The only
+    # danger is buy to open." The account may hold cash-secured puts but no naked calls, so a close that fills past
+    # the position is the one real danger (a put close over-filled is a real short put). So: a mark close's re-price
+    # REPLACES the working order (tastytrade Account.replace_order, PUT /accounts/{n}/orders/{id}: same legs, the new
+    # price; the broker answers with the replacement order) - one working close at all times, no cancel-confirm-dead
+    # wait; and NO close is sent (new or replace) whose quantity plus every other working close on the contract
+    # exceeds what the broker holds. Anything unexpected falls back to r178's cancel-confirm-dead-then-new path.
+    _REPLACEABLE = {OrderStatus.LIVE, OrderStatus.RECEIVED, OrderStatus.ROUTED}
+
+    @staticmethod
+    def _order_left(o) -> int:
+        """The quantity an order still works (the smallest leg's remaining_quantity, else its quantity less its
+        fills); 0 when unreadable. Read from the broker's own order state, never assumed."""
+        try:
+            out = None
+            for lg in (getattr(o, "legs", None) or []):
+                rq = getattr(lg, "remaining_quantity", None)
+                if rq is None:
+                    q = float(getattr(lg, "quantity", 0) or 0)
+                    rq = q - sum(float(f.quantity) for f in (getattr(lg, "fills", None) or []))
+                rq = max(0, int(round(float(rq))))
+                out = rq if out is None else min(out, rq)
+            return int(out or 0)
+        except Exception:                                      # noqa: BLE001
+            return 0
+
+    def _close_room(self, record, session, account, exclude=()) -> Optional[int]:
+        """r214 (EXIT.21) — how many contracts a close may still work: the broker-held quantity less the remaining
+        quantity of every OTHER working close order on the contract (each leg; the smallest). The book is read before
+        the positions, so a fill between the two reads can only understate the room. None when either read fails or
+        the record has no legs (the caller then keeps the record's own remainder, today's rule)."""
+        syms = self._leg_symbols(record)
+        if not syms:
+            return None
+        ex = {str(x) for x in exclude}
+        try:
+            orders = sdk_result(account.get_live_orders(session)) or []
+            held = {}
+            for p in (sdk_result(account.get_positions(session)) or []):
+                sy = str(getattr(p, "symbol", "") or "").strip()
+                if sy in syms:
+                    held[sy] = held.get(sy, 0.0) + abs(float(getattr(p, "quantity", 0) or 0))
+            work = {sy: 0.0 for sy in syms}
+            for o in orders:
+                if str(getattr(o, "id", "")) in ex or getattr(o, "status", None) not in self._WORKING_STATES:
+                    continue
+                for lg in (getattr(o, "legs", None) or []):
+                    sy = str(getattr(lg, "symbol", "") or "").strip()
+                    a = getattr(lg, "action", "")
+                    a = str(getattr(a, "value", None) or getattr(a, "name", None) or a).upper().replace(" ", "_")
+                    if sy not in syms or "CLOSE" not in a:
+                        continue
+                    rq = getattr(lg, "remaining_quantity", None)
+                    work[sy] += abs(float(rq if rq is not None else (getattr(lg, "quantity", 0) or 0)))
+        except Exception as exc:                               # noqa: BLE001
+            logger.warning(f"LIVE exit {str(record.get('trade_id', ''))[:8]}: close cap unreadable ({exc}) - the "
+                           f"record's own remainder bounds the close")
+            return None
+        return int(min(held.get(sy, 0.0) - work[sy] for sy in syms))
+
+    def _replace_close(self, record, session, account, placed, order_id, prior, total, mark_price, reason,
+                       trade_id):
+        """r214 (EXIT.21) — re-price the working mark close by REPLACING it. Returns SimpleNamespace(kind, ...):
+        "replaced" (order = the replacement, now the one working close; overcover = it works more than the record or
+        the cap allows, so the caller cancels it at once), "resolve" (order = the old order, which FILLED or died
+        first: the caller's loop books / resolves it), "result" (res: nothing more this pass, e.g. a replace whose
+        reply was lost: the LOST tag makes the next pass read the book first, r128) or "legacy" (the replace was not
+        tried or did not take: the caller cancels as before). Never raises."""
+        tid = str(trade_id)[:8]
+        legacy = SimpleNamespace(kind="legacy")
+        try:
+            done = sum(q for q, _ in prior)
+            left = self._order_left(placed)
+            if (getattr(placed, "status", None) not in self._REPLACEABLE or getattr(placed, "editable", True) is False
+                    or left <= 0 or record.get("_live_exit_replaced")):
+                return legacy
+            if not callable(getattr(account, "replace_order", None)):
+                return legacy
+            if getattr(placed, "order_type", None) == OrderType.MARKET or (
+                    "hard_close" in (reason or "").lower() and hard_close_order_mode(now_et()) == "market"):
+                return legacy                                  # the 15:55 cross: a MARKET close is never re-priced
+            m = self._post_mark(record, None if record.get("_mark_legs") else mark_price)   # local, no broker call
+            if record.pop("_exit_quote_stale", None) or m is None or m <= 0:
+                return legacy
+            room = self._close_room(record, session, account, exclude=(order_id,))
+            if (room is not None and left > room) or left > total - int(done):
+                self._alert_live_exit_once(trade_id, "close-cap",
+                                           f"LIVE close {tid}: HARD CAP - order {order_id} works {left}, room "
+                                           f"{room}, record remainder {total - int(done)} — NOT replaced; cancelled "
+                                           f"and re-posted within the cap")
+                return legacy
+        except Exception as exc:                               # noqa: BLE001
+            logger.warning(f"LIVE exit {tid}: replace pre-check failed ({exc}) - cancel and re-post")
+            return legacy
+        old_limit = record.get("_exit_last_limit")
+        self._replace_of = order_id
+        self._replace_refusal = None
+        new, err = None, None
+        try:
+            new = self._close_single_leg(session, account, record, left, m, False, reason=reason)
+        except Exception as exc:                               # noqa: BLE001
+            err = exc
+        finally:
+            self._replace_of = None
+        if new is not None and getattr(new, "id", None) is not None and str(new.id) != str(order_id):
+            return self._after_replace(record, session, account, order_id, new, total, room, trade_id, reason,
+                                       old_limit)
+        # The replace raised, was refused, or answered with no order: read the old order to learn what happened.
+        why = (getattr(self, "_replace_refusal", None) or (_broker_refusal(err) if err is not None else None)
+               or ("not a replaceable order" if err is None and new is None else None))
+        try:
+            old = sdk_result(account.get_order(session, order_id))
+        except Exception as exc:                               # noqa: BLE001
+            # EXIT.11: unreadable is not dead - keep the old id, post nothing, re-read next pass.
+            self._alert_live_exit_once(trade_id, "replace-unread",
+                                       f"LIVE close {tid}: replace of {order_id} failed ({err or why}) and the "
+                                       f"order is unreadable ({exc}) — nothing posted; re-read next pass")
+            return SimpleNamespace(kind="result", res=FillResult(
+                confirmed=False, partial=bool(prior), order_id=str(order_id),
+                detail="replace failed; kept close order unreadable; nothing posted; re-read next pass"))
+        st = getattr(old, "status", None)
+        if getattr(old, "replacing_order_id", None):
+            _fw = self._follow_replacement(record, session, account, old, trade_id)
+            if isinstance(_fw, FillResult):
+                return SimpleNamespace(kind="result", res=_fw)
+            return SimpleNamespace(kind="replaced", order=_fw, overcover=self._order_left(_fw) > max(
+                0, total - int(sum(q for q, _ in (record.get("_live_exit_fills") or [])))))
+        if st == OrderStatus.FILLED or st == OrderStatus.REJECTED or st in self._DEAD_STATES:
+            if st in self._DEAD_STATES and why is None:
+                # the replace may have been accepted with its reply lost: book what the old order filled, then read
+                # the broker's book before any new close (r128's lost-close path adopts the replacement).
+                fill = self._net_fill_price(record, old)
+                if fill is not None and fill[0] > 0:
+                    record["_live_exit_fills"] = list(record.get("_live_exit_fills") or []) + [fill]
+                    if sum(q for q, _ in record["_live_exit_fills"]) >= total:
+                        return SimpleNamespace(kind="result", res=self._book_from_fills(
+                            record, record["_live_exit_fills"], total, order_id))
+                record["_live_exit_order_id"] = f"{LOST_CLOSE_TAG}{_epoch_now():.3f}"
+                self._exit_state_save(record)
+                self._alert_live_exit_once(trade_id, "replace-lost",
+                                           f"LIVE close {tid}: the replace of {order_id} raised ({err}) and the order "
+                                           f"reads {st} — the replacement may be working; NO new close until the "
+                                           f"broker's book is read")
+                return SimpleNamespace(kind="result", res=FillResult(
+                    confirmed=False, partial=bool(record.get("_live_exit_fills")),
+                    detail="replace reply lost; the broker's book is read before any new close"))
+            return SimpleNamespace(kind="resolve", order=old)
+        logger.info(f"[mark] {tid}: replace of {order_id} did not take ({why or err}) - cancel and re-post")
+        return legacy
+
+    def _after_replace(self, record, session, account, old_id, new, total, room, trade_id, reason, old_limit=None):
+        """The broker accepted the replace: `new` is the one working close. The old order's fills (a partial before
+        the replace) are read from the broker and harvested; the replacement's quantity is read from its reply. If
+        it works more than the record's remainder or the cap, it is cancelled at once (overcover)."""
+        tid = str(trade_id)[:8]
+        done0 = sum(q for q, _ in (record.get("_live_exit_fills") or []))
+        record["_live_exit_order_id"] = new.id
+        record["_live_exit_last_order_id"] = new.id
+        record.setdefault("_live_exit_posted_ids", []).append(str(new.id))
+        record.setdefault("_live_exit_replaced", []).append(str(old_id))
+        self._exit_state_save(record)
+        for _i in range(REPLACE_SETTLE_READS):         # the replaced order reads terminal at once or within ~0.5 s
+            if self._harvest_replaced(record, session, account):
+                break
+            time.sleep(REPLACE_SETTLE_STEP_S)
+        record["_exit_escalated"] = 1                          # N.5: the close did not simply fill
+        self._count_stop_attempt(record, reason)               # the replaced price ended unfilled
+        try:
+            if old_limit is not None:
+                _new_limit = record.get("_exit_last_limit")
+                self._exit_walk_refused(record, float(old_limit))   # the REPLACED price ended unfilled
+                record["_exit_last_limit"] = _new_limit
+        except Exception:                                      # noqa: BLE001
+            pass
+        done = sum(q for q, _ in (record.get("_live_exit_fills") or []))
+        old_fill = done - done0
+        left = self._order_left(new)
+        cap = total - int(done)
+        if room is not None:
+            cap = min(cap, int(room - max(0.0, old_fill)))
+        over = left > cap or bool(record.get("_live_exit_replaced"))
+        logger.info(f"[mark] {tid}: close order {old_id} unfilled - REPLACED by order {new.id} @ "
+                    f"{float(record.get('_exit_last_limit') or 0):.2f} (works {left}; {done:g}/{total} filled; one "
+                    f"working close)")
+        if over:
+            self._alert_live_exit_once(
+                trade_id, "replace-overcover",
+                f"LIVE close {tid}: replacement {new.id} works {left} but only {max(cap, 0)} may "
+                f"{'(the replaced order is not yet terminal)' if record.get('_live_exit_replaced') else ''}"
+                f"— cancelling it now; the remainder re-posts within the cap")
+        return SimpleNamespace(kind="replaced", order=new, overcover=over)
+
+    def _harvest_replaced(self, record, session, account) -> bool:
+        """Read every order this close replaced; one that reads terminal adds its fills to the record (once) and is
+        dropped from the list. True when none is left pending. Never raises."""
+        pend = [str(x) for x in (record.get("_live_exit_replaced") or [])]
+        keep = []
+        for oid in pend:
+            try:
+                o = sdk_result(account.get_order(session, oid))
+            except Exception:                                  # noqa: BLE001
+                keep.append(oid)
+                continue
+            if getattr(o, "status", None) in self._WORKING_STATES:
+                keep.append(oid)                               # a fill may still land on it: not final
+                continue
+            fill = self._net_fill_price(record, o)
+            if fill is not None and fill[0] > 0:
+                record["_live_exit_fills"] = list(record.get("_live_exit_fills") or []) + [fill]
+                logger.warning(f"LIVE exit {str(record.get('trade_id', ''))[:8]}: replaced order {oid} filled "
+                               f"{fill[0]:g} @ {fill[1]:.4f} before the replace - counted")
+        if keep:
+            record["_live_exit_replaced"] = keep
+        else:
+            record.pop("_live_exit_replaced", None)
+        self._exit_state_save(record)
+        return not keep
+
+    def _follow_replacement(self, record, session, account, old, trade_id):
+        """A dead order that names its replacement (replacing_order_id): harvest the old order's fills and adopt the
+        replacement as the working close. Returns the replacement order, or a FillResult when it cannot be read (its
+        id is kept: the next pass resumes it; nothing new posts)."""
+        new_id = getattr(old, "replacing_order_id", None)
+        fill = self._net_fill_price(record, old)
+        if fill is not None and fill[0] > 0:
+            record["_live_exit_fills"] = list(record.get("_live_exit_fills") or []) + [fill]
+        record["_live_exit_order_id"] = new_id
+        record["_live_exit_last_order_id"] = new_id
+        if str(new_id) not in [str(x) for x in (record.get("_live_exit_posted_ids") or [])]:
+            record.setdefault("_live_exit_posted_ids", []).append(str(new_id))
+        self._exit_state_save(record)
+        logger.warning(f"LIVE exit {str(trade_id)[:8]}: order {old.id} was REPLACED by {new_id} - adopted")
+        try:
+            return sdk_result(account.get_order(session, new_id))
+        except Exception as exc:                               # noqa: BLE001
+            return FillResult(confirmed=False, partial=bool(record.get("_live_exit_fills")), order_id=str(new_id),
+                              detail=f"replacement {new_id} unreadable ({exc}); re-read next pass")
 
     def _give_up_kept_order(self, record, session, account, order_id, prior, total, trade_id):
         """r138 (EXIT.14) — the kept close order cannot be read and the end-of-day close has begun. Resolve from the
@@ -5325,8 +5685,28 @@ class ExitEngine:
 
     def _book_from_fills(self, record, fills, total, order_id) -> FillResult:
         """All contracts confirmed closed — return the quantity-weighted net
-        fill price (the broker's, never the mark) and clear the exit state."""
+        fill price (the broker's, never the mark) and clear the exit state.
+        r214 (EXIT.21): never more contracts than the trade opened - an over-fill books `total` (the first fills in
+        order) and pages loudly; the extra contracts are a position the broker now holds the other way."""
         qty = sum(q for q, _ in fills)
+        if qty > total + 1e-9:
+            tid = str(record.get("trade_id", ""))
+            kept, left = [], float(total)
+            for q, p in fills:
+                if left <= 0:
+                    break
+                kept.append((min(q, left), p))
+                left -= min(q, left)
+            _put = "P" in str(record.get("option_symbol") or "")[-9:-8]
+            logger.critical(f"LIVE exit {tid[:8]}: OVER-FILL - the broker filled {qty:g} closing contracts against "
+                            f"{total} opened; booking {total}")
+            self._alert_live_exit_once(
+                tid, "overfill",
+                f"LIVE close OVER-FILL {tid[:8]}: {qty:g} contracts filled against {total} opened — booked {total}; "
+                f"the extra {qty - total:g} is now a position the other way"
+                f"{' (a SHORT PUT)' if _put else ''} — CHECK THE BROKER NOW")
+            fills = kept
+            qty = sum(q for q, _ in fills)
         wavg = sum(q * p for q, p in fills) / qty
         _fids = [str(x) for x in (record.get("_live_exit_fill_ids") or [])] or None   # r192 (REC.3): record only
         for k in ("_live_exit_fills", "_live_exit_order_id", "_live_exit_last_order_id",
@@ -5334,6 +5714,7 @@ class ExitEngine:
                   "_exit_last_limit", "_live_exit_posted_ids",
                   "_live_exit_reason", "_live_exit_pricing",             # r138 (EXIT.13)
                   "_live_exit_held_check",                                # r138 (EXIT.14)
+                  "_live_exit_replaced",                                  # r214 (EXIT.21)
                   "_stop_unfilled", "_stop_reason",                       # r139 (EXIT.15)
                   "_exit_latch"):                                         # r189 (EXIT.8)
             record.pop(k, None)
@@ -5727,7 +6108,24 @@ class ExitEngine:
         pricing = "mark" if mk else "ladder"
         t0 = time.monotonic()
         n = 0
-        pending = None                  # the last missed order, its cancel race not yet settled (paper_fill.settle)
+        # r214 (EXIT.21): live REPLACES a missed mark close (one working close, no cancel-confirm-dead wait), so paper
+        # re-posts at once too and decides each replaced order's race on what is stored NOW: `undecided` holds the
+        # replaced orders whose window is not yet fully stored, oldest first. A quote that reached one books THAT
+        # order (live: it filled before the replace landed, and the replacement was never live); once its window is
+        # stored with no touch its miss row is written. The pass's LAST order is cancelled (live: the legacy cancel at
+        # the tick's end) and settled with the wait, as before.
+        undecided = []
+
+        def _decide():
+            """(order, outcome) of the oldest replaced order a stored quote reached, else None; drops the misses."""
+            for o in list(undecided):
+                ph = _PF.settle(o.window, time, wait=False)
+                if ph is not None:
+                    return o, ph
+                if _PF.flushed_through() >= o.window.t_cancel:
+                    _row(o, o.out)
+                    undecided.remove(o)
+            return None
 
         def _row(o, outcome):
             _PF.record("exit", side, o.posted, (o.bid, o.ask), o.why, outcome, o.n, o.deadline,
@@ -5748,15 +6146,17 @@ class ExitEngine:
                                       else f"paper strict fill: {outcome.detail}"))
 
         def _missed(detail):
-            """The pass ends unfilled: the last order's cancel race is settled first (it may have filled)."""
-            if pending is not None:
-                ph = _PF.settle(pending.window, time, wait=True)
+            """The pass ends unfilled: every replaced order's race and the last order's cancel race are settled first
+            (oldest first; one may have filled)."""
+            for i, o in enumerate(list(undecided)):
+                ph = _PF.settle(o.window, time, wait=True)
                 if ph is not None:
-                    return _booked(pending, ph)
-                _row(pending, pending.out)
-                if not mk:
-                    self._exit_walk_refused(record, pending.posted)
+                    return _booked(o, ph)
+                _row(o, o.out)
+                if not mk and i == len(undecided) - 1:
+                    self._exit_walk_refused(record, o.posted)
                     self._count_stop_attempt(record, reason)
+            undecided.clear()
             return FillResult(confirmed=False, detail=detail)
 
         while True:
@@ -5772,10 +6172,9 @@ class ExitEngine:
             if posted is None:
                 logger.info(f"[PAPER] {tid}: close not posted - {why}")
                 return _missed(f"paper: {why}; nothing posted")
-            if pending is not None:     # before the next post: did the last order fill in its cancel race?
-                ph = _PF.settle(pending.window, time, wait=False)
-                if ph is not None:
-                    return _booked(pending, ph)
+            got = _decide()             # before the next post: did a replaced order fill before its replace?
+            if got is not None:
+                return _booked(*got)
             cur = SimpleNamespace(posted=float(posted), bid=qb, ask=qa, why=why, n=n,
                                   deadline=(0.0 if crossing else deadline),
                                   oid=f"PAPER-{uuid.uuid4().hex[:8].upper()}", window=None, out=None)
@@ -5788,18 +6187,18 @@ class ExitEngine:
                            f"model)]" if _PF.forced("exit", post_n) else ""))
             out = _PF.rest(side, posted, (qb, qa), cur.deadline, streamer_symbol=sym, clock=time,
                            reread=lambda: self._exit_quote(record), touch=lambda: _hb_touch("paper close"),
-                           prior=pending.window if pending is not None else None, post_n=post_n, kind="exit")
-            if pending is not None:
-                ph = out.prior_hit or _PF.settle(pending.window, time, wait=True)
-                if ph is not None:      # live filled the last order in its cancel race: this one was never posted
-                    return _booked(pending, ph)
-                _row(pending, pending.out)
-                pending = None
+                           prior=undecided[-1].window if undecided else None, post_n=post_n, kind="exit")
+            last = undecided[-1] if undecided else None
+            got = _decide()             # no wait: the replace model (r214)
+            if got is None and out.prior_hit is not None and last is not None:
+                got = (last, out.prior_hit)
+            if got is not None:         # live filled that order before its replace: the newer ones never worked
+                return _booked(*got)
             if out.filled:
                 return _booked(cur, out)
             record["_exit_escalated"] = 1                       # N.5: the close did not simply fill
             cur.window, cur.out = out.window, out
-            pending = cur
+            undecided.append(cur)
             if not mk:
                 logger.info(f"[PAPER] close {tid} @ {posted:.2f} not filled ({out.detail}) - the next pass re-prices")
                 return _missed(out.detail)
@@ -5863,6 +6262,19 @@ class ExitEngine:
         return max(tick, snap_fill(price, side, inc=tick, bid=bid, ask=ask))
 
     def _place(self, session, account, order, what: str) -> Optional["object"]:
+        _rid = getattr(self, "_replace_of", None)
+        if _rid is not None:
+            # r214 (EXIT.21): a mark close's re-price - REPLACE the working order (same legs, this price). Only a LIMIT
+            # replaces (a MARKET / cross never does: the caller cancels and posts it). The SDK's reply is the
+            # replacement order itself; a reply carrying errors is a refusal (nothing replaced). Raises propagate.
+            if getattr(order, "order_type", None) != OrderType.LIMIT:
+                return None
+            resp = sdk_result(account.replace_order(session, _rid, order))
+            if getattr(resp, "errors", None):
+                self._replace_refusal = str(resp.errors)[:240] or "replace errors"
+                logger.error(f"{what} replace of {_rid} refused: {resp.errors}")
+                return None
+            return getattr(resp, "order", None) if getattr(resp, "id", None) is None else resp
         # r128 (ERC.1): the post's start instant, kept until the broker's reply is read. Still set when
         # _submit_live_close ends (place_order raised, or a reply with no order id) -> the close may be LIVE.
         self._close_post_t0 = _epoch_now()                 # r169 (CLOCK.1)

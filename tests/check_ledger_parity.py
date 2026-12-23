@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-tests/check_ledger_parity.py  v5.1
+tests/check_ledger_parity.py  v5.2
+v5.2  2026-12-22  OTV5 r214 (EXIT.21) — r212 JOINS KNOWN_ROWLESS_CITATIONS (L3), the r316 / r182 case: r212 (EXIT.21) was cut
+      2026-12-21 and never landed; r213 (RUNW.3) landed first on the operator's 12-21 yes and its GENESIS row names r212
+      ("lands alone, before r212 (EXIT.21)"), so EXIT.21 is re-cut as r214. The citation is the record of why the number is
+      missing, not a lost row. L3 went red the moment r213's row was appended (the lander checks before it appends - the
+      v1.5 note). Every other assertion unchanged.
 v5.1  2026-12-12  OTV5 r192 (REC.3) — r182 JOINS KNOWN_ROWLESS_CITATIONS (L3), the r316 / r226 case: r182 PRE.7 was cut on
       2026-12-05, never landed, and re-cut as r191, whose GENESIS row names it ("re-cut ... from the unlanded r182
       build"); the citation is the record of why the number is missing, not a lost row. L3 went red the moment r191's
@@ -203,7 +208,9 @@ def main():
     # number is spent and does not come back.
     # ⚠️ OTV5 r182 JOINS THIS SET WHEN r191 LANDS, the r316 case again: r182 (PRE.7) was cut 2026-12-05 and never
     # landed (the 12-07..12-11 freeze; r184-r190 landed past it), and was re-cut as r191, whose row says so by name.
-    KNOWN_ROWLESS_CITATIONS = {182}  # v1.6: a fresh ledger; v5.1 (r192): r182, cited by r191's row
+    # ⚠️ OTV5 r212 JOINS THIS SET WHEN r214 LANDS (it is red from r213 until then), the r316 case again: r212 (EXIT.21)
+    # was cut 2026-12-21 and never landed; r213 landed first and its row names r212; number skipped, EXIT.21 re-cut as r214.
+    KNOWN_ROWLESS_CITATIONS = {182, 212}  # v1.6: a fresh ledger; v5.1 (r192): r182, cited by r191's row; v5.2 (r214): r212, cited by r213's row
     # 🔴 r317 — A CROSS-REPO CITATION IS NOT A CITATION OF THIS LEDGER.
     # otv4 rows routinely say "DOCS ONLY - DEV.5 FILED FOR dtp r305", naming a
     # day_trader_pro revision. `\br305\b` matched it, so L3 demanded an otv4

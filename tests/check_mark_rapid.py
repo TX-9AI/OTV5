@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """
-tests/check_mark_rapid.py  v5.4
+tests/check_mark_rapid.py  v5.5
+v5.5  2026-12-21  OTV5 r214 (EXIT.21) — THE LIVE CLOSES' BROKER NOW HOLDS THE POSITION THEY CLOSE (close_passes seeds the
+      record's contracts on its option when the broker holds none): r214's hard cap reads the broker's book and positions
+      before every fresh close and posts nothing past what is held, and this fixture's broker held nothing (every exit
+      here was a sale into no position). M8b re-pinned: per close order one place, one cancel, <= 4 status reads AND the
+      cap's one book + one positions read (was: no book / position read); no balance read. Every price, order count and
+      other assertion is unchanged. The fixture's broker has no replace_order, so these closes run r178's cancel-confirm-
+      dead path (r214's fallback); the replace path is tests/check_exit_replace.py.
 v5.4  2026-12-16  OTV5 r204 (ENTRY.9 A) — M3b RE-POINTED TO PARK: it proves the 1 s stream wait (a row turning fresh at
       0.5 s posts its led price), and since r204 only plans outside lead_entry.REST_QUOTE_STRATEGIES wait on the stream -
       a Runaway fire takes ONE REST snapshot instead (tests/check_runaway_entry_thesis E1-E3). Same tape, same price,
@@ -322,6 +329,9 @@ def live_exit():
 
 def close_passes(b, rec, reason, n, path, touch=None, refresh=True, via_place=False):
     x = live_exit()
+    _sym = str(rec.get("option_symbol") or OCC)
+    if b.position(_sym) == 0:                                   # r214: the broker holds what the close sells
+        b.hold(_sym, int(rec.get("contracts") or 1), 0.10)
     res = []
     with bind(b, XE):
         CLOCK.market = Market(b, path, touch=touch, refresh=refresh)
@@ -655,10 +665,10 @@ def m8():
     b = CountingBroker()
     close_passes(b, record(), "runaway_fizzle: x", 1, [(0, 0.30, 0.32)])
     k = b.n["place"]
-    check("M8b close, static book, one pass: per order one place, one cancel, <= 4 status reads; no balance / book / "
-          "position read; <= MAX_ORDERS_PER_TICK orders",
+    check("M8b close, static book, one pass: per order one place, one cancel, <= 4 status reads, one book + one "
+          "position read (r214's cap); no balance read; <= MAX_ORDERS_PER_TICK orders",
           1 <= k <= MO.MAX_ORDERS_PER_TICK and b.n["delete"] == k and b.n["get_order"] <= 4 * k
-          and b.n["balances"] == 0 and b.n["live_orders"] == 0 and b.n["positions"] == 0, f"{b.n}")
+          and b.n["balances"] == 0 and b.n["live_orders"] == k and b.n["positions"] == k, f"{b.n}")
     _setup()
     b = CountingBroker()
     with bind(b, EE):

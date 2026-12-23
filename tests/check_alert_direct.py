@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """
-tests/check_alert_direct.py  v5.1
+tests/check_alert_direct.py  v5.2
+v5.2  2026-12-21  OTV5 r214 (EXIT.21) — A4 / A5 RE-PINNED, NOT WEAKENED: r214's hard cap reads the book and the positions
+      before every fresh close, so A4's "no positions read" (the 90 s watch reads no broker) becomes "exactly one positions
+      read per close posted" (the cap's; the watch still adds none - A7 is unchanged). A5's fill-on-the-3rd-pass scenario
+      ran a 4th pass on the BOOKED record (t=95), which r211 answered with a second sale (a short the fixture allowed);
+      r214's cap posts nothing there, so A5's filled scenario ends with its fill (t = 0 / 30 / 60). Its assertions are
+      unchanged (it never pages, its watch keys are cleared; the 100 s gap restarts the clock).
 v5.1  2026-12-04  OTV5 r178 (MARK.2) — the LADDER is pinned for this check (execution/mark_order.PLAN_MODULE = {}): its Runaway / PARK records now post rapid mark orders by their plan files (PRICING = "mark"); the mechanics pinned here are the ladder plans' and every assertion is unchanged. The mark path: tests/check_mark_rapid.py.
 v5.0  2026-12-01  OTV5 r171 (ROUTE.3) — new. EMERGENCIES REACH THE OPERATOR FROM THE BOX AND FROM CONTROL; THE BOX
       SAYS WHEN CONTROL STOPS ACKING. The operator, 2026-12-01: "The routine ones should come from you & the emergency
@@ -387,7 +393,8 @@ def net():
            and len(sent_still) == 1 and tid8 in txt and "1 of 1 contract(s) still OPEN" in txt and len(oids) >= 3
            and "mark 1.20" in txt and when_ok and txt.startswith("LIVE close STILL NOT FILLED after 90 s")
            and len(al_first) == 1 and al_first[0]["via"] == "control"
-           and all(not r[0] for r in res) and calls.count(("get_positions",)) == 0)
+           and all(not r[0] for r in res)
+           and calls.count(("get_positions",)) == len([c for c in calls if c[0] == "place"]))
     check("A4 live close never filling: no page at t=0/30/60, ONE STILL NOT FILLED at t=95 (ref, order ids, 1 of 1, mark, "
           "first attempt) sent DIRECT + via=direct crit; none at t=130; the first NOT FILLED page routed via control",
           ok4, "still=%r al_still=%r first=%r sent=%d res=%r" % (still, al_still, al_first, len(sent_still), res))
@@ -396,7 +403,7 @@ def net():
     check("A4b no page at t=89 (under 90 s)", not [p for p in p2 if p[0] == "still-unfilled"], repr(p2))
     ar._pending.clear()
 
-    resf, _cf, recf, pf = _scenario([0, 30, 60, 95], fill_at=2)
+    resf, _cf, recf, pf = _scenario([0, 30, 60], fill_at=2)
     filled_ok = (resf[2][0] is True and not [p for p in pf if p[0] == "still-unfilled"]
                  and "_close_watch_first" not in recf and "_close_watch_last" not in recf)
     _rg, _cg, _recg, pg_ = _scenario([0, 100])

@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-tests/check_paper_liquid.py  v5.5
+tests/check_paper_liquid.py  v5.6
+v5.6  2026-12-21  OTV5 r214 (EXIT.21) — L6a RE-PINNED, NOT WEAKENED: r214 changes the LIVE close on purpose (a mark close
+      re-prices by replace_order; the hard cap against the broker-held position; _book_from_fills caps an over-fill;
+      tests/check_exit_replace XR1-XR11). L6a's question is unchanged: exit_engine.py, but for its header docstring and
+      _paper_close_strict, is the pinned live file - now r214's digest R214_XE 5df8fe16fb49216b (r201's kept). L6b (a
+      live close never reaches paper_fill) runs on a broker that holds the position (check_mark_rapid v5.5 close_passes).
 v5.5  2026-12-21  OTV5 r211 (ENTRY.13) — L5c RE-PINNED, NOT WEAKENED: r211 changes entry_engine.py on purpose (the 12-21
       shot-pace diagnosis: a paper SHOT cancel decides its race on what is stored and posts the next shot at once, the
       unstored tail decided by the next shot - NEW _paper_race / _settle_priors / r.priors; a live SHOT cancel re-reads at
@@ -106,6 +111,7 @@ R205_EE = "f6b5639ea890e61d"   # r205 (as landed, r205d): ARMED + MARK_TOUCH + q
 R208_EE = "d83668394aca2117"   # r208 (ENTRY.11): the live-ask cap at every staged post + the rapid shot's own text
 R209_EE = "39d2528e228d9f21"   # r209 (ENTRY.12): the live formula at every staged post, the 0.25 s shot test
 R211_EE = "02e51a07974ec179"   # r211 (ENTRY.13): a shot's cancel race decided without the 2 s flush wait
+R214_XE = "5df8fe16fb49216b"   # r214 (EXIT.21): exit_engine.py less its docstring and _paper_close_strict - replace + cap
 R201 = {   # sha256(source without its header docstring [and without _paper_close_strict])[:16] at r201 e6937dc
     "execution/entry_engine.py": "436f7645672c7b92",
     "execution/exit_engine.py": "bf98a496d8662477",
@@ -339,9 +345,9 @@ def l5():
 def l6():
     src = open(os.path.join(ROOT, "execution", "exit_engine.py")).read()
     got = digest(src, _DROP["execution/exit_engine.py"])
-    check("L6a exit_engine.py, but for its header docstring and _paper_close_strict, is byte-identical to r201 (every "
-          "live close path, place_exit_order, the 15:55 cross)", got == R201["execution/exit_engine.py"],
-          f"digest {got} pinned {R201['execution/exit_engine.py']}")
+    check("L6a exit_engine.py, but for its header docstring and _paper_close_strict, is byte-identical to r214 (every "
+          "live close path, place_exit_order, the 15:55 cross)", got == R214_XE,
+          f"digest {got} pinned {R214_XE} (r214; r201 was {R201['execution/exit_engine.py']})")
     saved = (PF.rest, PF.record, PF.strict_fills, PF.forced)
 
     def boom(*a, **k):

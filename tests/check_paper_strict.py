@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """
-tests/check_paper_strict.py  v5.6
+tests/check_paper_strict.py  v5.7
+v5.7  2026-12-21  OTV5 r214 (EXIT.21) — P4a RE-PINS THREE live-close digests for r214's named changes:
+      ExitEngine._confirm_and_book_live_exit_pass (the replace at a mark order's deadline, the hard cap before a fresh
+      close, the replaced-order harvest / follow), _mark_close_loop (ctl: the tick's order count and ceiling asked by the
+      pass) and _place (the replace branch). The other 26 digests are untouched. live_close() seeds the broker's position
+      (r214's cap reads it; the fixture's broker held nothing); P4b runs through check_mark_rapid v5.5's close_passes,
+      which seeds it too. Every assertion is unchanged.
 v5.6  2026-12-21  OTV5 r211 (ENTRY.13) — P4a RE-PINS execution/order_confirm.py: confirm_order_fill takes an optional
       poll_s (the caller's read spacing for that call; None = config LIVE_FILL_POLL_SECONDS, every existing caller), passed
       as SHOT_CANCEL_POLL_S 0.25 s by entry_engine for a Runaway rapid shot's cancel only (tests/check_shot_pace SP4).
@@ -217,6 +223,7 @@ def paper_close(rec, reason, path, passes=1, broker=None):
 
 def live_close(rec, reason, path, passes=1):
     b = H.CountingBroker()
+    b.hold(str(rec.get("option_symbol") or H.OCC), int(rec.get("contracts") or 1), 0.10)   # r214: the cap reads it
     x = H.live_exit()
     res = []
     with H.bind(b, XE):
@@ -356,10 +363,10 @@ LIVE_DIGESTS = {   # r179 f15ed5e: sha256(source)[:16]. A deliberate later LIVE 
     "ExitEngine._close_watch_begin": "22b056c8eea2ca5b",
     "ExitEngine._close_watch_end": "807a2ad179cf561c",
     "ExitEngine._confirm_and_book_live_exit": "683592aab82a2268",
-    "ExitEngine._confirm_and_book_live_exit_pass": "e2581beb3bf95382",
+    "ExitEngine._confirm_and_book_live_exit_pass": "afc3891eaeb64810",   # r214 (EXIT.21) (was e2581beb3bf95382)
     "ExitEngine._exit_limit": "1327533387211c81",
-    "ExitEngine._mark_close_loop": "055a772ffe3950ea",
-    "ExitEngine._place": "083fff7ad374d5f9",
+    "ExitEngine._mark_close_loop": "ade8d83a55875f1d",   # r214 (EXIT.21) ctl (was 055a772ffe3950ea)
+    "ExitEngine._place": "d85b962ea8577f39",   # r214 (EXIT.21) replace branch (was 083fff7ad374d5f9)
     "ExitEngine._post_mark": "2aa6378cf19ddabd",
     "ExitEngine._round_to_tick": "7c770a7b9dd717e1",
     "ExitEngine._stop_escalation": "ba92795047e35848",

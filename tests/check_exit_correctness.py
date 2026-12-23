@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """
-tests/check_exit_correctness.py  v5.1
+tests/check_exit_correctness.py  v5.2
+v5.2  2026-12-21  OTV5 r214 (EXIT.21) — C10 / C11 / C16 RE-PINNED, NOT WEAKENED: r214's hard cap reads the broker's book
+      then its positions before every FRESH close (no other added call; a re-post after a refusal reads them again).
+      C10 closes TWO 3-lot rows on one contract through one broker that held 3: the second close was a sale past the
+      position (a short) and r214 refuses it, so the broker now holds both rows (6). C11's question (a stamped close
+      makes exactly the calls an unstamped one makes) is unchanged; both are now ["live_orders", "positions", "place",
+      "get"]. C16's call list gains the same two reads before its place; everything after is unchanged.
 v5.1  2026-12-04  OTV5 r178 (MARK.2) — the LADDER is pinned for this check (execution/mark_order.PLAN_MODULE = {}): its Runaway / PARK records now post rapid mark orders by their plan files (PRICING = "mark"); the mechanics pinned here are the ladder plans' and every assertion is unchanged. The mark path: tests/check_mark_rapid.py.
 v5.0  2026-11-21  OTV5 r139 (EXIT.15 + EXIT.16 + EXIT.17 + EXIT.18; the live exit polling audit 2026-11-21 S1-S4) — NEW.
       THE LIVE CLOSE DOES WHAT THE OPERATOR'S SPEC SAYS: the stop counts its own attempts (mark, mark, the bid, then
@@ -389,6 +395,7 @@ def s3_cases():
     mb = _priced(pm, rb, _chain(2.00, 2.20, 1, sym=s2))
     with bind(b, EE):
         b.fill_on_accept = 1.10
+        b.hold(SYM, +3, 1.40)                                         # r214: the second row's 3 are held too
         e._confirm_and_book_live_exit(ra, STOP, ma)
         _store(1.80, 2.00, 0.2, sym=s2)                               # moved while the first close ran
         b.fill_on_accept = 1.90
@@ -418,8 +425,9 @@ def s3_cases():
     b.fill_on_accept = 1.10
     with bind(b, EE):
         _run(e, rec, STOP)
-    check("C11 a fresh stamped close makes exactly the broker calls an unstamped one makes (place, get)",
-          stamped == b.calls == ["place", "get"], f"stamped={stamped} unstamped={b.calls}")
+    check("C11 a fresh stamped close makes exactly the broker calls an unstamped one makes (r214: the cap's book + "
+          "positions reads, place, get)",
+          stamped == b.calls == ["live_orders", "positions", "place", "get"], f"stamped={stamped} unstamped={b.calls}")
 
     # C11b — the real chain read carries the store's quote time onto the contract
     from data.options_chain import OptionsChainFetcher, OptionContract
@@ -521,7 +529,7 @@ def s4_cases():
           "UNFILLED page, one extra read only",
           getattr(r, "confirmed", False) is True and abs(float(r.fill_price or 0) - 1.05) < 1e-9
           and "deadline" not in e.pages and b.place_calls == 1 and b.position(SYM) == 0
-          and b.calls == ["place", "get", "delete", "get"] and not st,
+          and b.calls == ["live_orders", "positions", "place", "get", "delete", "get"] and not st,
           f"r={getattr(r, 'detail', r)!r} pages={e.pages} calls={b.calls} state={st!r}")
 
     LR.reset_all()
