@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-tests/check_mark_rapid.py  v5.5
+tests/check_mark_rapid.py  v5.6
+v5.6  2026-12-24  OTV5 r218 (PARK.8) — M1b AND M3b RE-PINNED, NOT DROPPED: a PARK entry still posts exactly ONE order
+      after the 1 s stream wait, now at its led price capped at the postable mark (lead_entry.mark_cap: the fresh mid up
+      to the tick, never above the ask; the operator 2026-10-30 "never worse than mark"): 3.45 on 3.40 / 3.50 (the led
+      3.50 was over the mark). NEW helper _park(bid, ask) = mark_cap(_led). Every Runaway and exit assertion unchanged;
+      the cap's own gate is tests/check_park_mark_cap.py.
 v5.5  2026-12-21  OTV5 r214 (EXIT.21) — THE LIVE CLOSES' BROKER NOW HOLDS THE POSITION THEY CLOSE (close_passes seeds the
       record's contracts on its option when the broker holds none): r214's hard cap reads the broker's book and positions
       before every fresh close and posts nothing past what is held, and this fixture's broker held nothing (every exit
@@ -380,7 +385,8 @@ def m1():
     _setup()
     b = CountingBroker()
     enter(b, [(0, 3.40, 3.50)], strategy="PARK", start_et=_dt.datetime(2026, 12, 4, 11, 1, 5, tzinfo=_ET))
-    check("M1b a PARK entry likewise posts ONE order at the same led price", posts(b) == [_led(3.40, 3.50)], f"posts {posts(b)}")
+    check("M1b a PARK entry likewise posts ONE order, at the led price capped at the mark (r218: 3.45)",
+          posts(b) == [_park(3.40, 3.50)] and _park(3.40, 3.50) == 3.45, f"posts {posts(b)}")
     _setup()
     b = CountingBroker()
     r = enter(b, [(0, 3.40, 3.55), (5.0, 3.41, 3.47)], touch="buy")   # r188: the ask comes down to the mark-led 3.48
@@ -437,7 +443,8 @@ def m3():
             EE.EntryEngine(paper_trading=False)._place_single_leg(signal(contract(3.40, 3.50), "PARK"), 1)   # r204
         finally:
             EE.EntryEngine._walk_budget_s = _wb
-    check("M3b the same row turning fresh at 0.5 s (inside the 1 s wait) posts its led price 3.50 (PARK: the stream wait)", posts(b)[:1] == [_led(3.40, 3.50)],
+    check("M3b the same row turning fresh at 0.5 s (inside the 1 s wait) posts its led price capped at the mark, 3.45 "
+          "(PARK: the stream wait; r218 mark cap)", posts(b)[:1] == [_park(3.40, 3.50)] and _park(3.40, 3.50) == 3.45,
           f"posts {posts(b)}")
 
     _setup()
@@ -538,6 +545,12 @@ def _led(bid, ask):
     bk = _NS(sym=STREAM, bid=bid, ask=ask, q_rx=CLOCK.time(), delta=0.0, gamma=0.0, known=CLOCK.time(), u=None,
              u_rx=None, u_at_q=None, v=0.0, ov=0.0)
     return LE.lead_limit(bk, CLOCK.time(), "SOFI")[0]                # r188 (LEAD.4)
+
+
+def _park(bid, ask):
+    """r218 (PARK.8): a PARK entry's post = the led price capped at the postable mark."""
+    from types import SimpleNamespace as _NS
+    return LE.mark_cap(_NS(bid=bid, ask=ask), _led(bid, ask), "SOFI", "buy")[0]
 
 
 def _paper_out(bid, ask, reason, mark):

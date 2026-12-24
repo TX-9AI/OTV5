@@ -1,5 +1,11 @@
 """
-execution/entry_engine.py  v5.32
+execution/entry_engine.py  v5.33
+v5.33 2026-12-24  OTV5 r218 (PARK.8; REC-20261222-4; the operator 2026-10-30: "aggressive -> mark, never worse than mark")
+      — A PARK ONE-SHOT NEVER POSTS ABOVE THE MARK. _oneshot_entry prices as before (r188 lead_limit; a staged price for
+      Runaway) and then, for a plan in lead_entry.MARK_CAP_STRATEGIES ("PARK"), caps the BUY at lead_entry.mark_cap: the
+      fresh quote's mid snapped up to the tick, never above the ask (r177's mark rung); the post line says "PARK MARK
+      CAP". 12-22 QQQ 667P: 1.48 on 1.44 / 1.45 -> 1.45. Runaway, the one order, its rest, tend, cancel reasons, the
+      spent fire and one-per-session are unchanged.
 v5.32 2026-12-21  OTV5 r211 (ENTRY.13; the operator 2026-12-21: "it's important we figure that out. Today it was only one
       trade, in the future it will be more.") — A RAPID SHOT IS NO LONGER HELD BEHIND THE 2 s CANDLE FLUSH (paper) OR A
       2 s POST-CANCEL SLEEP (live). The 12-21 diagnosis: r209's miss test was fast (_marks_row reached, the traded
@@ -2422,6 +2428,11 @@ def _oneshot_entry(eng, signal, contracts: int):
     if limit is None:
         logger.info("[oneshot] %s BUY not posted - %s", occ, lwhy)
         return None, "", 0
+    if pid[0] in _LE.MARK_CAP_STRATEGIES:                      # r218 (PARK.8): never worse than the mark
+        _lim0 = float(limit)
+        limit, _mcap, _mpx = _LE.mark_cap(book, limit, INSTRUMENT, "buy")
+        if _mcap:
+            lwhy = f"{lwhy}; {pid[0]} MARK CAP {float(limit):.2f} (the mark {_mpx:.2f}; led {_lim0:.2f})"
     from execution import ladder_registry as _lr
     key = _lr.intent_key((_PF.PAPER_KEY_PREFIX if eng.paper_trading else "") + occ, "open", "single")
     r = _SN(pid=pid, rk=rk, key=key, live=not eng.paper_trading, placed=None, oid="", limit=float(limit),

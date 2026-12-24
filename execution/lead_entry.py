@@ -1,5 +1,14 @@
 """
-execution/lead_entry.py  v5.4
+execution/lead_entry.py  v5.5
+v5.5  2026-12-24  OTV5 r218 (PARK.8; REC-20261222-4; the operator 2026-10-30: "we ladder in from aggressive to mark &
+      never worse than mark") — A PARK ENTRY NEVER POSTS ABOVE THE MARK. 12-22 QQQ's paper PARK posted BUY 7 @ 1.48 on a
+      1.44 / 1.45 quote (r185 TIGHT: arrival ask 1.45 + q90 0.029): over the ask and $0.035 over the 1.445 mark. NEW
+      MARK_CAP_STRATEGIES ("PARK",) and mark_cap(book, limit, symbol, side): a buy is capped at the POSTABLE mark =
+      tick_size.snap_fill(mid, "buy") on the fresh quote's own tick (r177 ROUND.1's mark rung: up to the tick, never
+      above the ask); a sell would be floored at snap_fill(mid, "sell") (no PARK entry sells to open today: the one-shot
+      posts BUY_TO_OPEN only). entry_engine applies it to the one-shot's price for MARK_CAP_STRATEGIES after lead_limit
+      (and after a staged price, which PARK never has). lead_limit, led_price, every constant and the Runaway price are
+      unchanged; the one order still rests, is never re-priced and is cancelled only when it is not coming back.
 v5.4  2026-12-17  OTV5 r205 (ARMED) — DOCS AND ONE COMMENT: rest_quote is no longer called at a fire. Since r205 a Runaway
       fire posts its plan's staged price (strategy/runaway_plan: the ARMED matrix row, or the ready path's staged
       order) and entry_engine._lead_book waits on the stream for every plan; REST_QUOTE_STRATEGIES now names the plans
@@ -424,6 +433,38 @@ def q90_for(symbol: str, now=None) -> float:
     if now is not None and in_open_bump(now):
         q += OPEN_BUMP_INDEX if idx else OPEN_BUMP_EQUITY
     return q
+
+
+MARK_CAP_STRATEGIES = ("PARK",)   # r218 (PARK.8): these plans' one-shot entry never posts worse than the mark
+
+
+def mark_cap(book, limit, symbol: str = "", side: str = "buy"):
+    """r218 (PARK.8) - (price, capped, mark_px). mark_px = the POSTABLE mark of the fresh quote: tick_size.snap_fill(mid,
+    side) on the quote's own tick (r177 ROUND.1's mark rung - a buy up to the tick, never above the ask; a sell down,
+    never below the bid). A buy above mark_px comes down to it; a sell below it comes up to it; anything else is
+    returned unchanged (capped False). An unusable quote or no limit -> (limit, False, None): the caller's own refusal
+    paths decide. Pure, never raises."""
+    try:
+        from execution.entry_ladder import _increment
+        from execution.tick_size import snap_fill
+        if limit is None:
+            return limit, False, None
+        b, a = float(book.bid), float(book.ask)
+        if a <= 0 or b < 0 or a < b:
+            return limit, False, None
+        sd = "sell" if str(side or "").lower() == "sell" else "buy"
+        mid = (a + b) / 2.0
+        inc = _increment(symbol, mid, b, a)
+        inc = float(inc) if inc and float(inc) > 0 else 0.01
+        m = round(snap_fill(mid, sd, inc=inc, bid=b, ask=a), 4)
+        lim = float(limit)
+        if sd == "buy" and lim > m + 1e-9:
+            return m, True, m
+        if sd == "sell" and lim < m - 1e-9:
+            return m, True, m
+        return lim, False, m
+    except Exception:                                          # noqa: BLE001
+        return limit, False, None
 
 
 def led_price(book, now: float, symbol: str = ""):

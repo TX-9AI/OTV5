@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_oneshot_noquote.py  v5.3
+tests/check_oneshot_noquote.py  v5.4
+v5.4  2026-12-24  OTV5 r218 (PARK.8) — Q4 RE-PINNED, NOT WEAKENED: r218 changes _oneshot_entry on purpose (the PARK mark cap after the price in _oneshot_entry (lead_entry.mark_cap; tests/check_park_mark_cap K1-K7)).
+      Q4's behaviour assertion is unchanged (no fresh quote, no staged price -> no broker session / account /
+      place_order reached); _oneshot_entry (less the lines tagged "r204 (") is pinned to r218's digest R218_ONESHOT
+      (R209_ONESHOT kept for the record); enter() stays r203's.
 v5.3  2026-12-20  OTV5 r209 (ENTRY.12) — Q4 RE-PINNED, NOT WEAKENED: r209 changes _oneshot_entry on purpose (the staged
       branch calls _live_ask_cap(..., live=True): the post is priced by runaway_plan.live_limit on the live read, the
       staged row named beside it; tests/check_live_pointer_fire P6-P8, check_entry_ask_cap v5.1). Q4's behaviour
@@ -67,6 +71,7 @@ R203 = {"_oneshot_entry": "46b36046b28bbf5e",   # r203's function less its one l
 R205_ONESHOT = "1f824dcb94ab93d5"                       # r205 (ARMED): _oneshot_entry less the "r204 (" lines, re-pinned
 R208_ONESHOT = "4723348ad65b82f5"                       # r208 (ENTRY.11): + the live-ask cap in the staged branch
 R209_ONESHOT = "ddedf6ffbe945c78"                       # r209 (ENTRY.12): the staged branch posts the live formula
+R218_ONESHOT = "4a83918f03d479aa"                       # r218 (PARK.8): the PARK mark cap after the price
 
 
 def check(name, ok, detail=""):
@@ -256,9 +261,9 @@ for nm, want in R203.items():
     seg = ast.get_source_segment(src, fn[0]) if fn else ""
     seg = "".join(ln for ln in seg.splitlines(True) if "r204 (" not in ln)
     dig[nm] = hashlib.sha256(seg.encode()).hexdigest()[:16]
-    ok_d = ok_d and dig[nm] == (R209_ONESHOT if nm == "_oneshot_entry" else want)
+    ok_d = ok_d and dig[nm] == (R218_ONESHOT if nm == "_oneshot_entry" else want)
 check("Q4 still no order off a stale quote: live _place_single_leg -> (None, '', 0) with no broker session / account "
-      "reached; enter is r203's but for the lines tagged 'r204 ('; _oneshot_entry is r209's (re-pinned)",
+      "reached; enter is r203's but for the lines tagged 'r204 ('; _oneshot_entry is r218's (re-pinned)",
       ret == (None, "", 0) and not BROKER and ok_d, f"ret={ret} broker={BROKER} digests={dig} want={R203}")
 
 # ── Q5 ─────────────────────────────────────────────────────────────────────────
