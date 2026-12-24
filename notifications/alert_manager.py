@@ -1,5 +1,11 @@
 """
-notifications/alert_manager.py  v5.7
+notifications/alert_manager.py  v5.8
+v5.8  2026-12-24  OTV5 r220 (ALRT.3; REC-20261223-7) — NEW send_broker_read_failed_alert(instrument, fails, since_et,
+      error) and send_broker_read_restored_alert(instrument, fails, failing_for_s). 12-23: every box logged "Intraday
+      reconcile: broker read failed ... invalid_grant" from 11:10 to 12:53 ET and nothing paged. The failure page uses
+      code RCU (alert_route CRITICAL_CODES: sent direct AND written for control) and reads "BROKER READ FAILING"; main
+      sends it once per episode on a LIVE box only. The recovery line is code MSG (routine, routed). Alert only; every
+      other send_* is unchanged.
 v5.7  2026-12-04  OTV5 r176 (FEED.16; INCIDENT BLIND_20261203) — send_blind_alert(..., reraise=None): main._blind_reraise
       passes 1, 2, .. for a page sent INTO an open blind episode (the > 120 s page of a LIVE box, then every 15 min in
       RTH); the page reads "STILL BLIND <N> min" after the blind seconds and meta carries "reraise": N. reraise None:
@@ -462,6 +468,25 @@ class AlertManager:
             f"{fmt_et_short()}",
             code="RCU",
         )
+
+    def send_broker_read_failed_alert(self, instrument: str, fails: int, since_et: str = "", error: str = "") -> bool:
+        """r220 (ALRT.3) - a LIVE box's 10-minute broker read has failed `fails` times in a row (main sends it ONCE per
+        episode). CRITICAL by its code (RCU): the bot cannot read the broker's positions, so a broker-side close or an
+        unrecorded fill goes unseen until the read returns."""
+        err = " ".join(str(error or "").split())[:160]
+        return self._send(
+            f"\U0001F534 BROKER READ FAILING | {instrument} | LIVE | the 10-minute broker read failed {int(fails)} times "
+            f"in a row{(' since ' + since_et) if since_et else ''} | last error: {err or '?'} | the bot cannot see the "
+            f"broker's positions - check the TastyTrade session / login | {fmt_et_short()}",
+            code="RCU", meta={"cause": "broker_read_failed", "fails": int(fails), "paper": False, "error": err})
+
+    def send_broker_read_restored_alert(self, instrument: str, fails: int, failing_for_s: float = 0.0) -> bool:
+        """r220 (ALRT.3) - the broker read is clean again after a paged episode. Routine (MSG), once per episode."""
+        return self._send(
+            f"\u2705 Broker read restored | {instrument} | LIVE | clean again after {int(fails)} failed reads "
+            f"({float(failing_for_s or 0) / 60.0:.0f} min) | {fmt_et_short()}",
+            code="MSG", meta={"cause": "broker_read_restored", "fails": int(fails), "paper": False,
+                              "failing_for_s": round(float(failing_for_s or 0), 1)})
 
     def send_blind_alert(self, instrument: str, snapshot: dict,
                          open_positions: Optional[list] = None,

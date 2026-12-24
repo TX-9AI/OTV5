@@ -1,5 +1,15 @@
 """
-main.py  v5.63
+main.py  v5.64
+v5.64  2026-12-24  OTV5 r220 (ALRT.3; REC-20261223-7) — A LIVE BOX PAGES WHEN ITS INTRADAY BROKER READ FAILS IN RTH.
+      12-23: the boxes logged "Intraday reconcile: broker read failed (... invalid_grant)" every 10-minute slot from
+      11:10 to 12:53 ET and nothing paged (only the 12:47 restarts did). NEW _broker_read_note(ok, error, instrument,
+      paper, now): _intraday_reconcile calls it after every broker read (the failed read, then the existing ERROR line;
+      a read that returned). BROKER_READ_FAIL_PAGE_AFTER (2) consecutive failures in RTH on a LIVE box -> ONE CRITICAL
+      page per episode (alert_manager.send_broker_read_failed_alert, code RCU: direct + control); the first clean read
+      after a paged episode -> ONE recovery line (send_broker_read_restored_alert, MSG) and the episode ends; a lone
+      failure followed by a clean read ends silently. A paper box logs only (its reconcile does not run; the note never
+      pages with paper True). State in NEW _BROKER_READ (process memory: a restart starts a new episode). The read, its
+      fail-safe "no action" and every other reconcile branch are unchanged.
 v5.63  2026-12-23  OTV5 r217 (FADE.1; record only; lead L-120) — NEW _fade_record_pass(): utils/fade_record.pass_() (the
       "15:45 trend fade" SPX 0DTE debit spread, written down and never traded: entry 15:45, 15:55 mark, settle, official
       close; a no-op on every box but SPX). Called in the hard-close branch right after _runaway_depth_pass(_hc_ctx)
@@ -7356,6 +7366,60 @@ def _close_phantom_with_recovery(trade_logger, rec, orders, reason: str) -> str:
     return f"{rid[:8]} pnl=UNKNOWN($0 flagged)"
 
 
+# r220 (ALRT.3; REC-20261223-7): the 10-minute broker read's health. BROKER_READ_FAIL_PAGE_AFTER consecutive failures
+# in RTH on a LIVE box page CRITICAL once per episode; the first clean read after a page sends one recovery line.
+BROKER_READ_FAIL_PAGE_AFTER = 2
+_BROKER_READ = {"fails": 0, "first_at": None, "paged": False, "last_err": ""}
+
+
+def _broker_read_note(ok: bool, error="", instrument: str = "", paper: bool = False, now=None) -> str:
+    """r220 (ALRT.3) - record one intraday broker read: '' or what was sent ('page' / 'restored'). A LIVE box (paper
+    False) in RTH pages once per episode at the BROKER_READ_FAIL_PAGE_AFTER-th consecutive failure; a paper box logs
+    only. Never raises."""
+    try:
+        st = _BROKER_READ
+        ts = now or now_et()
+        if ok:
+            out = ""
+            if st["paged"]:
+                failing_for = max(0.0, ts.timestamp() - st["first_at"].timestamp()) if st["first_at"] else 0.0
+                logger.warning("[broker-read] %s: the broker read is clean again after %d failed reads (%.0f min) - "
+                               "recovery line sent", instrument, st["fails"], failing_for / 60.0)
+                get_alert_manager().send_broker_read_restored_alert(instrument, st["fails"], failing_for)
+                out = "restored"
+            elif st["fails"]:
+                logger.info("[broker-read] %s: clean again after %d failed read(s) - no page (under %d)", instrument,
+                            st["fails"], BROKER_READ_FAIL_PAGE_AFTER)
+            st.update(fails=0, first_at=None, paged=False, last_err="")
+            return out
+        st["fails"] += 1
+        st["last_err"] = " ".join(str(error or "").split())[:300]
+        if st["first_at"] is None:
+            st["first_at"] = ts
+        since = st["first_at"].strftime("%H:%M ET")
+        if paper:
+            logger.warning("[broker-read] %s: PAPER box, broker read failure %d since %s - log only (no page)",
+                           instrument, st["fails"], since)
+            return ""
+        if st["paged"]:
+            logger.warning("[broker-read] %s: broker read failure %d since %s - already paged this episode",
+                           instrument, st["fails"], since)
+            return ""
+        from utils.time_utils import is_rth as _is_rth
+        if st["fails"] >= BROKER_READ_FAIL_PAGE_AFTER and _is_rth(ts):
+            st["paged"] = True
+            logger.error("[broker-read] %s: LIVE broker read failed %d times in a row since %s - CRITICAL page sent "
+                         "(once this episode)", instrument, st["fails"], since)
+            get_alert_manager().send_broker_read_failed_alert(instrument, st["fails"], since, st["last_err"])
+            return "page"
+        logger.warning("[broker-read] %s: LIVE broker read failure %d since %s (page at %d in RTH)", instrument,
+                       st["fails"], since, BROKER_READ_FAIL_PAGE_AFTER)
+        return ""
+    except Exception as exc:                                   # noqa: BLE001
+        logger.debug("[broker-read] note failed: %s", exc)
+        return ""
+
+
 def _intraday_reconcile(state: BotState, instrument: str):
     """
     LIVE intraday broker-truth check (gated by BROKER_RECONCILE_ENABLED). Detects
@@ -7377,7 +7441,9 @@ def _intraday_reconcile(state: BotState, instrument: str):
         broker = get_open_option_positions()
     except Exception as e:
         logger.error(f"Intraday reconcile: broker read failed ({e}) — no action.")
+        _broker_read_note(False, e, instrument, bool(getattr(state, "paper_trading", False)))   # r220 (ALRT.3)
         return
+    _broker_read_note(True, "", instrument, bool(getattr(state, "paper_trading", False)))       # r220 (ALRT.3)
 
     open_rows = trade_logger.get_open_trades_live()
     if not open_rows:
