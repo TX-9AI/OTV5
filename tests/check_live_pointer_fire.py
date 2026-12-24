@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_live_pointer_fire.py  v5.0
+tests/check_live_pointer_fire.py  v5.1
+v5.1  2026-12-24  OTV5 r219 (ENTRY.14) — P8 RE-PINNED, NOT DROPPED: the 3rd post's RAN is still the MATRIX_FAIL (3 posts,
+      nothing resting), but the fire is no longer spent: the move's ledger carries the one re-entry (used False) and
+      _SPENT holds nothing (tests/check_matrix_fail_reentry.py).
 v5.0  2026-12-20  OTV5 r209 (ENTRY.12) — new. THE ARMED FIRE DOES NOT WAIT FOR THE CANDLE; THE POST IS PRICED ON THE LIVE
       0.25 s READ. The operator 2026-12-20: "Dont wait the 2 seconds then. You're giving up the speed and accuracy we
       already have." / "At the close event (trigger) use the next .25s read that comes in & pad it (lightly) over mark.
@@ -418,11 +421,12 @@ def _main():
         EE.tend_resting(eng)
     finally:
         EE._ran = real_ran
+    _re8 = (list(EE._MOVE_POSTS.values()) or [{}])[0].get("reentry") or {}   # r219: not spent, one re-entry
     p8 = (live_ok == [True, True] and n_posts == 3 and not EE._RESTING
-          and any("MATRIX_FAIL" in str(v.get("why")) for v in EE._SPENT.values()) and EE.ARMED_MAX_POSTS == 3)
+          and not EE._SPENT and _re8.get("used") is False and bool(AF.msgs("MATRIX_FAIL")) and EE.ARMED_MAX_POSTS == 3)
     check("P8 RAPID FIRE AT 0.25 s: a chain_marks write after the post with mark and ask above the limit -> the next slice "
           "posts the next shot at the live formula on that read (twice); 3 posts for the move; the 3rd's RAN is the "
-          "MATRIX_FAIL",
+          "MATRIX_FAIL (r219: the fire kept, one re-entry recorded)",
           p8, f"trail {trail} live {live_ok} posts {n_posts} spent {EE._SPENT} resting {len(EE._RESTING)}")
 
     # ── P9 zero broker calls added, not a knob ──────────────────────────────────────────────────────────────────────

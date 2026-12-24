@@ -1,5 +1,19 @@
 """
-execution/entry_engine.py  v5.33
+execution/entry_engine.py  v5.34
+v5.34 2026-12-24  OTV5 r219 (ENTRY.14; REC-20261218-5; the operator 2026-12-02: "I could live with a delay causing a lower
+      risk (better priced) entry, but not a delayed higher risk entry") — A MATRIX_FAIL NO LONGER BURNS THE DAY'S RUNAWAY
+      FIRE; IT LEAVES ONE BETTER-PRICED RE-ENTRY. 12-18 TSLA 09:40:19: three missed shots (382.5C 2.41 / 2.43 / 2.58)
+      spent the fire and every re-fire to 09:56 logged "the fire is SPENT". Now the move's last miss (the 3rd RAN, or the
+      3rd live-ask-cap refusal) records NEW _MOVE_POSTS[rk]["reentry"] = the last missed shot (contract, price, right, strike, its
+      breakeven K + p for a call / K - p for a put, the ET day, the time) and leaves the fire UNSPENT. A later fire of
+      the same plan and side that day (the plan's own staged row, built on the current bars after the fail) may post
+      ONE order, only when its live price (the r209 live formula + r208 ask cap, on the fresh read) is STRICTLY better:
+      the same contract -> a lower price; another strike -> a better breakeven (lower for a call, higher for a put);
+      the other right -> never. Not better -> no post, the fire stays open (one INFO line, enter()'s notice). The
+      re-entry posts with no rapid shots and outside the move's post ledger; if it ends unfilled for any reason the
+      fire is SPENT for the rest of the day ("MATRIX_FAIL: the one re-entry is used"), whatever the idle time or move.
+      A fill latches one-per-session as before. Every other path (shots 1-3, the ask cap, RAN / TIMEOUT / THESIS,
+      PARK, the unstaged one-shot) is unchanged. NEW _reentry_of, _be_of, _reentry_better, _note_matrix_fail.
 v5.33 2026-12-24  OTV5 r218 (PARK.8; REC-20261222-4; the operator 2026-10-30: "aggressive -> mark, never worse than mark")
       — A PARK ONE-SHOT NEVER POSTS ABOVE THE MARK. _oneshot_entry prices as before (r188 lead_limit; a staged price for
       Runaway) and then, for a plan in lead_entry.MARK_CAP_STRATEGIES ("PARK"), caps the BUY at lead_entry.mark_cap: the
@@ -1803,6 +1817,10 @@ _THESIS: dict = {}      # r204 (ENTRY.9): strategy -> {"t" (monotonic), "dir", "
 # next post is the CURRENT tick's staged row; a 3rd miss spends the fire (MATRIX_FAIL). rk -> {"key", "posts": [...]}
 ARMED_MAX_POSTS = 3
 _MOVE_POSTS: dict = {}
+# r219 (ENTRY.14; the operator 2026-12-02: after a refusal only a better-priced later entry): a MATRIX_FAIL leaves the
+# fire UNSPENT with ONE re-entry, posted only strictly better than the last missed shot, kept on the failed move's
+# ledger: _MOVE_POSTS[rk]["reentry"] = {"day", "occ", "limit", "right", "strike", "be", "t", "used"}; while it exists
+# no new move ledger is opened for rk; a new ET day forgets it.
 # r205 (RAPID SHOTS; the operator 2026-12-17: "A wider spread may require a rapid second shot, god forbid a 3rd."): a
 # staged Runaway post that carries pre-staged follow-ups is cancelled by the observer slice (ONE_SHOT_GONE_SHOT: a
 # MATRIX_MISS, not spent) and the next pre-staged shot posts at once - r205c: on the quote that tests it (below), with
@@ -2052,6 +2070,73 @@ def _owed_miss(r) -> None:
         pass
 
 
+def _be_of(occ, px):
+    """r219 - (right 'C' / 'P', strike, breakeven) of a BUY of `occ` at `px`: K + p for a call, K - p for a put (the
+    price at the strike: lower is better for a call, higher for a put). None when the OCC symbol is unreadable."""
+    try:
+        o = "".join(str(occ).split())
+        right, k = o[-9], int(o[-8:]) / 1000.0
+        if right not in ("C", "P"):
+            return None
+        p = float(px)
+        return right, k, round(k + p if right == "C" else k - p, 4)
+    except Exception:                                          # noqa: BLE001
+        return None
+
+
+def _reentry_better(re_, occ, px):
+    """r219 - (ok, detail): is a BUY of `occ` at `px` STRICTLY better than the last missed shot in re_? The same contract:
+    a lower price; another strike of the same right: a better breakeven; the other right or an unreadable symbol: no."""
+    try:
+        b = _be_of(occ, px)
+        if b is None or re_.get("be") is None:
+            return False, f"unreadable contract {occ}"
+        last = f"{re_['occ']} @ {float(re_['limit']):.2f}"
+        if b[0] != re_["right"]:
+            return False, f"{occ} is a {b[0]}, the last missed shot ({last}) a {re_['right']}"
+        if " ".join(str(occ).split()) == " ".join(str(re_["occ"]).split()):
+            ok = float(px) < float(re_["limit"]) - 1e-9
+            return ok, (f"{float(px):.2f} {'<' if ok else '>='} the last missed shot {last} (same contract)")
+        ok = (b[2] < re_["be"] - 1e-9) if b[0] == "C" else (b[2] > re_["be"] + 1e-9)
+        return ok, (f"breakeven {b[2]:.2f} (K {b[1]:g} {'+' if b[0] == 'C' else '-'} {float(px):.2f}) "
+                    f"{'better than' if ok else 'not better than'} {re_['be']:.2f} of the last missed shot {last}")
+    except Exception as exc:                                   # noqa: BLE001
+        return False, f"unreadable ({type(exc).__name__})"
+
+
+def _reentry_of(rk):
+    """r219 - today's re-entry record for rk, else None (a record from another ET day is dropped). Never raises."""
+    try:
+        mv = _MOVE_POSTS.get(rk)
+        re_ = mv.get("reentry") if isinstance(mv, dict) else None
+        if re_ is None:
+            return None
+        if re_.get("day") != now_et().date().isoformat():
+            mv.pop("reentry", None)
+            return None
+        return re_
+    except Exception:                                          # noqa: BLE001
+        return None
+
+
+def _note_matrix_fail(rk, posts, occ=None, limit=None) -> None:
+    """r219 - the move's 3rd miss: remember the last missed shot (its contract and price) as rk's one re-entry, the fire
+    left UNSPENT. Never raises."""
+    try:
+        last = (posts or [{}])[-1]
+        o = str(occ or last.get("occ") or "")
+        px = float(limit if limit is not None else last.get("limit"))
+        b = _be_of(o, px)
+        mv = _MOVE_POSTS.setdefault(rk, {"key": None, "posts": list(posts or [])})
+        mv["reentry"] = {"day": now_et().date().isoformat(), "occ": o, "limit": px, "right": b[0] if b else None,
+                        "strike": b[1] if b else None, "be": b[2] if b else None, "t": time.time(), "used": False}
+        logger.warning("[oneshot] %s MATRIX_FAIL: the fire is NOT spent - ONE later re-entry may post, only strictly "
+                       "better than the last missed shot %s @ %.2f (breakeven %s)", rk[1], o, px,
+                       f"{b[2]:.2f}" if b else "?")
+    except Exception:                                          # noqa: BLE001
+        pass
+
+
 def _move_of(rk, signal):
     """r205 - the accepted move's post ledger for a STAGED Runaway fire (None for every other plan and for an unstaged
     signal): keyed by the move's 50 (signal.underlying_tp50) and the ET day; a different 50 is a new move."""
@@ -2287,7 +2372,7 @@ def _ask_cap_refused(eng, rk, signal, staged, mv, occ, limit, book, why, now_m) 
                     matrix_fail(mv["posts"], occ=occ, now=time.time())
                 except Exception:                              # noqa: BLE001
                     pass
-                _SPENT[rk] = {"seen": now_m, "why": "MATRIX_FAIL"}
+                _note_matrix_fail(rk, mv["posts"], occ, limit)  # r219 (ENTRY.14): not spent - one better re-entry
                 eng._timing_end(signal)
                 return
         _NOQUOTE[rk] = {"why": f"live-ask cap: {why}", "occ": occ}
@@ -2387,7 +2472,25 @@ def _oneshot_entry(eng, signal, contracts: int):
         _SPENT.pop(rk, None)
     contract = getattr(signal, "contract", None)
     occ = str(getattr(contract, "symbol", "") or "")
-    _mv = _move_of(rk, signal)                                  # r205: the accepted move's posts (Runaway only)
+    _re = _reentry_of(rk)                                       # r219 (ENTRY.14): after a MATRIX_FAIL today
+    if _re is not None:
+        _st0 = getattr(signal, "staged", None)
+        if _re["used"]:
+            logger.info("[oneshot] %s %s: the fire is SPENT (MATRIX_FAIL: the one re-entry is used) - no re-post",
+                        pid[0], occ)
+            _SPENT[rk] = {"seen": now_m, "why": "MATRIX_FAIL: the one re-entry is used"}
+            eng._timing_end(signal)
+            return None, "", 0
+        _bt = getattr(_st0, "built_at", None) if _st0 is not None else None
+        if (_st0 is None or not getattr(_st0, "limit", None) or getattr(_st0, "book", None) is None
+                or (_bt is not None and float(_bt) < float(_re["t"]))):
+            logger.info("[oneshot] %s %s RE-ENTRY not posted - no staged row built on the bars after the MATRIX_FAIL; "
+                        "the fire stays open", pid[0], occ)
+            _NOQUOTE[rk] = {"why": "re-entry: no staged row after the MATRIX_FAIL", "occ": occ}
+            return None, "", 0
+        _mv = None                                              # the re-entry is outside the move's post ledger
+    else:
+        _mv = _move_of(rk, signal)                              # r205: the accepted move's posts (Runaway only)
     if _mv is not None and len(_mv["posts"]) >= ARMED_MAX_POSTS:
         logger.warning("[oneshot] %s %s: post %d refused - this move's %d posts are spent (MATRIX_FAIL)", pid[0], occ,
                        len(_mv["posts"]) + 1, ARMED_MAX_POSTS)
@@ -2428,6 +2531,14 @@ def _oneshot_entry(eng, signal, contracts: int):
     if limit is None:
         logger.info("[oneshot] %s BUY not posted - %s", occ, lwhy)
         return None, "", 0
+    if _re is not None:                                         # r219 (ENTRY.14): strictly better, or no post
+        _ok, _rd = _reentry_better(_re, occ, limit)
+        if not _ok:
+            logger.info("[oneshot] %s %s RE-ENTRY not posted @ %.2f - %s; the fire stays open", pid[0], occ,
+                        float(limit), _rd)
+            _NOQUOTE[rk] = {"why": f"re-entry not better: {_rd}", "occ": occ}
+            return None, "", 0
+        lwhy = f"{lwhy}; RE-ENTRY after MATRIX_FAIL: {_rd}"
     if pid[0] in _LE.MARK_CAP_STRATEGIES:                      # r218 (PARK.8): never worse than the mark
         _lim0 = float(limit)
         limit, _mcap, _mpx = _LE.mark_cap(book, limit, INSTRUMENT, "buy")
@@ -2439,6 +2550,7 @@ def _oneshot_entry(eng, signal, contracts: int):
             contracts=int(contracts), sym=book.sym, occ=occ, contract=contract, signal=copy.copy(signal),
             t_post=None, last_ask=now_m, posted_m=now_m, ran_since=None, bid=book.bid, ask=book.ask, why=f"{fwhy}; {lwhy}",
             booking=None, session=None, account=None, post_fill=getattr(eng, "_post_fill_hook", None), rec=None)
+    r.reentry = _re is not None                                 # r219: the one re-entry (no shots, no ledger)
     if _mv is not None:                                         # r205: this move's post n (1..ARMED_MAX_POSTS)
         _st = staged or _SN()
         r.shots = list(getattr(_st, "shots", None) or []) or None   # the pre-staged follow-ups (rapid shots)
@@ -2456,6 +2568,8 @@ def _oneshot_entry(eng, signal, contracts: int):
         r.oid = f"PAPER-{uuid.uuid4().hex[:8].upper()}"
         eng._timing_rung(signal, r.oid, limit, book.bid, book.ask)
         _RESTING[rk] = r
+        if _re is not None:                                     # r219: the one re-entry is out
+            _re["used"] = True
         out = _tend(eng, r, asked=True, judge=staged is None)  # r205: a staged post's first tend books only
         return (out[0], out[1], out[2]) if out is not None else (None, "", 0)
     _posting = False
@@ -2499,6 +2613,8 @@ def _oneshot_entry(eng, signal, contracts: int):
         eng._timing_rung(signal, r.oid, limit, book.bid, book.ask)
         _PINS[pid] = {"contract": contract, "key": key, "seen": now_m}
         _RESTING[rk] = r
+        if _re is not None:                                     # r219: the one re-entry is out
+            _re["used"] = True
     except Exception as e:                                     # noqa: BLE001
         logger.error(f"Single-leg order failed: {e}")
         if r.rec is not None and r.rec.get("submit_at") is not None:   # r191 (PRE.7): record only, the post's fate
@@ -2818,19 +2934,30 @@ def _cancel(eng, r, gone: str, defer_miss: bool = False):
                                      working_order_id=None, fill_ids=None))
     eng._timing_end(sig)
     _fail = False
-    if gone in ("RAN", "SHOT") and str(r.pid[0]) == "RunawayContinuation":   # r205: price outran the matrix
+    _reent = bool(getattr(r, "reentry", False))                 # r219 (ENTRY.14): the one re-entry ended unfilled
+    if gone in ("RAN", "SHOT") and str(r.pid[0]) == "RunawayContinuation" and not _reent:   # r205: outran the matrix
         mv = _MOVE_POSTS.get(r.rk)
         _fail = bool(mv is not None and mv["posts"] and len(mv["posts"]) >= ARMED_MAX_POSTS)
         if defer_miss and not _fail:
             r.miss_owed = t_end                                 # r205c: recorded after the next shot is out
         else:
             _record_miss(r, gone, t_end, _fail)
-    spent = True if _fail else _spends(r, gone)                 # r204 (ENTRY.9 C); r205: a 3rd miss spends it
+        if _fail:
+            _note_matrix_fail(r.rk, mv["posts"], r.occ, r.limit)   # r219: NOT spent - one better-priced re-entry
+    if _reent:
+        spent = True                                            # r219: the re-entry was the last post of the day
+        tag = tag + " RE-ENTRY"
+    else:
+        spent = False if _fail else _spends(r, gone)            # r204 (ENTRY.9 C); r219: a 3rd miss no longer spends
     _end(eng, r, tag + (" MATRIX_FAIL" if _fail else ""), spent=spent)
+    if _reent:
+        _SPENT[r.rk] = {"seen": time.monotonic(), "why": "MATRIX_FAIL: the one re-entry is used"}
     why = getattr(r, "gone_why", "")
     logger.info("[oneshot] %s %s%s: BUY @ %.2f cancelled after %.0f s, %s; quote path: %s",
                 r.occ, tag, f" ({why})" if why else "", r.limit, t_end - r.t_post,
-                "never re-posted" if spent else "the fire is NOT spent - the next fire may post again", path)
+                "never re-posted" if spent else ("the fire is NOT spent - ONE strictly better-priced re-entry may post"
+                                                 if _fail else "the fire is NOT spent - the next fire may post again"),
+                path)
     return None
 
 

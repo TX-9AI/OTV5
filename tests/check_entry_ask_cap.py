@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-tests/check_entry_ask_cap.py  v5.1
+tests/check_entry_ask_cap.py  v5.2
+v5.2  2026-12-24  OTV5 r219 (ENTRY.14) — C3's three-refusal leg RE-PINNED, NOT DROPPED: the 3rd refusal in one move is
+      still the MATRIX_FAIL (3 ASKCAP_REFUSED rows on the ledger, zero broker calls), but the fire is no longer spent:
+      the move keeps one re-entry at the refused 3.60 (used False); the 4th ask posts nothing (a crossed book: refused
+      again by the cap, or as a re-entry with no staged row after the fail), and _SPENT stays empty. Every single-
+      refusal case is unchanged.
 v5.1  2026-12-20  OTV5 r209 (ENTRY.12; the operator 2026-12-20: "use the next .25s read that comes in & pad it (lightly)
       over mark") — RE-POINTED, NONE DROPPED: a staged post's limit is now the LIVE formula on that same read
       (runaway_plan.live_limit: min(mid + 0.5 x half, ask - 1 tick), never under the mid), then r208's cap (never above
@@ -376,7 +381,7 @@ def part_a(nrest):
               and "live-ask cap" in nq)
         if not ok:
             bad.append((tag, ret, b.n, led, warn, nq))
-    # three refusals in one move -> MATRIX_FAIL, spent; a 4th -> refused as spent
+    # three refusals in one move -> MATRIX_FAIL, r219: NOT spent, one re-entry kept; a 4th posts nothing
     reset()
     H.set_quote(H.STREAM, 3.60, 3.50, epoch=H.CLOCK.time() - 0.1)
     rets, calls = [], 0
@@ -386,12 +391,14 @@ def part_a(nrest):
         calls += b.calls()
     rk = ("L",) + EE._pin_id(sg)
     led = (EE._MOVE_POSTS.get(rk) or {}).get("posts") or []
-    fail_ok = (calls == 0 and len(led) == 3 and (EE._SPENT.get(rk) or {}).get("why") == "MATRIX_FAIL"
-               and len(logs("live-ask cap refused")) == 3 and logs("the fire is SPENT")
-               and all(x == (None, "", 0) for x in rets))
+    _re3 = (EE._MOVE_POSTS.get(rk) or {}).get("reentry") or {}
+    fail_ok = (calls == 0 and len(led) == 3 and rk not in EE._SPENT and _re3.get("used") is False
+               and abs(float(_re3.get("limit") or 0) - 3.60) < 1e-9 and len(logs("live-ask cap refused")) >= 3
+               and logs("MATRIX_FAIL: the fire is NOT spent") and not logs("the fire is SPENT")
+               and all(x == (None, "", 0) for x in rets) and not EE._RESTING)
     check("C3 REFUSALS: missing / 4.7 s old / 1.0 s info age / crossed / zero bid / zero ask -> no order, zero broker "
           "calls, one WARNING with the reason, a MATRIX_MISS ASKCAP_REFUSED on the move's ledger, not spent, the "
-          "no-fresh-quote notice; the 3rd refusal is the MATRIX_FAIL (spent), the 4th refused as spent",
+          "no-fresh-quote notice; the 3rd refusal is the MATRIX_FAIL (r219: not spent, one re-entry), the 4th posts nothing",
           not bad and fail_ok, f"bad {bad} | fail {fail_ok} ledger {led} spent {EE._SPENT} rets {rets}")
 
     # ── C4 tick rounding ──────────────────────────────────────────────────────────────────────────────────────────────

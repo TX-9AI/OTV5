@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_paper_liquid.py  v5.9
+tests/check_paper_liquid.py  v5.10
+v5.10  2026-12-24  OTV5 r219 (ENTRY.14) — L5c RE-PINNED, NOT WEAKENED: r219 changes entry_engine.py on purpose (a MATRIX_FAIL keeps the fire for one strictly better-priced re-entry - _note_matrix_fail / _reentry_of / _reentry_better / _be_of, the re-entry branch of _oneshot_entry and _cancel's 3rd miss; tests/check_matrix_fail_reentry R1-R10).
+      L5c's question is unchanged: entry_engine.py still passes no post_n / kind to paper_fill; the file is pinned to
+      r219's digest R219_EE ca1811c802ee723b (R218_EE kept).
 v5.9  2026-12-24  OTV5 r218 (PARK.8) — L5c RE-PINNED, NOT WEAKENED: r218 changes entry_engine.py on purpose (the PARK mark cap after the price in _oneshot_entry (lead_entry.mark_cap; tests/check_park_mark_cap K1-K7)).
       L5c's question is unchanged: entry_engine.py still passes no post_n / kind to paper_fill; the file is pinned to
       r218's digest R218_EE a0670845c6e9ec75 (R211_EE kept).
@@ -120,6 +123,7 @@ R208_EE = "d83668394aca2117"   # r208 (ENTRY.11): the live-ask cap at every stag
 R209_EE = "39d2528e228d9f21"   # r209 (ENTRY.12): the live formula at every staged post, the 0.25 s shot test
 R211_EE = "02e51a07974ec179"   # r211 (ENTRY.13): a shot's cancel race decided without the 2 s flush wait
 R218_EE = "a0670845c6e9ec75"   # r218 (PARK.8): the PARK mark cap in _oneshot_entry
+R219_EE = "ca1811c802ee723b"   # r219 (ENTRY.14): the MATRIX_FAIL re-entry
 R214_XE = "5df8fe16fb49216b"   # r214 (EXIT.21): exit_engine.py less its docstring and _paper_close_strict - replace + cap
 R216_XE = "d3b12b7257dca1dd"   # r216 (LEAD.5): + the led close (_exit_limit, _led_close_px) and the row-move replace
 R216B_XE = "d3c7d505d3997d1d"  # r216b (LEAD.6): + the index stop one tick under the bid (_stop_close_px, _snap_bid)
@@ -333,10 +337,10 @@ def l5():
     src = open(os.path.join(ROOT, "execution", "entry_engine.py")).read()
     got = digest(unlog8(src), _DROP["execution/entry_engine.py"])     # r204 (LOG.8): its log-only notice removed
     check("L5c entry_engine.py passes no post_n / kind to paper_fill and, but for its header docstring and r204's "
-          "log-only LOG.8 notice, is byte-identical to r218's pin (every paper and live entry path; r204 ENTRY.9 "
+          "log-only LOG.8 notice, is byte-identical to r219's pin (every paper and live entry path; r204 ENTRY.9 "
           "re-pinned it from r201's, r205 ARMED from r204's)",
-          "post_n" not in src and "kind=\"exit\"" not in src and got == R218_EE,
-          f"digest {got} pinned {R218_EE} (r218; r211 was {R211_EE}, r209 was {R209_EE}, r208 {R208_EE}, r205 {R205_EE}, r204 {R204_EE}, r201 "
+          "post_n" not in src and "kind=\"exit\"" not in src and got == R219_EE,
+          f"digest {got} pinned {R219_EE} (r219; r218 was {R218_EE}, r211 was {R211_EE}, r209 was {R209_EE}, r208 {R208_EE}, r205 {R205_EE}, r204 {R204_EE}, r201 "
           f"{R201['execution/entry_engine.py']})")
     S.setup()
     m0 = S.last_id()

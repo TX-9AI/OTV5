@@ -4,9 +4,9 @@
 Do not edit by hand: the generator runs inside the land command and
 the canary fails on drift (WORKING_AGREEMENT 33).
 
-634 Python modules across 12 local packages.
+635 Python modules across 12 local packages.
 
-**Reached by:** 146 imported · 25 declared entry points · 378 referenced from a script, unit or doc but never imported · **85 by nothing here**.
+**Reached by:** 146 imported · 25 declared entry points · 379 referenced from a script, unit or doc but never imported · **85 by nothing here**.
 
 ⚠️ The last group is a REVIEW LIST, not a delete list. A
 `land.spec CHECK` line ships inside a tarball and is never
@@ -42,7 +42,7 @@ execution.exit_engine); every such edge is listed below like any other.
 - `analysis/market_state.py` - the structural state assembly.
   **Carries the vocabulary, classifies nothing.**
 
-**Where the evidence lives:** `tests/` holds 419 standing
+**Where the evidence lives:** `tests/` holds 420 standing
 checks (`check_*.py`, all run by `tools/boot_sweep.py` at boot)
 plus the studies that produced every threshold in
 `docs/TRADES.md`. **A number in a strategy file should be
@@ -1476,6 +1476,10 @@ Change these with the most care; a break here reaches everything downstream.
 ### `tests/check_market_time.py`
 - **calls:** `data/derived_store.py`, `derived/anchors.py`, `derived/character_engine.py`, `derived/gamma_regime.py`, `derived/levels.py`, `derived/plan_ledger.py`, `execution/exit_engine.py`
 - **called by:** (nothing — no importer and no mention in any script, unit or doc here)
+
+### `tests/check_matrix_fail_reentry.py`
+- **calls:** (none)
+- **called by:** (not imported) — referenced in `docs/BACKLOG.md`
 
 ### `tests/check_midnight_halt.py`
 - **calls:** (none)

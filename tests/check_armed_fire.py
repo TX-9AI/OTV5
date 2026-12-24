@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """
-tests/check_armed_fire.py  v5.6
+tests/check_armed_fire.py  v5.7
+v5.7  2026-12-24  OTV5 r219 (ENTRY.14; REC-20261218-5; the operator 2026-12-02: after a refusal only a better-priced
+      later entry) — F12 AND F14 RE-PINNED, NOT DROPPED: the move's 3rd miss still logs MATRIX_FAIL (every post's projected
+      vs realised, one 'matrix_fail' journal row) and the 3 posts / no 4th shot are unchanged, but the fire is no longer
+      SPENT: the last missed shot is kept as the move's one re-entry (its contract and price, used False). F12's 4th ask
+      of the SAME pre-fail staged row still posts nothing - now refused as a re-entry that is not strictly better
+      ("RE-ENTRY not posted"), not as "post 4 refused"; F14's fail_ok reads the re-entry instead of _SPENT. The re-entry
+      itself: tests/check_matrix_fail_reentry.py.
 v5.6  2026-12-20  OTV5 r209 (ENTRY.12; the operator 2026-12-20: "Dont wait the 2 seconds then." / "use the next .25s read
       that comes in & pad it (lightly) over mark ... rapid fire if you have to chase") — RE-POINTED, NONE DROPPED.
       (1) F1-F15 are the CANDLE path, which r209 keeps as the fallback when no fresh live pointer exists: main() stubs
@@ -669,21 +676,24 @@ def _main():
                 eng.enter(signal=row.signal, sizing=row.sizing)  # the next post (the row's staged price)
                 posted.append(len(EE._RESTING))
         spent = dict(EE._SPENT)
-        EE._SPENT.clear()                                        # even with the spend cleared, a 4th post is refused
+        _mv12 = list(EE._MOVE_POSTS.values())
+        reent = dict((_mv12[0].get("reentry") or {})) if _mv12 else {}   # r219: the one re-entry, not spent
+        EE._SPENT.clear()                                        # a 4th ask of the same staged row is refused
         setup_clock(A.CLOCK.t + 1.0)
         fourth = eng.enter(signal=row.signal, sizing=row.sizing)
     finally:
         EE._ran = real_ran
     fail_lines = msgs("MATRIX_FAIL", "strategy.runaway_plan")
     jf = jrows("matrix_fail")[n2:]
-    check("F12 THREE POSTS PER MOVE: after a RAN miss the 2nd and 3rd posts go out; the 3rd miss spends the fire and logs "
-          "MATRIX_FAIL (all three posts' projected vs realised, one 'matrix_fail' journal row); a 4th post is refused",
-          posted == [1, 1, 1] and any(v.get("why") == "MATRIX_FAIL" or "MATRIX_FAIL" in str(v.get("why"))
-                                      for v in spent.values())
+    check("F12 THREE POSTS PER MOVE: after a RAN miss the 2nd and 3rd posts go out; the 3rd miss logs MATRIX_FAIL (all "
+          "three posts' projected vs realised, one 'matrix_fail' journal row) and (r219) leaves the fire UNSPENT with ONE "
+          "re-entry at the last missed shot's price; a 4th ask of the same staged row posts nothing (not better)",
+          posted == [1, 1, 1] and not spent and reent.get("used") is False
+          and abs(float(reent.get("limit") or 0) - float(jf[-1]["fail"]["posts"][-1]["limit"] if jf else -1)) < 1e-9
           and fail_lines and "post 3" in fail_lines[0] and jf and len(jf[-1]["fail"]["posts"]) == 3
-          and fourth is None and not EE._RESTING and msgs("post 4 refused"),
-          f"posted {posted} spent {spent} fail {fail_lines[:1]} journal {len(jf)} fourth {fourth} "
-          f"refused {msgs('post 4 refused')[:1]}")
+          and fourth is None and not EE._RESTING and msgs("RE-ENTRY not posted"),
+          f"posted {posted} spent {spent} reentry {reent} fail {fail_lines[:1]} journal {len(jf)} fourth {fourth} "
+          f"refused {msgs('RE-ENTRY not posted')[:1]}")
 
     # ── F13 any column keys the row; the freshest variable wins ────────────────────────────────────────────────────
     m, ctx, u = armed()
@@ -833,7 +843,9 @@ def _main():
                     r_.last_ask = A.CLOCK.t
                 setup_clock(A.CLOCK.t + 3.0)
                 EE.tend_resting(eng)
-                fail_ok = not EE._RESTING and bool(msgs("MATRIX_FAIL")) and bool(EE._SPENT)
+                _mv14 = list(EE._MOVE_POSTS.values())          # r219: the MATRIX_FAIL keeps the fire, one re-entry
+                fail_ok = (not EE._RESTING and bool(msgs("MATRIX_FAIL")) and not EE._SPENT and bool(_mv14)
+                           and (_mv14[0].get("reentry") or {}).get("used") is False)
     finally:
         EE._ran = real_ran
     shot_lines = [x for x in msgs("RAPID SHOT") if "tested it and missed" in x]
