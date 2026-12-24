@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-tests/check_live_stop_escalation.py  v5.6
+tests/check_live_stop_escalation.py  v5.7
+v5.7  2026-12-24  OTV5 r222 (LABEL.2) — E11 / E14's handoff reason follows the code's own format: its tail reads "— the move
+      reversed at the pool: exit (the 09-08 handoff)" (was "— sweep owns it"; execution/exit_engine v5.47). The prefix
+      "handoff:" every classifier keys on is unchanged, and every assertion is unchanged. E16's PAPER_DIGEST is re-pinned
+      because the digest hashes each reason's TEXT beside its result: 23600dbb24b74daf (every row still "|True|1.0|",
+      the same mark fill; r177's fb3e0692175a9032 kept for the record).
 v5.6  2026-12-04  OTV5 r181 (PAPER.1) — this check's paper fixtures pin the pre-r181 INSTANT paper fill
       (execution/paper_fill.INSTANT = True, set right after the sys.path insert): since r181 a paper order fills only
       when the market reaches its price (tests/check_paper_strict.py). Every assertion is unchanged.
@@ -68,7 +73,8 @@ for _k, _f in (("OT_TRADES_DB", "trades.db"), ("OT_DERIVED_DB", "derived_store.d
     os.environ.setdefault(_k, os.path.join(_s, _f))
 ET = ZoneInfo("America/New_York")
 FAILED = []
-PAPER_DIGEST = "fb3e0692175a9032"   # r177 (ROUND.1): a sale paper-books the mark 1.005 on the grid toward the fill side, 1.00 (r143: 894db8cfed3eb92b, at the raw mark)
+PAPER_DIGEST = "23600dbb24b74daf"   # r222 (LABEL.2): the handoff reason's new tail (r177 below; results unchanged)
+PAPER_DIGEST_R177 = "fb3e0692175a9032"   # r177 (ROUND.1): a sale paper-books the mark 1.005 on the grid toward the fill side, 1.00 (r143: 894db8cfed3eb92b, at the raw mark)
 
 
 def check(name, ok, detail=""):
@@ -189,7 +195,7 @@ def main():
             ("E9 hunt_thesis_dead", "E9-hunt", "hunt_thesis_dead: 1m close 699.10 back through 699.40 (band 0.039)", hunt),
             ("E10 runaway_backstop", "E10-backstop", "runaway_backstop: 1m close 699.10 through the ORB boundary 699.20", {}),
             ("E11 handoff", "E11-handoff", "handoff: pool 701.50 (NY High) REJECTED on close (wick pierce 0.04%, "
-                                           "bar 2026-11-13 10:39:00) — sweep owns it", {})):
+                                           "bar 2026-11-13 10:39:00) — the move reversed at the pool: exit (the 09-08 handoff)", {})):
         got, calls = floor_run(tag, reason, **kw)
         check(f"{name} on 1.00/1.01: LIMIT 1.00 (the mark toward the fill side), LIMIT 1.00, LIMIT AT THE BID 1.00, "
               f"MARKET; the hard stop's calls",
@@ -212,7 +218,8 @@ def main():
     FLOOR = ["runaway_thesis_dead: 1m close 699.10 back through 699.40 (band 0.039)",
              "hunt_thesis_dead: 1m close 699.10 back through 699.40 (band 0.039)",
              "runaway_backstop: 1m close 699.10 through the ORB boundary 699.20",
-             "handoff: pool 701.50 (NY High) REJECTED on close (wick pierce 0.04%, bar 2026-11-13 10:39:00) — sweep owns it",
+             "handoff: pool 701.50 (NY High) REJECTED on close (wick pierce 0.04%, bar 2026-11-13 10:39:00) "
+             "— the move reversed at the pool: exit (the 09-08 handoff)",
              "hard_stop_20% pnl=-21.0%",
              "orb_structure_stop: 1m close 699.10 below impulsive-candle low 699.20",
              "structure_stop: touch 699.10 through 699.20 pnl=-8.0%"]

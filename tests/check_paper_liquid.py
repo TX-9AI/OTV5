@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_paper_liquid.py  v5.10
+tests/check_paper_liquid.py  v5.11
+v5.11  2026-12-24  OTV5 r222 (LABEL.2) — L6a RE-PINNED, NOT WEAKENED: r222 changes exit_engine.py on purpose (the
+      rejected-pool handoff reason's tail - "sweep owns it" -> "the move reversed at the pool: exit (the 09-08 handoff)" -
+      and its header; tests/check_handoff_label K1-K4). L6a's question is unchanged; the pinned digest is now R222_XE
+      5dccf0d6ff28144e (r216b's R216B_XE and earlier kept).
 v5.10  2026-12-24  OTV5 r219 (ENTRY.14) — L5c RE-PINNED, NOT WEAKENED: r219 changes entry_engine.py on purpose (a MATRIX_FAIL keeps the fire for one strictly better-priced re-entry - _note_matrix_fail / _reentry_of / _reentry_better / _be_of, the re-entry branch of _oneshot_entry and _cancel's 3rd miss; tests/check_matrix_fail_reentry R1-R10).
       L5c's question is unchanged: entry_engine.py still passes no post_n / kind to paper_fill; the file is pinned to
       r219's digest R219_EE ca1811c802ee723b (R218_EE kept).
@@ -127,6 +131,7 @@ R219_EE = "ca1811c802ee723b"   # r219 (ENTRY.14): the MATRIX_FAIL re-entry
 R214_XE = "5df8fe16fb49216b"   # r214 (EXIT.21): exit_engine.py less its docstring and _paper_close_strict - replace + cap
 R216_XE = "d3b12b7257dca1dd"   # r216 (LEAD.5): + the led close (_exit_limit, _led_close_px) and the row-move replace
 R216B_XE = "d3c7d505d3997d1d"  # r216b (LEAD.6): + the index stop one tick under the bid (_stop_close_px, _snap_bid)
+R222_XE = "5dccf0d6ff28144e"   # r222 (LABEL.2): the handoff reason's new tail
 R201 = {   # sha256(source without its header docstring [and without _paper_close_strict])[:16] at r201 e6937dc
     "execution/entry_engine.py": "436f7645672c7b92",
     "execution/exit_engine.py": "bf98a496d8662477",
@@ -361,8 +366,8 @@ def l6():
     src = open(os.path.join(ROOT, "execution", "exit_engine.py")).read()
     got = digest(src, _DROP["execution/exit_engine.py"])
     check("L6a exit_engine.py, but for its header docstring and _paper_close_strict, is byte-identical to r214 (every "
-          "live close path, place_exit_order, the 15:55 cross)", got == R216B_XE,
-          f"digest {got} pinned {R216B_XE} (r216b; r216 was {R216_XE}, r214 {R214_XE}, r201 {R201['execution/exit_engine.py']})")
+          "live close path, place_exit_order, the 15:55 cross)", got == R222_XE,
+          f"digest {got} pinned {R222_XE} (r222; r216b was {R216B_XE}, r216 was {R216_XE}, r214 {R214_XE}, r201 {R201['execution/exit_engine.py']})")
     saved = (PF.rest, PF.record, PF.strict_fills, PF.forced)
 
     def boom(*a, **k):

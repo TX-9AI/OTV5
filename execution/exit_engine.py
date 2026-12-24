@@ -1,5 +1,14 @@
 """
-execution/exit_engine.py  v5.46
+execution/exit_engine.py  v5.47
+v5.47  2026-12-24  OTV5 r222 (LABEL.2; REC-20261125-8; label only) — THE REJECTED-POOL HANDOFF EXIT NO LONGER SAYS "sweep owns
+      it". The operator's 2026-09-08 design keeps the handoff (a pool on the trade's side, beyond the entry, REJECTED on a
+      close since entry -> exit); its taker, the sweep, was retired at r76 and the Hunt at r153, so the label named a
+      trade that no longer exists (12-21 / 12-22 reviews: "nothing was handed to a Hunt"). _rejected_handoff's reason
+      keeps its prefix "handoff: pool <level> (<provenance>) REJECTED on close (<depth> pierce <pct>%, bar <ts>)" - every
+      reader keys on "handoff" / "handoff:" (lead_matrix STOP_EXCLUDE, the live floor-class list here, query.py, the key
+      vocabulary) - and its tail is now "— the move reversed at the pool: exit (the 09-08 handoff)". The rule, its order (after the hard close, before
+      the structure exits), the "HANDOFF:" log line and every other exit are unchanged. Replaces the parked r180
+      removal (handoff_off), which will not land.
 v5.46  2026-12-23  OTV5 r216b (LEAD.6; LIVE ORDER PRICING - the INDEX STOP; the operator's decision variant of r216, needs
       his yes: it reverses "never post below the bid" for index stops only) — AN INDEX STOP-CLASS CLOSE POSTS ONE
       MARKETABLE LIMIT ONE TICK UNDER THE FRESH BID. _exit_limit's mark branch asks NEW _stop_close_px first when
@@ -2838,7 +2847,7 @@ class ExitEngine:
                 return ""
             return (f"handoff: pool {lvl:.2f} ({r.get('provenance')}) REJECTED on close "
                     f"({r.get('depth')} pierce {float(r.get('pierce_pct') or 0) * 100:.2f}%, "
-                    f"bar {r.get('bar_ts')}) — sweep owns it")
+                    f"bar {r.get('bar_ts')}) — the move reversed at the pool: exit (the 09-08 handoff)")   # r222 (LABEL.2): was "— sweep owns it"
         except Exception as exc:                                # noqa: BLE001
             logger.debug("handoff read failed: %s", exc)
             return ""
