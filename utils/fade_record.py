@@ -1,5 +1,19 @@
 """
-utils/fade_record.py  v5.0
+utils/fade_record.py  v5.1
+v5.1  2026-12-24  OTV5 r221 (FADE.2; record only; lead L-121, study FADE_SKIP_L121_20261223) — THE ENTRY ROW CARRIES THE
+      L-121 FEATURE READINGS AT 15:44. NEW key "l121" on the entry phase: {"rule": L121_RULE, "features": the study's
+      analyze.feats() on the same inputs (SPX 1m bars starting 09:30..15:44 from the box's candles, the prior close,
+      VIX's 15:44 close per A3): x, prior, d, last_bar, n1m, F1_CLV, F2_LATE (sigma_day from VIX 15:44), F5_SIZE,
+      F3_RSI (oriented 5m RSI(14) Wilder at the 15:40 bar), F7_ER5, F8_COIL + F8_parts (coil = median BB(20,2) width
+      14:15..15:30 < 11:05..14:10, w_late / w_early, near = CLV >= 0.80, release = the 15:35 / 15:40 close at / through
+      the band), F9_MACD + F9_h (oriented MACD(12,26,9) histogram, last three 5m bars), F4_GEX / F4_age_s, F6_UP;
+      "skip": the study's skip_calls() with its frozen B1 thresholds (L121_THRESHOLDS, from thresholds.json);
+      "vix1544"; "gex": the 0DTE net-GEX ratio within +-2% of spot from the box's own chain snapshot file
+      (analysis/chain_snapshot's data/chain_snapshots/<day>/SPX.jsonl.gz, the last 0DTE record 15:00..15:45:00, read
+      once; the study's gex() arithmetic) with its ts_et and age_s, or null}. Pure functions, ported verbatim in
+      substance (L121 section); nothing reads them; the entry row's other keys and every phase are unchanged. Built
+      parity: all 82 study sessions (cache m1 + prior + vix1544 + the cached gex) and 12-23 (day_1223) give
+      features.json / calls_1223.json exactly.
 v5.0  2026-12-23  OTV5 r217 (FADE.1; record only; lead L-120, study FADE_1545_L120_20261223, PASS for A, B and C on its
       primary-independent read; the operator approved the build 2026-12-23) — new. THE "15:45 TREND FADE" SPX 0DTE DEBIT
       SPREAD, WRITTEN DOWN EVERY FULL SESSION ON THE SPX BOX AND NEVER TRADED. A forward record of the study's frozen rule
@@ -72,6 +86,18 @@ DEFER_S = 300.0
 PHASES = ("entry", "mark1555", "settle", "official")
 VARIANTS = ("A", "B", "C")
 MIN_RTH_BARS = 380             # the study's full-session filter (analyze.py), recorded as study_usable
+L121_RULE = "fade_skip_l121_v1"   # r221 (FADE.2): lead L-121 PREREG + A1 + A2 + A3, the features at 15:44
+# r221: the study's B1 thresholds (thresholds.json, outcome-blind terciles of the 66 pre-11-30 sessions), frozen
+L121_THRESHOLDS = {
+    "F1_CLV": {"q33": 0.6121181598967452, "q67": 0.8008520903332788},
+    "F2_LATE": {"q33": -0.01656404887404942, "q67": 0.04080393745612924},
+    "F3_RSI": {"q33": 49.44775411796507, "q67": 56.90277708402375},
+    "F5_SIZE": {"q33": 0.33020020083365165, "q67": 0.7057402160388078},
+    "F7_ER5": {"q33": 0.07268150682109693, "q67": 0.16676776225224052},
+}
+L121_TERC = ("F1_CLV", "F2_LATE", "F3_RSI", "F5_SIZE", "F7_ER5")
+GEX_FROM = (15, 0, 0)          # r221: the chain snapshot window the study read (15:00 .. 15:45:00)
+GEX_BAND = 0.02                # strikes within +-2% of spot
 _STATE: Dict[str, object] = {"day": None, "rows": {}, "said": set()}
 
 
@@ -145,6 +171,212 @@ def intrinsic(side: str, k: float, st: float) -> float:
 
 def leg_symbol(d: date, side: str, k: int) -> str:
     return ".SPXW%s%s%d" % (d.strftime("%y%m%d"), side, int(k))
+
+
+# ── r221 (FADE.2): the L-121 features (FADE_SKIP_L121_20261223 analyze.py feats() / skip_calls() / extract.py gex()) ──
+def _five(m1, t0):
+    b = {}
+    for t, o, h, l, c in m1:
+        i = int((t - t0) // 300)
+        if i < 0:
+            continue
+        if i not in b:
+            b[i] = [o, h, l, c]
+        else:
+            b[i][1] = max(b[i][1], h)
+            b[i][2] = min(b[i][2], l)
+            b[i][3] = c
+    return [b[i] + [i] for i in sorted(b)]
+
+
+def _ema(xs, n):
+    k = 2 / (n + 1)
+    out = []
+    e = xs[0]
+    for x in xs:
+        e = x * k + e * (1 - k)
+        out.append(e)
+    return out
+
+
+def _rsi(cl, n=14):
+    if len(cl) < n + 1:
+        return None
+    d = [cl[i] - cl[i - 1] for i in range(1, len(cl))]
+    g = sum(max(x, 0) for x in d[:n]) / n
+    lo = sum(max(-x, 0) for x in d[:n]) / n
+    for x in d[n:]:
+        g = (g * (n - 1) + max(x, 0)) / n
+        lo = (lo * (n - 1) + max(-x, 0)) / n
+    return 100.0 if lo == 0 else 100 - 100 / (1 + g / lo)
+
+
+def _bb(cl, j, n=20):
+    if j + 1 < n:
+        return None
+    w = cl[j + 1 - n:j + 1]
+    m = sum(w) / n
+    sd = (sum((x - m) ** 2 for x in w) / n) ** .5
+    return m, m + 2 * sd, m - 2 * sd
+
+
+def _med(v):
+    v = sorted(v)
+    n = len(v)
+    return None if not n else (v[n // 2] if n % 2 else (v[n // 2 - 1] + v[n // 2]) / 2)
+
+
+def l121_features(m1, prior, vix, g=None):
+    """r221 - the study's feats(m1, prior, vix, g): m1 = [[t_epoch, o, h, l, c]] SPX 1m bars STARTING 09:30..15:44 only;
+    vix = VIX's 15:44 1m close (A3: sigma_day = prior x vix / 100 / sqrt(252)); g = a gex dict or None. Same keys and
+    arithmetic as analyze.py; None with no bars or no prior. Pure."""
+    if not m1 or prior is None:
+        return None
+    m1 = sorted(m1)
+    t0 = m1[0][0]
+    from zoneinfo import ZoneInfo
+    d0 = datetime.fromtimestamp(t0, ZoneInfo("America/New_York")).replace(hour=9, minute=30, second=0)
+    t0 = d0.timestamp()
+    t1514 = t0 + (5 * 60 + 44) * 60
+    x = m1[-1][4]
+    d = 1 if x > prior else -1
+    hi = max(b[2] for b in m1)
+    lo = min(b[3] for b in m1)
+    f = dict(x=x, prior=prior, d=d, last_bar=m1[-1][0] - t0, n1m=len(m1))
+    f["F1_CLV"] = ((x - lo) if d > 0 else (hi - x)) / (hi - lo) if hi > lo else None
+    sig = prior * vix / 100 / math.sqrt(252) if vix else None
+    ref = [b for b in m1 if b[0] <= t1514]
+    f["F2_LATE"] = d * (x - ref[-1][4]) / sig if (sig and ref and t1514 - ref[-1][0] <= 300) else None
+    f["F5_SIZE"] = abs(x - prior) / sig if sig else None
+    b5 = _five(m1, t0)
+    cl = [b[3] for b in b5]
+    idx = [b[4] for b in b5]
+    complete = idx and idx[-1] == 74
+    r = _rsi(cl) if complete else None
+    f["F3_RSI"] = (r if d > 0 else 100 - r) if r is not None else None
+    if complete:
+        pts = [m1[0][1]] + cl
+        s = sum(abs(pts[i] - pts[i - 1]) for i in range(1, len(pts)))
+        f["F7_ER5"] = abs(pts[-1] - pts[0]) / s if s else None
+    else:
+        f["F7_ER5"] = None
+    f["F8_COIL"] = None
+    f["F8_parts"] = None
+    if complete and f["F1_CLV"] is not None:
+        wid = {}
+        for j in range(len(cl)):
+            q = _bb(cl, j)
+            if q:
+                wid[idx[j]] = ((q[1] - q[2]) / q[0], q)
+        early = [w for i, (w, _) in wid.items() if 19 <= i <= 56]
+        late = [w for i, (w, _) in wid.items() if 57 <= i <= 72]
+        jmap = {idx[j]: j for j in range(len(cl))}
+        rel = None
+        if 73 in wid and 74 in wid:
+            rel = any((cl[jmap[i]] >= wid[i][1][1]) if d > 0 else (cl[jmap[i]] <= wid[i][1][2]) for i in (73, 74))
+        if len(early) >= 20 and len(late) >= 12 and rel is not None:
+            a = _med(late) < _med(early)
+            bnear = f["F1_CLV"] >= 0.80
+            f["F8_parts"] = dict(coil=a, near=bnear, release=rel, w_late=_med(late), w_early=_med(early))
+            f["F8_COIL"] = bool(a and bnear and rel)
+    f["F9_MACD"] = None
+    if complete and len(cl) >= 40 and idx[-3:] == [72, 73, 74]:
+        e12, e26 = _ema(cl, 12), _ema(cl, 26)
+        mac = [a - b for a, b in zip(e12, e26)]
+        sg = _ema(mac, 9)
+        h = [d * (a - b) for a, b in zip(mac, sg)]
+        f["F9_MACD"] = bool((h[-3] <= 0 < h[-2]) or (h[-2] <= 0 < h[-1]))
+        f["F9_h"] = h[-3:]
+    f["F4_GEX"] = g["ratio"] if g and g.get("ratio") is not None else None
+    f["F4_age_s"] = g and g.get("age_s")
+    f["F6_UP"] = d > 0
+    return f
+
+
+def l121_skips(f):
+    """r221 - the study's skip_calls(f, th) with the frozen B1 thresholds (L121_THRESHOLDS). Pure; None in -> None."""
+    if not f:
+        return None
+    th = L121_THRESHOLDS
+    s = {}
+    for k in L121_TERC:
+        s[k] = None if f[k] is None else f[k] >= th[k]["q67"]
+    s["F3b_RSI_LOW"] = None if f["F3_RSI"] is None else f["F3_RSI"] <= th["F3_RSI"]["q33"]
+    s["F3a_RSI_HIGH"] = s.pop("F3_RSI")
+    s["F4_GEX_NEG"] = None if f["F4_GEX"] is None else f["F4_GEX"] < 0
+    s["F8_COIL"] = f["F8_COIL"]
+    s["F9_MACD"] = f["F9_MACD"]
+    s["F8c_COMPRESS"] = None if not f.get("F8_parts") else bool(f["F8_parts"]["coil"])
+    return s
+
+
+def gex_from_records(records, day: str, t45: float):
+    """r221 - the study's gex(day) over chain snapshot records (newest first by ts): the first 0DTE record (expiry ==
+    day) with ts_et <= 15:45:00 -> net GEX within +-2% of spot (calls +, puts -; gamma x OI x 100 x S; OI > 0, gamma !=
+    0), gross, ratio = net / gross, the pin, ts_et, age_s. None when there is none. Pure."""
+    for r in records:
+        if r.get("expiry") != day:
+            continue
+        ts = datetime.fromisoformat(r["ts_et"]).timestamp()
+        if ts > t45:
+            continue
+        S = float(r["underlying"])
+        per = {}
+        for x in r.get("contracts") or []:
+            K = float(x["strike"])
+            oi = x.get("oi") or 0
+            g = x.get("gamma") or 0
+            if oi <= 0 or g == 0 or abs(K - S) / S > GEX_BAND:
+                continue
+            per[K] = per.get(K, 0.0) + (1 if x["type"] == "C" else -1) * g * oi * 100 * S
+        gross = sum(abs(v) for v in per.values())
+        return dict(ts_et=r["ts_et"], age_s=round(t45 - ts), underlying=S, n_strikes=len(per),
+                    net=sum(per.values()), gross=gross, ratio=(sum(per.values()) / gross) if gross else None,
+                    pin=max(per, key=per.get) if per else None)
+    return None
+
+
+def _gex_local(d: date, t45: float):
+    """r221 - the box's own chain snapshot file for d (analysis/chain_snapshot), records 15:00..15:45:00 + 60 s newest
+    first -> gex_from_records. None when the file or a record is missing. Read-only, never raises."""
+    try:
+        import gzip
+        from analysis import chain_snapshot as _cs
+        p = os.path.join(_cs._OUT_ROOT, d.isoformat(), "%s.jsonl.gz" % SYMBOL)
+        if not os.path.exists(p):
+            return None
+        lo = _ep(d, GEX_FROM)
+        recs = []
+        with gzip.open(p, "rt") as fh:
+            for ln in fh:
+                try:
+                    r = json.loads(ln)
+                    ts = datetime.fromisoformat(r["ts_et"]).timestamp()
+                except Exception:                               # noqa: BLE001
+                    continue
+                if lo <= ts <= t45 + 60:
+                    recs.append((ts, r))
+        recs.sort(key=lambda z: z[0], reverse=True)
+        return gex_from_records([r for _ts, r in recs], d.isoformat(), t45)
+    except Exception as exc:                                    # noqa: BLE001
+        _warn_once("gex", "gex read failed (%s: %s) - recorded as null", type(exc).__name__, exc)
+        return None
+
+
+def _l121(c, d: date, x, prior, vix):
+    """r221 - the entry row's "l121" block: the features at 15:44 from the box's own store. Never raises."""
+    try:
+        t45 = _ep(d, ENTRY_AT)
+        rows = _bars(c, SYMBOL, _ep(d, (9, 30, 0)), _ep(d, SIGNAL_BAR + (0,)))
+        m1 = [[int(round(int(t) / 1000.0)), _f(o), _f(h), _f(lo), _f(cl)] for t, o, h, lo, cl in rows]
+        m1 = [b for b in m1 if None not in b]
+        g = _gex_local(d, t45)
+        f = l121_features(m1, prior, vix, g)
+        return {"rule": L121_RULE, "features": f, "skip": l121_skips(f), "vix1544": vix, "n1m": len(m1),
+                "gex": g}
+    except Exception as exc:                                    # noqa: BLE001
+        _warn_once("l121", "L-121 features failed (%s: %s) - recorded as null", type(exc).__name__, exc)
+        return {"rule": L121_RULE, "features": None, "skip": None, "err": "%s: %s" % (type(exc).__name__, exc)}
 
 
 # ── clock ─────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -273,6 +505,7 @@ def _entry(c, d: date, now: float, force: bool):
         return dict(row, skip="no SPX 15:44 bar")
     if prior is None:
         return dict(row, skip="no prior-session close bar")
+    row["l121"] = _l121(c, d, x, prior, row["vix1544"])          # r221 (FADE.2): record only, the features at 15:44
     if x == prior:
         return dict(row, skip="equal")
     side = "P" if x > prior else "C"
