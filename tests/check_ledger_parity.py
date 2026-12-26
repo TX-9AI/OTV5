@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-tests/check_ledger_parity.py  v5.2
+tests/check_ledger_parity.py  v5.3
+v5.3  2026-12-26  OTV5 r223 (PRE.8) — r180 JOINS KNOWN_ROWLESS_CITATIONS (L3), the r182 / r212 case: r180 (the handoff_off
+      removal) was cut and parked, never landed, and r222 (LABEL.2) replaced it; r222's GENESIS row names it ("replaces the
+      parked r180 removal"). The citation is the record of why the number is missing, not a lost row. L3 has been red on
+      OTV5 HEAD e77f836 since r222's row was appended (the lander checks before it appends - the v1.5 note). Every other
+      assertion unchanged.
 v5.2  2026-12-22  OTV5 r214 (EXIT.21) — r212 JOINS KNOWN_ROWLESS_CITATIONS (L3), the r316 / r182 case: r212 (EXIT.21) was cut
       2026-12-21 and never landed; r213 (RUNW.3) landed first on the operator's 12-21 yes and its GENESIS row names r212
       ("lands alone, before r212 (EXIT.21)"), so EXIT.21 is re-cut as r214. The citation is the record of why the number is
@@ -210,7 +215,7 @@ def main():
     # landed (the 12-07..12-11 freeze; r184-r190 landed past it), and was re-cut as r191, whose row says so by name.
     # ⚠️ OTV5 r212 JOINS THIS SET WHEN r214 LANDS (it is red from r213 until then), the r316 case again: r212 (EXIT.21)
     # was cut 2026-12-21 and never landed; r213 landed first and its row names r212; number skipped, EXIT.21 re-cut as r214.
-    KNOWN_ROWLESS_CITATIONS = {182, 212}  # v1.6: a fresh ledger; v5.1 (r192): r182, cited by r191's row; v5.2 (r214): r212, cited by r213's row
+    KNOWN_ROWLESS_CITATIONS = {180, 182, 212}  # v1.6: a fresh ledger; v5.1 (r192): r182, cited by r191's row; v5.2 (r214): r212, cited by r213's row; v5.3 (r223): r180, cited by r222's row
     # 🔴 r317 — A CROSS-REPO CITATION IS NOT A CITATION OF THIS LEDGER.
     # otv4 rows routinely say "DOCS ONLY - DEV.5 FILED FOR dtp r305", naming a
     # day_trader_pro revision. `\br305\b` matched it, so L3 demanded an otv4

@@ -1,5 +1,28 @@
 """
-utils/preempt_record.py  v5.0
+utils/preempt_record.py  v5.1
+v5.1  2026-12-26  OTV5 r223 (PRE.8; REC-20261218-6; the operator 2026-12-26 "yes") — NO PREPARED-PLAN ROW IS LOST TO "database
+      is locked", AND A ROW THAT IS LOST ANYWAY IS AN ERROR. THE CAUSE, FROM THE CODE: this writer had its OWN connection
+      to derived_store.db with a 0.25 s busy timeout, beside the bot's one DerivedStore connection, and the bot's
+      connection holds an open write transaction across the step: main._note_evaluation writes a strategy_note row
+      (derived/notes.NoteWriter.write, no commit) after every asked strategy, and the next commit is the plan board's at
+      the start of the NEXT tick (derived/plans close_tick). So on nearly every asked tick the step met a held write
+      lock, the 0.25 s wait lost, and the tick's prepared_plan_tick rows were dropped by design (contract s4 "not
+      retried"), with their bar_outcome evidence pruned. S3 holds 4 prepared_plan_tick rows and 4 bar_outcome rows in
+      all since r191 (12-18 AMZN, 12-22 GOOGL and UNH, 12-23 SPX): each a TAKE tick, where gate_report.fired's commit
+      happened to release the lock first. entry_rung / entry_fill were kept buffered and written later (not lost). The
+      WARNING throttle (one line per 15 min, with an event count) is why 2-5 lines a box-day stood for every lost tick.
+      THE FIX: (1) THE SINGLE WRITER - the step writes through the bot's own DerivedStore connection (its lock, one
+      SAVEPOINT, then commit), so no lock inside the process can stand against it; its busy timeout is set to BUSY_S
+      for these statements and restored (another process's lock is still bounded: the tick never waits longer than
+      before). A failed statement rolls back only to the savepoint (the connection's other pending writes are kept).
+      Own connection only when there is no DerivedStore for this path (a tool, a test on another file). (2) RETRY - a
+      failed write keeps the tick's prepared_plan_tick rows and its decided bar_outcome rows (the bars are decided once,
+      as before) and writes them at the next step, with the buffered entry_rung / entry_fill rows. (3) A LOST ROW IS AN
+      ERROR - a row dropped because a buffer is full (MAX_ROWS), a failed write at the clean stop, or a step that raised
+      logs at ERROR ("... LOST ...", the count and the process's total), one line per LOST_EVERY_S at most; the clean
+      stop logs the session total at ERROR when any row was lost. A failed write that keeps its rows stays a throttled
+      WARNING. Record only, as before: no decision, order, timing or sizing path reads any of it. Gate NEW
+      tests/check_preempt_lock.py.
 v5.0  2026-12-12  OTV5 r191 (PRE.7; record only) — new. THE PREPARED-PLAN RECORD: PER TICK, WHAT THE PLAN WOULD BUY AND
       WHAT IT SAW; PER CLOSED 1m BAR, HOW THE 50 WAS DECIDED; PER POSTED ENTRY ORDER AND PER BROKER FILL, WHEN AND AT
       WHAT (REC-20261128-16, the operator 2026-11-28: "Agree"). The column contract is the AGREED shared contract v1.1b
@@ -32,8 +55,9 @@ v5.0  2026-12-12  OTV5 r191 (PRE.7; record only) — new. THE PREPARED-PLAN RECO
       WHERE IT RUNS (contract s4). The plans hand references to note_prepare() and do nothing else there; every extra
       read (quote_series, last_trade, feed_meta), every Black-Scholes solve and every SQLite write runs in step(), which
       main.py calls after attempt_new_entry returns and before the observing sleep. The rung / fill calls only append to
-      a bounded buffer; step() writes them. One transaction per step. The writer has its own connection with a
-      BUSY_S busy timeout: a failure writes nothing for that step, keeps the pending bars, and logs once per LOG_EVERY_S.
+      a bounded buffer; step() writes them. One transaction per step (r223: a SAVEPOINT on the bot's own DerivedStore
+      connection, BUSY_S busy timeout for its statements): a failure writes nothing for that step, KEEPS its rows for the
+      next step (r223; was: the tick's rows dropped) and logs once per LOG_EVERY_S; a row actually dropped logs at ERROR.
       Never raises.
 
       THE PUSH (contract s8): warehouse/s3_push.push_rowid ships these tables by a rowid high-water cursor
@@ -61,6 +85,7 @@ CONTRACT = "v1.1b"
 ET = ZoneInfo("America/New_York")
 BUSY_S = 0.25
 LOG_EVERY_S = 900.0
+LOST_EVERY_S = 60.0              # r223 (PRE.8): a LOST row's ERROR line, at most one per minute (with the count)
 MAX_ROWS = 2_000                 # bounded buffers (rungs / fills / notes per step)
 W_POLICY = "PRE_W1_0.5_G1"       # contract s2.7: one shadow policy per contract version
 W_WIGGLE = 0.5
@@ -187,22 +212,25 @@ def _size(v):
 
 
 class _Throttle:
-    def __init__(self):
+    def __init__(self, level=logging.WARNING, every=None):
         self.last, self.n = 0.0, 0
+        self.level, self.every = level, every                   # r223: the LOST throttle logs at ERROR, each minute
 
     def warn(self, msg, *args):
         self.n += 1
         try:
             now = time.monotonic()
-            if now - self.last >= LOG_EVERY_S:
+            if self.last == 0.0 or now - self.last >= (LOG_EVERY_S if self.every is None else self.every):
                 self.last = now
-                logger.warning("PRE.7 preempt_record: " + msg + " (%d event(s) since the last line)", *args, self.n)
+                logger.log(self.level, "PRE.7 preempt_record: " + msg + " (%d event(s) since the last line)",
+                           *args, self.n)
                 self.n = 0
         except Exception:                                       # noqa: BLE001
             pass
 
 
 _THR = _Throttle()
+_LOST = _Throttle(logging.ERROR, LOST_EVERY_S)                  # r223 (PRE.8): a row this process dropped
 
 
 def _symbol() -> str:
@@ -419,6 +447,40 @@ class _Recorder:
         self.errors = 0
         self.steps = 0
         self.dropped = 0
+        self.kept_ppt = []                 # r223 (PRE.8): prepared_plan_tick rows a failed write kept for the next step
+        self.kept_bars = []                # r223: decided bar_outcome rows a failed write kept
+        self.lost = 0                      # r223: rows this process dropped (each counted in an ERROR line)
+        self._ddl = None                   # r223: id() of the shared connection the four tables were created on
+
+    def lose(self, n, why) -> None:
+        """r223 (PRE.8) - n rows dropped: counted, and an ERROR line (at most one per LOST_EVERY_S, with the count)."""
+        try:
+            if n <= 0:
+                return
+            self.lost += int(n)
+            _LOST.warn("%d row(s) LOST (%s); %d lost by this process", int(n), why, self.lost)
+        except Exception:                                       # noqa: BLE001
+            pass
+
+    def _bound(self, rows, what):
+        """r223 - the kept rows, the newest MAX_ROWS; the overflow is LOST (an ERROR)."""
+        if len(rows) <= MAX_ROWS:
+            return rows
+        self.lose(len(rows) - MAX_ROWS, "%s backlog over %d rows" % (what, MAX_ROWS))
+        return rows[-MAX_ROWS:]
+
+    def _shared(self):
+        """r223 (PRE.8) - the bot's one DerivedStore (data.derived_store.get_derived_store()) when it serves this
+        process's derived_db_path(), else None. Writing through it is what makes the strategy_note transaction the
+        bot holds across a tick no obstacle: same connection, same transaction."""
+        try:
+            from data import derived_store as _ds
+            st = _ds.get_derived_store()
+            if st is not None and os.path.realpath(st.path) == os.path.realpath(_ds.derived_db_path()):
+                return st
+        except Exception:                                       # noqa: BLE001
+            pass
+        return None
 
     # the writer ---------------------------------------------------------------------------------------------------
     def _conn(self):
@@ -442,19 +504,56 @@ class _Recorder:
             pass
         self._db = None
 
+    @staticmethod
+    def _ins(c, ppt, bars, rungs, fills) -> None:
+        if ppt:
+            c.executemany(INS_PPT, [tuple(r.get(k) for k in PPT_COLS) for r in ppt])
+        if bars:
+            c.executemany(INS_BAR, [tuple(r.get(k) for k in BAR_COLS) for r in bars])
+        if rungs:
+            c.executemany(INS_RUNG, [tuple(r.get(k) for k in RUNG_COLS) for r in rungs])
+        if fills:
+            c.executemany(INS_FILL, [tuple(r.get(k) for k in FILL_COLS) for r in fills])
+
     def _write(self, ppt, bars, rungs, fills) -> bool:
+        """Raises on a failed write (nothing of this call is then in the store). r223 (PRE.8): through the bot's own
+        DerivedStore connection when there is one - its lock, a SAVEPOINT (a failure rolls back to it only: the
+        connection's other pending writes stay), its busy timeout BUSY_S for these statements then restored, and a
+        commit (which also commits the connection's pending strategy_note rows: record-only rows, a tick early)."""
         if not (ppt or bars or rungs or fills):
             return True
-        c = self._conn()
-        with c:
-            if ppt:
-                c.executemany(INS_PPT, [tuple(r.get(k) for k in PPT_COLS) for r in ppt])
-            if bars:
-                c.executemany(INS_BAR, [tuple(r.get(k) for k in BAR_COLS) for r in bars])
-            if rungs:
-                c.executemany(INS_RUNG, [tuple(r.get(k) for k in RUNG_COLS) for r in rungs])
-            if fills:
-                c.executemany(INS_FILL, [tuple(r.get(k) for k in FILL_COLS) for r in fills])
+        st = self._shared()
+        if st is None:
+            c = self._conn()
+            with c:
+                self._ins(c, ppt, bars, rungs, fills)
+            return True
+        self._drop_conn()                                       # never a second connection of ours beside it
+        with st._lock:
+            c = st.conn
+            old = c.execute("PRAGMA busy_timeout").fetchone()[0]
+            c.execute("PRAGMA busy_timeout=%d" % int(BUSY_S * 1000))
+            try:
+                c.execute("SAVEPOINT pre7_rec")
+                try:
+                    if self._ddl != id(c):
+                        for s_ in SCHEMA:
+                            c.execute(s_)
+                    self._ins(c, ppt, bars, rungs, fills)
+                    c.execute("RELEASE pre7_rec")
+                except BaseException:
+                    c.execute("ROLLBACK TO pre7_rec")
+                    c.execute("RELEASE pre7_rec")
+                    raise
+                self._ddl = id(c)
+                try:
+                    c.commit()
+                except Exception as exc:                        # noqa: BLE001
+                    # the rows are in the connection's open transaction; its next commit (the plan board's, next
+                    # tick) carries them. Not a loss.
+                    _THR.warn("commit deferred to the store's next commit: %s", exc)
+            finally:
+                c.execute("PRAGMA busy_timeout=%d" % int(old))
         return True
 
     # feed-store reads (local, read-only, after the decision) ------------------------------------------------------
@@ -875,7 +974,8 @@ class _Recorder:
         """Rule 4 at boot: today's prepared_plan_tick bars with no bar_outcome row (an earlier process)."""
         self.orphans = 0
         try:
-            c = self._conn()
+            st = self._shared()                                 # r223: the bot's own connection when there is one
+            c = st.conn if st is not None else self._conn()
             day0 = datetime.fromtimestamp(now, ET).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
             rows = c.execute(
                 "SELECT strategy, direction, tick_start_epoch, plan_ts_epoch, verdict, a_beyond_stream, a_dist_atr5, "
@@ -905,7 +1005,7 @@ class _Recorder:
             return self._step(df_1m, closed_out, paper_box, final)
         except Exception as exc:                                # noqa: BLE001
             self.errors += 1
-            _THR.warn("step failed: %s", exc)
+            self.lose(len(self.notes or ()), "step failed, the tick's notes not recorded: %s" % exc)   # r223: ERROR
             return 0
         finally:
             self.notes, self.booked, self.price = [], {}, None
@@ -970,31 +1070,45 @@ class _Recorder:
         else:
             bars = self._bars(tick_start, df, rows_now, closed_out, now)
         rungs, fills = list(self.rungs), list(self.fills)
+        for b in bars:                                          # r223: a bar is decided ONCE; kept until written
+            key, bs = b["_key"]
+            self.pending.get(key, {}).pop(bs, None)
+        ppt_all, bars_all = self.kept_ppt + ppt, self.kept_bars + bars
         try:
-            self._write(ppt, bars, rungs, fills)
+            self._write(ppt_all, bars_all, rungs, fills)
         except Exception as exc:                                # noqa: BLE001
             self.errors += 1
             self._drop_conn()
-            _THR.warn("write failed (%d rows, %d bars kept pending, %d rungs, %d fills kept): %s",
-                      len(ppt), len(bars), len(rungs), len(fills), exc)
-            # the tick's rows are not retried (contract s4); the pending bars stay pending, rungs / fills stay buffered
-            if ppt:
-                for r in ppt:
-                    key = (r["strategy"], r["direction"])
-                    bs = math.floor(r["tick_start_epoch"] / 60.0) * 60.0
-                    bb = self.pending.get(key, {}).get(bs)
-                    if bb is not None:
-                        bb["rows"] = [x for x in bb["rows"] if x.get("plan_ts_epoch") != r["plan_ts_epoch"]]
-                        if not bb["rows"]:
-                            self.pending[key].pop(bs, None)
+            if final:                                           # r223: nothing after the clean stop - LOST, an ERROR
+                self.kept_ppt, self.kept_bars = [], []
+                del self.rungs[:len(rungs)]
+                del self.fills[:len(fills)]
+                self.lose(len(ppt_all) + len(bars_all) + len(rungs) + len(fills),
+                          "the write at the clean stop failed: %s" % exc)
+                self._say_total()
+                return 0
+            # r223 (PRE.8): KEPT for the next step (was: the tick's rows dropped, contract s4); rungs / fills stay buffered
+            self.kept_ppt = self._bound(ppt_all, "prepared_plan_tick")
+            self.kept_bars = self._bound(bars_all, "bar_outcome")
+            _THR.warn("write failed (%d rows, %d bars, %d rungs, %d fills KEPT for the next step): %s",
+                      len(self.kept_ppt), len(self.kept_bars), len(rungs), len(fills), exc)
             return 0
+        self.kept_ppt, self.kept_bars = [], []
         del self.rungs[:len(rungs)]
         del self.fills[:len(fills)]
-        for b in bars:
-            key, bs = b["_key"]
-            self.pending.get(key, {}).pop(bs, None)
         self.steps += 1
-        return len(ppt) + len(bars) + len(rungs) + len(fills)
+        if final:
+            self._say_total()
+        return len(ppt_all) + len(bars_all) + len(rungs) + len(fills)
+
+    def _say_total(self) -> None:
+        """r223 - at the clean stop: the session's LOST total at ERROR when any row was lost."""
+        try:
+            if self.lost:
+                logger.error("PRE.7 preempt_record: session total - %d row(s) LOST by this process (pid %d)",
+                             self.lost, os.getpid())
+        except Exception:                                       # noqa: BLE001
+            pass
 
 
 def _closed_now(notes) -> bool:
@@ -1173,6 +1287,7 @@ def rung(strategy, walk_id, rung_n, order_id, why, submit_at, limit_px, q, ack_a
             REC.rungs.append(row)
         else:
             REC.dropped += 1
+            REC.lose(1, "entry_rung buffer full (%d)" % MAX_ROWS)                # r223 (PRE.8): an ERROR
         for f in rec.get("fills") or []:
             fill_row(walk_id, rung_n, order_id, f)
     except Exception as exc:                                    # noqa: BLE001
@@ -1195,6 +1310,7 @@ def fill_row(walk_id, rung_n, order_id, f) -> None:
             REC.fills.append(row)
         else:
             REC.dropped += 1
+            REC.lose(1, "entry_fill buffer full (%d)" % MAX_ROWS)                # r223 (PRE.8): an ERROR
     except Exception as exc:                                    # noqa: BLE001
         REC.errors += 1
         _THR.warn("fill record failed: %s", exc)
