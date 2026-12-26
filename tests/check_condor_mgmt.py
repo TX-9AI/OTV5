@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_condor_mgmt.py  v5.2
+tests/check_condor_mgmt.py  v5.3
+v5.3  2026-12-26  OTV5 r224 (CND.2) — C7b RETIRED, NOT WEAKENED: it grepped strategy/condor_roll.py for the tent BUILDER's record
+      (entry_premium=form_basis, cumulative_credit=cum), and r224 deletes that uncalled builder (no caller since OTV4TEST r11).
+      The rule it stood beside - a tent's floor is 15% from the structure AS FORMED - is the EXIT's, and C7 still pins it on
+      exit_engine._evaluate_tent (unchanged, still called). C7b now pins that the builder is gone.
 v5.2  2026-11-15  OTV5 r123 (HYG.27) — FIXTURES RE-POINTED (the Saturday brief 11-14 section 5 item 10): TrendCreditSpread -> IronCondorStrategy; what each check proves is unchanged.
 v5.1  2026-11-08  OTV5 r76 (RETIRE.1) — C5/R5 RE-POINTED (WA 38.4): the sweep and its second-leg window are removed, so a lone vertical's row no
       longer names a sweep complement (it HOLDs as a standalone on its 15% stop) and R5 pins the second-leg ask gone.
@@ -103,8 +107,8 @@ def main():
               (not d_hold.should_exit) and d_exit.should_exit and "as formed" in str(d_exit.exit_reason),
               str(d_exit.exit_reason))
         csrc = open(os.path.join(_root, "strategy", "condor_roll.py"), encoding="utf-8").read()
-        check("C7b the tent record's floor basis is the as-formed cost, cumulative credit kept alongside",
-              "entry_premium=form_basis" in csrc and "cumulative_credit=cum" in csrc)
+        check("C7b r224: the uncalled tent builder is deleted (its record writer with it); C7 keeps the as-formed floor",
+              "def _execute_tent" not in csrc and "def check_and_execute_tent" not in csrc)
     finally:
         XE.datetime, XE.is_hard_close_time = _rdt, _rhc
 

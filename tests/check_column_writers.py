@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_column_writers.py  v5.10
+tests/check_column_writers.py  v5.11
+v5.11 2026-12-26  OTV5 r224 (CND.2) — lower_strike / lower_symbol move from WRITERS (condor_roll._execute_tent, off) to HISTORY:
+      r224 deletes the uncalled tent builder, their only writer; the columns are kept (no column is ever dropped), old rows
+      carry them, query.py decodes lower_strike and the exit / reconcile paths still read lower_symbol on any old tent row.
+      W5 now also pins that condor_roll writes neither. W1 / W2 unchanged otherwise.
 v5.10 2026-12-12  OTV5 r192 (REC.3) — exit_fill_ids joins WRITERS: TradeLogger.set_exit_fill_ids (called from PositionManager._execute_exit with FillResult.fill_ids).
 v5.9  2026-11-30  OTV5 r168 (FILL.5) — the thirteen entry-timing / broker-id columns join WRITERS: entry_fire_ts .. entry_order_events by EntryEngine._timing_columns (the values _book_fill puts in the entry record), exit_order_id by TradeLogger.set_exit_order_id (called from PositionManager._execute_exit).
 v5.8  2026-11-26  OTV5 r166 (PARK.6) — park_stop_level joins WRITERS: EntryEngine._book_fill writes it (PARK's X1 underlying stop level from the signal, index only; no key otherwise).
@@ -71,7 +75,6 @@ _XEN = (TL, "TradeLogger._write_exec_entry")         # r111 (AM.1), from set_ent
 _XEX = (TL, "TradeLogger._write_exec_exit")          # r111 (AM.1), from set_exit_contract
 _LEG = (MAIN, "_execute_condor_leg")                # off: no live credit entry (r88: the TCS removed)
 _ROLL = (CR, "_execute_roll")                       # off: needs condor legs
-_TENT = (CR, "_execute_tent")                       # off: the tent's hedge leg (r106), needs condor legs
 _SUPP = (XE, "ExitEngine._sync_stop_suppression")   # off: needs condor legs
 
 WRITERS = {
@@ -82,8 +85,7 @@ WRITERS = {
     "expiry": _ENTER, "contracts": _ENTER, "entry_premium": _ENTER, "total_cost": _ENTER, "max_loss": _ENTER,
     "stop_premium": _ENTER, "trail_activation": _ENTER, "target_premium": _ENTER, "adx_at_entry": _ENTER,
     "flat_angle_deg": _ENTER, "swept_level_name": _ENTER, "level_strength": _ENTER, "order_id": _ENTER,
-    "paper_trade": _ENTER, "relaxed_entry": _ENTER, "notes": _ENTER, "lower_strike": _TENT,
-    "lower_symbol": _TENT, "orb_range_high": _ENTER,
+    "paper_trade": _ENTER, "relaxed_entry": _ENTER, "notes": _ENTER, "orb_range_high": _ENTER,
     "orb_range_low": _ENTER, "stop_width_pct": _ENTER, "planned_r": _ENTER,
     "tape_vol_at_level": _TAPE, "tape_prints_at_level": _TAPE, "tape_band": _TAPE, "tape_buy_frac_at_level": _TAPE,
     "entry_time": _LOG, "status": _LOG, "lineage": _LOG,
@@ -120,7 +122,8 @@ WRITERS = {
 # r107 (RETIRE.5 follow-up) — HISTORY COLUMNS. The generic butterfly entry (EntryEngine.enter's fly block) is removed, so
 # these columns have no writer any more. They are KEPT (no column is ever dropped): old fly rows carry them and query.py
 # decodes them. W1 counts them as columns; W5 pins that nothing writes them and that the decoder still reads them.
-HISTORY = ("center_strike", "upper_strike", "center_symbol", "upper_symbol", "net_debit", "max_profit")
+HISTORY = ("center_strike", "upper_strike", "center_symbol", "upper_symbol", "net_debit", "max_profit",
+           "lower_strike", "lower_symbol")       # r224 (CND.2): the tent builder, their last writer, is deleted
 
 from database import trade_logger as tl                         # noqa: E402
 
@@ -167,7 +170,8 @@ check("W2 every named writer exists and its own source names its column", not ba
 
 _ee_enter = (_func_src(EE, "EntryEngine.enter") or "") + (_func_src(EE, "EntryEngine._book_fill") or "")
 _q = open(os.path.join(ROOT, "query.py"), encoding="utf-8").read()
-_w5 = [c for c in HISTORY if re.search(r"\b%s\b" % c, _ee_enter)]
+_cr_src = open(os.path.join(ROOT, "strategy", "condor_roll.py"), encoding="utf-8").read()     # r224
+_w5 = [c for c in HISTORY if re.search(r"\b%s\b" % c, _ee_enter) or re.search(r"\b%s\s*=" % c, _cr_src)]
 check("W5 the history columns (the removed fly's) are written by nothing and still decoded by query.py (r107)",
       not _w5 and all(c in _q for c in ("center_strike", "upper_strike", "lower_strike")), "still written: %s" % _w5)
 

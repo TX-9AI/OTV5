@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-tests/check_tent.py  v5.1
+tests/check_tent.py  v5.2
+v5.2  2026-12-26  OTV5 r224 (CND.2) — T4a / T4b RETIRED, NOT WEAKENED: they drove strategy/condor_roll._tent_breached, the
+      uncalled tent BUILDER's breach test, which r224 deletes with check_and_execute_tent / _execute_tent / _tent_close_all
+      (no caller since OTV4TEST r11). The live question they stood near - a breach is a CLOSED 1m bar, never a wick - is
+      pinned for the live path by tests/check_last_closed_bar.py (classify_tested, the roll's wick test). T1-T3 and T5-T8
+      read the tent's routing, its EXIT (exit_engine._evaluate_tent, still called) and the retired vocabulary: unchanged.
 v5.1  2026-11-08  OTV5 r84 (VENV.1) — a bare run (control's /usr/bin/python3 3.14, no pandas) stops with one
       ModuleNotFoundError line naming the venv to use, not a traceback: utils.venv_guard.require_venv before the first
       third-party import. Under the venv nothing changes.
@@ -81,21 +86,12 @@ check("T3b and is the OPPOSITE type", ("put" if side == "call" else "call") == "
 check("T3c longs bracket price (100 and 110 around ~106)",
       hedge_k < 106.0 < long_k)
 
-# ── T4 breach is a CLOSED bar ────────────────────────────────────────────────
-import pandas as pd
-from strategy.condor_roll import _tent_breached
-idx = pd.date_range("2026-08-25 09:40", periods=3, freq="1min")
-legs = [{"option_side": "call", "short_strike": 105.0},
-        {"option_side": "put",  "short_strike": 95.0}]
-wick = pd.DataFrame({"high": [106.0, 108.0, 107.0], "low": [99, 99, 99],
-                     "close": [104.0, 104.5, 107.0]}, index=idx)
-check("T4a a wick above the short is NOT a breach",
-      _tent_breached(wick, legs) is None, "closes 104.0/104.5 read as the closed bar")
-broke = pd.DataFrame({"high": [106.0, 108.0, 107.0], "low": [99, 99, 99],
-                      "close": [104.0, 106.2, 107.0]}, index=idx)
-got = _tent_breached(broke, legs)
-check("T4b a CLOSE beyond the short IS a breach",
-      got is not None and got["option_side"] == "call", str(got))
+# ── T4 RETIRED r224 (CND.2): _tent_breached, the uncalled builder's breach test, is deleted (see v5.2) ───────────
+import strategy.condor_roll as _cr
+check("T4 r224: the uncalled tent builder is gone (check_and_execute_tent, _tent_breached, _tent_close_all, "
+      "_execute_tent, _leg_value)",
+      not any(hasattr(_cr, f) for f in ("check_and_execute_tent", "_tent_breached", "_tent_close_all",
+                                        "_execute_tent", "_leg_value")))
 
 # ── T5/T6/T7 the plan vocabulary is gone ─────────────────────────────────────
 csrc = fns.get("_evaluate_condor_leg", "")

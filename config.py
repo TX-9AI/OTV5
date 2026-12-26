@@ -1,5 +1,6 @@
 """
-config.py  v5.33
+config.py  v5.34
+v5.34  2026-12-26  OTV5 r224 (CND.2) — TENT_ENABLED GOES (OT_TENT_ENABLED is no longer read): its one reader, condor_roll.check_and_execute_tent, is deleted with the rest of the uncalled tent builder. TENT_FLOOR_PCT stays (exit_engine and iron_condor_strategy read it).
 v5.33  2026-11-24  OTV5 r155 (BOXF.2, M4) — PARK_MODE, PARK_ENV_REFUSED AND _pk_raw GO (OT_PARK is no longer read): whether PARK runs on a box is its box flag `park` (utils/box_flags.SCHEMA, default on; deploy/box_flags/<SYM> `park = off` turns it off on that box), read in one place, strategy/plan_state. The operator, 2026-11-24: "Yes" (the design's M4). A stale OT_PARK in a unit is named IGNORED on the [flags] start line (utils/box_flags.REPLACED_ENV, presence only). Every PARK number is unchanged; no new key.
 v5.32  2026-11-22  OTV5 r150 (OGAP.5) — COMMENT ONLY: the OGAP block says OGAP is paper on every box, a live box booking it on the walled paper book (execution/paper_wall); r149's "dormant on a live box" is gone. Every value unchanged; no new key.
 v5.31  2026-11-22  OTV5 r149 (OGAP.4) — OGAP_SYMBOLS GOES: OGAP is asked on every box (the operator, 2026-11-22: "I honestly want it paper Trading on all of them"). Whether it runs is the box flag `ogap` (utils/box_flags.SCHEMA, default on) and the paper/live rule in strategy/plan_state (dormant on a live box); no module reads a symbol list for OGAP. Every OGAP number is unchanged.
@@ -1930,7 +1931,8 @@ CONDOR_LONE_STOP_PCT        = float(os.environ.get("OT_CONDOR_LONE_STOP_PCT", "0
 # plus every roll, minus the hedge debit — and nothing else. No TP, no trail,
 # no nickel: those belong to a vertical that is still collecting decay, and this
 # structure has already been adjusted twice.
-TENT_ENABLED                = os.environ.get("OT_TENT_ENABLED", "1") == "1"
+# r224 (CND.2): TENT_ENABLED (OT_TENT_ENABLED) is deleted with the uncalled tent builder it switched; TENT_FLOOR_PCT
+# stays: exit_engine._evaluate_tent / the condor floor and iron_condor_strategy read it.
 TENT_FLOOR_PCT              = float(os.environ.get("OT_TENT_FLOOR_PCT", "0.15"))
 CONDOR_STOP_LOSS_PCT        = CONDOR_LONE_STOP_PCT   # retired alias — one number
 # ── Condor leg management, v2 (2026-07-23) ────────────────────────────────

@@ -819,7 +819,7 @@ Change these with the most care; a break here reaches everything downstream.
 
 ### `tests/check_condor_mgmt.py`
 - **calls:** `database/trade_logger.py`, `execution/exit_engine.py`, `strategy/__init__.py`, `strategy/condor_roll.py`, `strategy/iron_condor_strategy.py`, `strategy/plan.py`
-- **called by:** (not imported) — referenced in `docs/PLAN_SPEC.md`
+- **called by:** (not imported) — referenced in `docs/BACKLOG.md`, `docs/PLAN_SPEC.md`
 
 ### `tests/check_condor_pairing.py`
 - **calls:** `analysis/condor_trigger_map.py`, `database/trade_logger.py`

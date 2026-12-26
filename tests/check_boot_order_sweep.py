@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_boot_order_sweep.py  v5.1
+tests/check_boot_order_sweep.py  v5.2
+v5.2  2026-12-26  OTV5 r224 (CND.2) — S13 RETIRED, NOT WEAKENED: it drove strategy/condor_roll._execute_tent, the uncalled tent
+      builder r224 deletes (no caller since OTV4TEST r11). The guard rule it pinned for the tent - an adjustment that posts an
+      OPEN asks order_guard.clear_to_post first, whole or none - is still pinned on the one live adjustment, the roll (S12,
+      unchanged). S13 now asserts the builder is gone, so no unguarded copy can come back unseen.
 v5.1  2026-11-14  OTV5 r118 (HYG.23) — S3 RE-POINTED (WA 38.4): order_guard._kept_order_ids no longer reads the standing-offer
       store (execution/resting_orders.py is deleted, no writer since r76), so S3 keeps an open row's two exit order ids (X1, X0)
       and cancels the stranger (Z9). S6 unchanged.
@@ -35,8 +39,7 @@ v1.0  2026-10-20  r495 / B4 — A RESTART CANCELS ITS INSTRUMENT'S LEFTOVER WORK
       re-cancelled and the book is not clean while it is there
   S11 a leftover that FILLED is paged by id; reconcile OFF blocks, reconcile ON clean
   S12 the REAL condor roll, guard blocked: nothing is closed or posted (whole or none)
-  S13 the REAL condor tent, guard blocked: HOLD — nothing is closed, no hedge is
-      bought, it retries next tick (operator 10-20: "A. Hold")
+  S13 (r224) the uncalled tent builder is gone (it was: the REAL tent, guard blocked, HOLD)
 
 Run:  python3 tests/check_boot_order_sweep.py   (exit 0 green, 1 red)
 """
@@ -361,19 +364,9 @@ def _condor(G):
         except TypeError:
             G.reset()
         calls.clear()
-        winner = {"trade_id": "W", "contracts": 1, "credit_received": 1.0}
-        keep = {"trade_id": "K", "contracts": 1, "credit_received": 1.0}
-        real_lv = CR._leg_value
-        CR._leg_value = lambda leg, chain: 0.10
-        try:
-            try:
-                CR._execute_tent(_PM(), winner, keep, object(), 0.20, 1.0, state, None)
-            except Exception as exc:                                  # noqa: BLE001
-                calls.append(("raised", type(exc).__name__))
-        finally:
-            CR._leg_value = real_lv
-        check("S13 the REAL tent, guard blocked: HOLD - nothing closed, no hedge bought",
-              calls == [], f"calls={calls}")
+        # r224 (CND.2): the tent builder is deleted; S13 pins its absence (the roll above keeps the guard rule)
+        check("S13 r224: the uncalled tent builder is gone (no unguarded adjustment can come back unseen)",
+              not hasattr(CR, "_execute_tent") and not hasattr(CR, "check_and_execute_tent"))
     finally:
         XE.get_exit_engine, TC.get_session, TC.get_account = real
 
