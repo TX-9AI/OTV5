@@ -1,6 +1,15 @@
 #!/usr/bin/env python3
 """
-tests/excursions.py  v5.1
+tests/excursions.py  v5.2
+v5.2  2026-12-26  OTV5 r226 (S3.4; the operator 2026-12-26 "yes": retire the v3 trail and floor verdicts, keep the measurement) —
+      THE REPORT IS THE MEASUREMENT AND NOTHING ELSE: MFE / MAE in position dollars (from mfe_premium / mae_premium) AND,
+      new, the bars to each (mfe_bars / mae_bars): per bucket the median bars to the peak and to the trough (medMFEb /
+      medMAEb), per row MFEb / MAEb. A row whose bar columns are absent is not counted in the bar medians and prints "—"
+      (never 0: the UNMEASURED rule, WA 31). THE v3 VERDICTS ARE RETIRED: S3.4's interpretive layer - TRAIL_FLAVORS (five
+      of nine trail reasons long gone), FLOOR_REASON_PREFIXES ("max_loss_floor" gone) and the LEASH / FLOOR verdicts that
+      scored v4 trades against v3 categories - lived in otv4's bundle-sourced excursion report, and r79's port of this
+      file carried none of it; tests/check_excursions_report C8 now pins that no verdict vocabulary comes back. Whether a
+      stop or trail would have done better is tests/stop_sweep.py's question (menu 54), with honest bounds.
 v5.1  2026-12-14  OTV5 r199 (GATE.12; REC-20261127-5, the GATE.11 findings; the operator 2026-12-09 "yes") — key_of(by="exit") is
       trade_report.norm_reason (was the raw reason's first 38 characters, one key per pnl= value).
 v5.0  2026-11-08  OTV5 r79 (RSUITE.1) — PORTED FROM THE FROZEN otv4 TREE. dtp's R SUITE menu (`_r_tool`) ran all
@@ -84,7 +93,7 @@ def measure(rows: list, by: str) -> dict:
     for r in rows:
         k = key_of(r, by)
         b = out.setdefault(k, {"n": 0, "unmeasured": 0, "mfe": [], "mae": [],
-                               "never_fav": 0, "pnl": 0.0})
+                               "mfe_bars": [], "mae_bars": [], "never_fav": 0, "pnl": 0.0})
         b["n"] += 1
         b["pnl"] += _f(r.get("pnl_usd")) or 0.0
         mfe, mae = position_dollars(r)
@@ -97,7 +106,21 @@ def measure(rows: list, by: str) -> dict:
                 b["never_fav"] += 1
         if mae is not None:
             b["mae"].append(mae)
+        for col in ("mfe_bars", "mae_bars"):                   # r226 (S3.4): bars to the peak / trough, absent != 0
+            v = _bars(r.get(col))
+            if v is not None:
+                b[col].append(v)
     return out
+
+
+def _bars(v):
+    """r226 - a bar count, or None when absent / unreadable (never 0 for missing)."""
+    f = _f(v)
+    return None if f is None or f < 0 else f
+
+
+def _fb(v):
+    return ("%.0f" % v) if v is not None else "—"
 
 
 def render(buckets: dict, label: str) -> None:
@@ -105,8 +128,8 @@ def render(buckets: dict, label: str) -> None:
     print(f"  EXCURSIONS — MFE / MAE in position dollars, by {label}")
     print("=" * 70)
     print(f"  {'bucket':<26} {'n':>3} {'medMFE':>8} {'maxMFE':>8} "
-          f"{'medMAE':>8} {'nvrFav':>6} {'unmeas':>6}")
-    print("  " + "-" * 66)
+          f"{'medMAE':>8} {'MFEb':>5} {'MAEb':>5} {'nvrFav':>6} {'unmeas':>6}")
+    print("  " + "-" * 78)
     for k in sorted(buckets, key=lambda x: -buckets[x]["n"]):
         b = buckets[k]
         mm = _median(b["mfe"])
@@ -116,6 +139,7 @@ def render(buckets: dict, label: str) -> None:
               f"{('$%.0f' % mm) if mm is not None else '—':>8} "
               f"{('$%.0f' % mx) if mx is not None else '—':>8} "
               f"{('$%.0f' % ma) if ma is not None else '—':>8} "
+              f"{_fb(_median(b['mfe_bars'])):>5} {_fb(_median(b['mae_bars'])):>5} "
               f"{b['never_fav']:>6} {b['unmeasured']:>6}")
     tot_un = sum(b["unmeasured"] for b in buckets.values())
     tot_n = sum(b["n"] for b in buckets.values())
@@ -127,14 +151,15 @@ def render(buckets: dict, label: str) -> None:
               "MFE/MAE figure above.")
     else:
         print(f"  every one of {tot_n} row(s) carried excursion telemetry.")
+    print("  MFEb / MAEb: median 1m bars from entry to the peak / the trough (rows without the bar columns not counted).")
     print("  ⚠️ Descriptive. Nothing here sizes or gates anything (WA §31).")
 
 
 def render_rows(rows: list) -> None:
     """One line per trade, phone width — the raw values, no aggregation."""
     print()
-    print(f"  {'symbol':<7}{'side':<5}{'MFE$':>9}{'MAE$':>9}{'pnl$':>9}")
-    print("  " + "-" * 39)
+    print(f"  {'symbol':<7}{'side':<5}{'MFE$':>9}{'MAE$':>9}{'MFEb':>5}{'MAEb':>5}{'pnl$':>9}")
+    print("  " + "-" * 49)
     for r in sorted(rows, key=lambda x: str(x.get("entry_time") or "")):
         mfe, mae = position_dollars(r)
         p = _f(r.get("pnl_usd"))
@@ -142,6 +167,7 @@ def render_rows(rows: list) -> None:
               f"{(r.get('option_side') or '?').lower()[:4]:<5}"
               f"{('%.0f' % mfe) if mfe is not None else '—':>9}"
               f"{('%.0f' % mae) if mae is not None else '—':>9}"
+              f"{_fb(_bars(r.get('mfe_bars'))):>5}{_fb(_bars(r.get('mae_bars'))):>5}"
               f"{('%.0f' % p) if p is not None else '—':>9}")
 
 
