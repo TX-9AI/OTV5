@@ -1,5 +1,6 @@
 # WORKING_AGREEMENT.md — how we operate (read this first, every new thread)
 
+**`WORKING_AGREEMENT.md` v5.6 · 2026-12-26 · OTV5 r225 (DOC.39) — the menu reference: item 25 (bake only) is NOT RTH-safe any more: since dtp r621 (DEPLOY.1) `wake_and_bake.py --bake-only` is refused from the 09:15 wake to the close on a trading day (13:00 on a half day) unless the invocation carries `--live-fault "<reason>"`, which is logged. Facts only.**
 **`WORKING_AGREEMENT.md` v5.5 · 2026-12-14 · OTV5 r199 (ORB.11; REC-20261128-2, the CTL-0005 review Q13) — §3: the box is started at 09:15 ET on trading days by control's `dtp-morning.timer`, not at 08:00 by an EventBridge schedule (the OTV4TEST reference box). Facts only.**
 **`WORKING_AGREEMENT.md` v5.4 · 2026-12-13 · OTV5 r197 (HYG.2) — the mainline-history docs ROADMAP.md, INHERITED_FINDINGS.md and VISION.md are removed (REC-20261207-3, approved 2026-12-08); HANDOFF.md is KEPT: it is the box agent's standing brief (tools/claude_boot.py DEFAULT_BRIEF, tests/check_boot_brief B6), not mainline history. Code comments that cite the removed docs point at git history (`git show 4936935:docs/<name>.md`).**
 **`WORKING_AGREEMENT.md` v5.3 · 2026-11-14 · OTV5 r109 (the Saturday brief 2026-11-14 §4, item 13) — the lander sketch's 09-13 correction gets a note: on OTV5 the ledger is `docs/GENESIS.md`; the GENESIS-TEST sentence is OTV4TEST history. See the CHANGELOG at the foot.**
@@ -377,7 +378,8 @@ re-read the menu if unsure):
 - **Debug/logs (remote):** 18 service status (bot+candle-feed) · 19 journal tail ·
   20 feed health (store freshness) · 21 bot log tail
 - **Maintenance (wake_and_bake):** 22 dry-run · 23 FULL (wake→bake→restart→STOP) ·
-  24 wake · 25 bake only (sync, no restart — RTH-safe) · 26 leave on · 27 EMERGENCY STOP
+  24 wake · 25 bake only (sync, no restart; refused 09:15 to the close on a trading day since dtp r621
+  unless `--live-fault "<reason>"`, logged) · 26 leave on · 27 EMERGENCY STOP
 - **Repoint (migrate fleet→new repo):** 28 check · 29 full · 30 full+wake · 31 no
   restart · 32 scoped · 33 mock preview
 - **Snapshot & tests:** 34 snapshot dir→repo-ready tarball · 35 test selection (mock) ·
@@ -1992,6 +1994,8 @@ r0. Everything it inherited carries the predecessor's own history, and that hist
 ---
 
 ## CHANGELOG
+
+**v5.6 — 2026-12-26 — OTV5 r225 — THE MENU REFERENCE NO LONGER CALLS BAKE-ONLY RTH-SAFE (DOC.39).** dtp r621 (DEPLOY.1, deploy_window.py) refuses `wake_and_bake.py --bake-only` (and `full`) from the 09:15 wake to the close on a trading day (13:00 on a half day) unless `--live-fault "<reason>"` is given; item 25's text said "RTH-safe". Facts only, no rule changed here.
 
 **v5.3 — 2026-11-14 — OTV5 r109 — THE LANDER SKETCH NAMES OTV5'S LEDGER.** The 09-13 correction under the lander sketch said "this fork passes `docs/GENESIS-TEST.md`"; OTV5 has `docs/GENESIS.md` only. A note says so; the OTV4TEST sentence stays as history (the Saturday brief 2026-11-14 section 4 item 13).
 
