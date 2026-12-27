@@ -1,5 +1,13 @@
 """
-main.py  v5.66
+main.py  v5.67
+v5.67  2026-12-27  OTV5 r230 (ERC.3; REC-20261128-12 F3, the FABLE audit 2026-11-15 FA.8) — A LIVE POSITION STILL OPEN
+      AT THE BELL KEEPS BEING CLOSED UNTIL 16:15 ON AN INDEX / ETF BOX. The observing branch (not is_rth) went dormant at
+      16:00, so a close rejected or unfilled in 15:55-16:00, or a restart across the bell, left an in-the-money 0DTE long
+      to be exercised into shares overnight. NEW _after_bell_close_pass(state, pos_mgr), first in the observing branch:
+      on a LIVE box (paper never) with a position open, while utils.time_utils.after_bell_close_open(instrument) (SPX
+      SPXW XSP NDX QQQ SPY IWM, the bell to 16:15; 13:00-13:15 on a half day), it runs handle_hard_close (flatten_all
+      past the cross: the same close, its one page per episode) every POLL_INTERVAL_SECONDS and says so once per
+      episode; anything else returns False at once and the branch runs exactly as before. Never raises.
 v5.66  2026-12-27  OTV5 r228 (BAL.1; REC-20261226-1) — A LIVE BOX PROVES THE ACCOUNT'S CASH MOVED ONLY BY TRADING (the
       operator's concern: funds used to buy crypto and moved off the exchange). NEW _balance_start(state): main() calls
       it on a LIVE box right after the startup reconcile (the 09:15 wake and every restart): utils/balance_continuity
@@ -5339,6 +5347,36 @@ def _balance_start(state) -> None:
         logger.error("[balance-continuity] START skipped (%s)", type(exc).__name__)
 
 
+_AFTER_BELL = {"said": None}
+
+
+def _after_bell_close_pass(state, pos_mgr, now=None) -> bool:
+    """r230 (ERC.3) — after the bell, a LIVE box still holding a position keeps closing it while its options can trade.
+    True = this tick ran handle_hard_close (the caller sleeps one poll and starts the next tick); False = nothing to do
+    (paper, flat, not an AFTER_BELL_CLOSE_SYMBOLS instrument, or outside the bell..16:15 window) and the observing
+    branch runs as before. One WARNING line per episode (an ET day). Never raises."""
+    try:
+        if getattr(state, "paper_trading", True):
+            return False
+        from utils.time_utils import after_bell_close_open as _abo
+        inst = os.environ.get("OT_INSTRUMENT", INSTRUMENT)
+        n = now or now_et()
+        if not _abo(inst, n):
+            return False
+        if not pos_mgr.has_open_position():
+            return False
+        day = n.strftime("%Y-%m-%d")
+        if _AFTER_BELL["said"] != day:
+            _AFTER_BELL["said"] = day
+            logger.warning("[eod] AFTER THE BELL: %d live position(s) still open on %s - the close keeps trying until "
+                           "the options stop trading (16:15 ET; ERC.3)", len(pos_mgr.get_open_records()), inst)
+        handle_hard_close(state)
+        return True
+    except Exception as exc:                                    # noqa: BLE001
+        logger.error("[eod] after-the-bell close pass failed: %s: %s", type(exc).__name__, exc)
+        return False
+
+
 def _balance_close_pass(state) -> None:
     """r228 (BAL.1) — the observing branch: a LIVE box's close read and EOD verdict, once a day after the bell
     (utils/balance_continuity.pass_). Never raises; paper: nothing."""
@@ -6752,6 +6790,10 @@ def main_loop(state: BotState):
             # faults (the 08-01 warnings-are-RTH-only rule), and an observation
             # failure must never keep a box from opening for business.
             if not is_rth():
+                # r230 (ERC.3): a LIVE position still open after the bell keeps being closed until 16:15 (index / ETF)
+                if _after_bell_close_pass(state, pos_mgr):
+                    time.sleep(POLL_INTERVAL_SECONDS)
+                    continue
                 if state.session_reset_done:
                     # Day ended — reset flag so it fires again tomorrow
                     state.session_reset_done = False

@@ -1,6 +1,20 @@
 #!/usr/bin/env python3
 """
-tools/emergency_watchdog.py  v5.0 — THE OUT-OF-PROCESS EMERGENCY WATCHDOG.
+tools/emergency_watchdog.py  v5.1 — THE OUT-OF-PROCESS EMERGENCY WATCHDOG.
+v5.1  2026-12-27  OTV5 r230 (WDOG.4 + ERC.3; REC-20261128-12 F0 + F3, approved to build with F3 + F0 first) — TWO
+      GAPS FOR A LIVE (CASH) BOX. (F0) A HUNG BOT WITH A CASH POSITION OPEN PAGES IN RTH, NOT AT 15:50. Before 15:50 the
+      watchdog said nothing, so a bot alive but stuck (service active, heartbeat stale) with an open cash Runaway got no
+      page until the 15:50 close; nothing else sees it (the bot cannot page about itself; control's checks follow the
+      alert stream and the 09:27 start, not the main loop). Now, on a LIVE box only, the heartbeat stale (or missing)
+      with the service active on two consecutive minutes before 15:50 with a live position open -> ONE page per
+      episode ("LIVE BOT STUCK", direct, from this watchdog's own sender), re-armed only when the bot is healthy again;
+      no stop, no close (the 15:50 rule is unchanged). A service that is down is NOT paged here: the bot's STOPPED page
+      and its restart's startup page already say it (the 2026-09-27 ruling: no duplicate of the bot's own alerts). A
+      paper box is silent before 15:50 exactly as before. (F3) On a LIVE box whose options trade past the bell
+      (utils.time_utils.AFTER_BELL_CLOSE_SYMBOLS: SPX SPXW XSP NDX QQQ SPY IWM) the emergency close may start and keeps
+      flattening until AFTER_BELL_CLOSE_END (16:15; 13:15 on a half day) instead of 16:00, so a hang after ~15:56 is
+      still closed (the audit's R4-e). Every close loop ends within LOOP_MAX_S (1080 s, inside the unit's 1200 s
+      TimeoutStartSec) so its one page is always sent. Paper boxes and single stocks: the 16:00 end as before.
 v5.0  2026-10-25  OTV5 r7 (SPLIT.1) — HEADER RESET AT THE LINEAGE SPLIT. Every entry below this line is the predecessor's history (cited by its own prefix); from here each change to this file counts v5.1, v5.2, ...
 
 v1.2  2026-10-11  OTV4TEST r268 (DEP.12, mirror of otv4 r478) — HALF DAYS. WINDOW's end, CLOSE_AT and CLOSE_END move to
@@ -32,7 +46,8 @@ THE RULE, EVERY MINUTE ON A TRADING DAY 09:30-16:05 ET:
              touched at the top of every main-loop pass) is <= 180s old — or the
              process started < 300s ago (a boot is not a hang).
   Before 15:50 it WATCHES AND SAYS NOTHING (the ruling: no duplicate of the
-  bot's own alerts). From 15:50 to 16:00, unhealthy on two consecutive
+  bot's own alerts) - except, since r230, ONE page per episode when a LIVE bot
+  is alive but stuck (heartbeat stale, service active) with a cash position. From 15:50 to 16:00, unhealthy on two consecutive
   minutes with a position open: THE EMERGENCY CLOSE, once a day —
     1. STOP the bot HARD (SIGKILL, then `systemctl stop` inside the 30s restart
        delay so systemd does not bring it back). Hard, because the bot's
@@ -98,6 +113,7 @@ WINDOW = (dt.time(9, 30), dt.time(16, 5))
 CLOSE_AT = dt.time(15, 50)
 CLOSE_END = dt.time(16, 0)
 PASS_S = 15            # one flatten pass per tick, as the bot does
+LOOP_MAX_S = 1080      # r230: a close loop ends inside the unit's TimeoutStartSec (1200 s), so its page is always sent
 LIVE_STATES = {"Received", "Routed", "In Flight", "Live", "Contingent"}
 _TG_KEYS = ("TELEGRAM_TOKEN", "TELEGRAM_CHAT_ID")
 
@@ -299,6 +315,26 @@ def _at(t: dt.time, now: dt.datetime) -> dt.time:
     return dt.time(m // 60, m % 60)
 
 
+def _close_end(now: dt.datetime, live: bool) -> dt.time:
+    """r230 (ERC.3) — when the emergency close stops trying: the bell (16:00), or AFTER_BELL_CLOSE_END (16:15) on a
+    LIVE box whose options trade past the bell. Both moved to the day's bell. Fails toward the bell."""
+    end = CLOSE_END
+    if live:
+        try:
+            from utils.time_utils import AFTER_BELL_CLOSE_END, AFTER_BELL_CLOSE_SYMBOLS
+            if os.environ.get("OT_INSTRUMENT", "").strip().upper().lstrip("$") in AFTER_BELL_CLOSE_SYMBOLS:
+                end = AFTER_BELL_CLOSE_END
+        except Exception:                                         # noqa: BLE001
+            end = CLOSE_END
+    return _at(end, now)
+
+
+def _stuck(why: str) -> bool:
+    """r230 (WDOG.4) — the service is active and its heartbeat is stale or missing: alive but stuck (health()'s two
+    answers that follow an active service past its boot grace). A down service is not this."""
+    return why.startswith("heartbeat") or why == "no heartbeat file"
+
+
 def run_once(w) -> str:
     """One timer firing. Returns a one-word verdict for the log and the gate.
     ⚠️ PAGES ONLY FROM emergency_close, ONCE PER EVENT (the ruling)."""
@@ -317,18 +353,30 @@ def run_once(w) -> str:
         opened = []
     if ok or not opened:
         st.pop("unhealthy_since", None)
+        st.pop("stuck_paged", None)             # r230: the episode is over; the next stuck episode pages again
         w.save_state(st)
         return "ok" if ok else "flat"
 
     first = st.setdefault("unhealthy_since", now.isoformat())
     seen_twice = first != now.isoformat()
     _log(f"UNHEALTHY ({why}) with {len(opened)} open: {', '.join(opened)}")
-    if (seen_twice and _at(CLOSE_AT, now) <= now.time() < _at(CLOSE_END, now)
+    live = not w.paper()
+    if (seen_twice and _at(CLOSE_AT, now) <= now.time() < _close_end(now, live)
             and not st.get("closed")):
         st["closed"] = True                     # once a day, whatever happens next
         w.save_state(st)
         return emergency_close(w, os.environ.get("OT_INSTRUMENT", "?"),
                                "PAPER" if w.paper() else "LIVE", opened, why)
+    # r230 (WDOG.4): a LIVE bot alive but stuck before 15:50 with a cash position open -> ONE page per episode
+    if (seen_twice and live and now.time() < _at(CLOSE_AT, now) and _stuck(why)
+            and not st.get("stuck_paged")):
+        st["stuck_paged"] = True
+        w.save_state(st)
+        w.page(f"\U0001F6A8 {os.environ.get('OT_INSTRUMENT', '?')} LIVE BOT STUCK - {why} at {now:%H:%M} ET with "
+               f"{len(opened)} cash position(s) open: {', '.join(opened)}. Nothing is managing them. "
+               f"GO TO TASTYTRADE NOW and check the box; if it is still stuck at "
+               f"{_at(CLOSE_AT, now):%H:%M} this watchdog stops it and closes them.")
+        return "stuck_paged"
     w.save_state(st)
     return "unhealthy" if seen_twice else "watching"
 
@@ -347,13 +395,15 @@ def emergency_close(w, inst: str, mode: str, opened: list, why: str) -> str:
         except Exception as exc:                                  # noqa: BLE001
             notes.append(f"cancelling working orders FAILED ({type(exc).__name__}) - check the order book")
     left = list(opened)
+    t0 = w.now()
     while True:
         try:
             left = w.flatten_pass()
         except Exception as exc:                                  # noqa: BLE001
             _log(f"flatten pass raised {type(exc).__name__}: {exc}")
         _n = w.now()
-        if not left or _n.time() >= _at(CLOSE_END, _n):
+        if (not left or _n.time() >= _close_end(_n, mode == "LIVE")
+                or (_n - t0).total_seconds() >= LOOP_MAX_S):          # r230: the page is always sent
             break
         w.sleep(PASS_S)
     try:

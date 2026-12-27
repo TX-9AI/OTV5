@@ -1,5 +1,13 @@
 """
-utils/time_utils.py  v5.7
+utils/time_utils.py  v5.8
+v5.8  2026-12-27  OTV5 r230 (ERC.3 + WDOG.4; REC-20261128-12 F3, the FABLE audit 2026-11-15 FA.8) — AFTER THE BELL A LIVE
+      CLOSE KEEPS TRYING WHILE THE INSTRUMENT'S OPTIONS CAN STILL TRADE. NEW AFTER_BELL_CLOSE_SYMBOLS (the index / ETF
+      underlyings whose options the audit found trading to 16:15: SPX SPXW XSP NDX QQQ SPY IWM; a single stock's
+      options stop at the bell, so nothing changes there), AFTER_BELL_CLOSE_END (16:15, close-anchored: 13:15 on a
+      13:00 day) and NEW after_bell_close_open(instrument, now): a trading day, at or after the day's bell and before
+      AFTER_BELL_CLOSE_END, for one of those symbols. Read by main's observing branch (_after_bell_close_pass: a LIVE
+      box still holding a position keeps running handle_hard_close) and by tools/emergency_watchdog. Constants of the
+      rule, no env or config key. Every other answer of this module unchanged.
 v5.7  2026-12-26  OTV5 r227 (HALF.2; study L-123 PASS, HALFDAY_RUNAWAY_NOON_L123_20261224; the operator 2026-12-26 "yes") —
       ON A 13:00 HALF DAY RUNAWAY MAY OPEN AND EVERY POSITION IS FLATTENED AT 12:00:00 ET. HALF_DAY_ENTRY_SETUPS
       (RunawayContinuation) are the setups a half day opens, under their normal rules (Runaway's window still ends 10:30);
@@ -338,6 +346,29 @@ try:
     FLATTEN_WINDOW_OPEN = dtime(*_FWO)
 except Exception:
     FLATTEN_WINDOW_OPEN = HARD_CLOSE
+
+
+# r230 (ERC.3) — AFTER THE BELL: the underlyings whose options can still trade to 16:15 (the FABLE audit 2026-11-15
+# FA.8: "QQQ/SPX options trade until 16:15"). A LIVE position still open at the bell (a close rejected or unfilled in
+# 15:55-16:00, a restart across the bell) keeps being closed until then, so an in-the-money 0DTE long is not left to
+# be exercised overnight. A single stock's options stop at the bell: not listed, nothing changes. Rule constants.
+AFTER_BELL_CLOSE_SYMBOLS = ("SPX", "SPXW", "XSP", "NDX", "QQQ", "SPY", "IWM")
+AFTER_BELL_CLOSE_END = dtime(16, 15)
+
+
+def after_bell_close_open(instrument: str, now: Optional[datetime] = None) -> bool:
+    """r230 (ERC.3) — True on a trading day from the day's bell (16:00; 13:00 on a half day) to AFTER_BELL_CLOSE_END
+    (16:15; 13:15) when `instrument` is one of AFTER_BELL_CLOSE_SYMBOLS. False otherwise, and on any error."""
+    try:
+        now = now or now_et()
+        if str(instrument or "").strip().upper().lstrip("$") not in AFTER_BELL_CLOSE_SYMBOLS:
+            return False
+        if not market_calendar.is_trading_day(now.date()):
+            return False
+        t = now.time()
+        return close_anchored(RTH_CLOSE, now) <= t < close_anchored(AFTER_BELL_CLOSE_END, now)
+    except Exception:                                          # noqa: BLE001
+        return False
 
 
 # r227 (HALF.2) — the setups a 13:00 half day opens (under their normal rules), and the half-day flatten. Constants of
