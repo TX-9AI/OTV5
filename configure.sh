@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # ==========================================================================
-# configure.sh  v5.11
+# configure.sh  v5.12
+# v5.12 2026-12-27  OTV5 r235 (REC-20261128-22) — ITEM 3 (PAPER / LIVE) REFUSES WHILE trades.db HOLDS AN OPEN ROW: before any
+#       prompt, write or move, mode_switch_blocked counts status='open' rows (any mode) in $BOT_DIR/trades.db, read-only
+#       through $BOT_PY; one or more, or a trades.db that cannot be read, prints one line naming the count and changes
+#       nothing (unit, daemon and trades.db untouched). An absent trades.db (fresh box) switches as before. The archive
+#       comment is corrected: a moved open row is never closed and nothing reads the archive. No new item, key or knob.
 # v5.11 2026-11-22  OTV5 r151 (CAP.11) — TEXT ONLY: item 6's screen says that on a PAPER box the cap is record only (it notes
 #       when the breaker would have popped and paper keeps trading); a live box halts new entries as before. The key
 #       (OT_DAILY_LOSS_LIMIT), the item number, the handler and what it writes are unchanged.
@@ -389,10 +394,14 @@ reload_daemon() {
 }
 
 # v2.0 (audit defect Q): archive the trade DB on EVERY mode switch so paper and
-# live histories never share a file. mv on the same filesystem keeps the inode,
-# so a still-running bot finishes its session writing into the archive; the
-# restarted bot creates a fresh trades.db in the new mode. WAL sidecars move
-# with the DB so no unflushed rows are lost.
+# live histories never share a file; the restarted bot creates a fresh trades.db
+# in the new mode. WAL sidecars move with the DB so no unflushed rows are lost.
+# r235 (REC-20261128-22): NOTHING READS THE ARCHIVE. mv keeps the inode, so a
+# still-running bot goes on writing into the archived file: an OPEN row moved
+# there is never closed and is missing from every report (the old comment called
+# this "finishes its session", which strands the trade). change_mode therefore
+# refuses (mode_switch_blocked) while trades.db holds a status='open' row or
+# cannot be read; only a closed-only or absent trades.db is archived.
 archive_trades_db() {
     local from_mode="$1"   # outgoing mode: "paper" or "live"
     local db="$BOT_DIR/trades.db"
@@ -412,6 +421,31 @@ archive_trades_db() {
 
 bot_is_running() {
     systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null
+}
+
+# r235 (REC-20261128-22) — the mode switch refuses while trades.db holds an
+# open row (any mode), or exists but cannot be read (no python, locked, corrupt,
+# no trades table). Same path archive_trades_db moves; read-only, through the
+# bot's own python ($BOT_PY, stdlib sqlite3). Absent trades.db = a fresh box:
+# not blocked. Prints the one-line refusal and returns 0 when blocked.
+mode_switch_blocked() {
+    local db="$BOT_DIR/trades.db"
+    [[ -f "$db" ]] || return 1
+    local n
+    n=$("$BOT_PY" -c '
+import sqlite3, sys
+c = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True, timeout=2)
+print(c.execute("SELECT COUNT(*) FROM trades WHERE status=?", ("open",)).fetchone()[0])
+' "$db" 2>/dev/null)
+    if [[ ! "$n" =~ ^[0-9]+$ ]]; then
+        print_warn "Mode NOT changed: trades.db cannot be read, so an open trade cannot be ruled out. Nothing was changed."
+        return 0
+    fi
+    if (( n > 0 )); then
+        print_warn "Mode NOT changed: trades.db holds ${n} open trade(s); close them first (an open row would be stranded in the archive). Nothing was changed."
+        return 0
+    fi
+    return 1
 }
 
 # ──────────────────────────────────────────────────────────────
@@ -769,6 +803,9 @@ change_mode() {
     local current
     current=$(get_env "OT_PAPER_TRADING")
     echo ""
+    if mode_switch_blocked; then
+        return
+    fi
     if [[ "$current" == "False" ]]; then
         echo -e "  Current mode: ${RED}${BOLD}🔴 LIVE${RESET}"
         echo ""
