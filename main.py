@@ -1,5 +1,13 @@
 """
-main.py  v5.67
+main.py  v5.68
+v5.68  2026-12-27  OTV5 r233 (BLIND.4; REC-20261203-12, INCIDENT BLIND_20261203; alert only) — "SIGHT RESTORED" IS SENT ONLY
+      WHEN A FRESH 1m BAR IS ACTUALLY READ. 12-03 NFLX / SPX were blind 09:37-15:45 and got "Sight restored" at 15:45:
+      the hard-close branch reads no bars (or, flat, clears what its observation pass recorded: r197), so the next
+      _check_blindness handed the latch no evidence and the latch took "nothing recorded" for "seeing". Now, while the
+      latch holds an ALERTED episode, a tick with no blindness record AND no fresh 1m read (data/market_data.take_sight)
+      is not evidence either way: the latch is not updated (no RECOVERED, no all-clear), the episode stays open and its
+      re-raises continue (r176). A tick that reads a fresh 1m bar ends it exactly as before. Before an alert nothing
+      changes (the latch's pre-alert count resets on a quiet tick as it did). Alert only: no order, exit or broker call.
 v5.67  2026-12-27  OTV5 r230 (ERC.3; REC-20261128-12 F3, the FABLE audit 2026-11-15 FA.8) — A LIVE POSITION STILL OPEN
       AT THE BELL KEEPS BEING CLOSED UNTIL 16:15 ON AN INDEX / ETF BOX. The observing branch (not is_rth) went dormant at
       16:00, so a close rejected or unfilled in 15:55-16:00, or a restart across the bell, left an in-the-money 0DTE long
@@ -2031,7 +2039,7 @@ from execution import order_router as _router                        # r161 (LAN
 from database.trade_logger import get_trade_logger
 from utils.blindness_latch import BlindnessLatch, ALERT as _BLIND_ALERT, \
     RECOVERED as _BLIND_RECOVERED
-from data.market_data import last_blindness, clear_blindness
+from data.market_data import last_blindness, clear_blindness, take_sight   # r233 (BLIND.4): take_sight
 from utils import blind_reacquire as _blind_reacq     # r146 (BLND.1): the reacquire hold after a blind episode
 from notifications.alert_manager import get_alert_manager
 
@@ -6473,7 +6481,17 @@ def _check_blindness(state: BotState):
     not the current state — by the time the latch trips, a feed that reconnected
     mid-outage would otherwise report healthy fields alongside the alert.
     """
-    verdict = state.blind_latch.update(last_blindness())
+    _rec = last_blindness()
+    _saw = take_sight()        # r233 (BLIND.4): did the last tick READ a fresh 1m bar?
+    if _rec is None and not _saw and getattr(state.blind_latch, "is_alerted", False):
+        # r233: nothing recorded and nothing read is no evidence - an alerted episode stays open (no false all-clear)
+        verdict = None
+        if not getattr(state, "blind_noread_said", False):
+            state.blind_noread_said = True
+            logger.info("[blind] no 1m bar read this tick - the open blind episode stays open until one is read fresh")
+    else:
+        verdict = state.blind_latch.update(_rec)
+        state.blind_noread_said = False
     clear_blindness()          # this tick's fetches record fresh evidence
 
     if verdict == _BLIND_ALERT:

@@ -1,5 +1,9 @@
 """
-data/market_data.py  v5.2
+data/market_data.py  v5.3
+v5.3  2026-12-27  OTV5 r233 (BLIND.4; REC-20261203-12, INCIDENT BLIND_20261203; alert only) — "SIGHT RESTORED" NEEDS A FRESH
+      1m BAR. NEW _last_sight / take_sight(): fetch_candles notes the moment it returns a 1m frame in RTH whose newest bar
+      is inside its stale limit with nothing recorded (the one proof the bot can see); main._check_blindness takes it
+      once per tick. Nothing else read here changes: every frame, record and refusal is as before.
 v5.2  2026-12-16  OTV5 r204 (BLIND.3; alert only; REC-20261216-6) — A QUIET FIRST MINUTE IS NOT BLINDNESS. BARS_STALE is
       not recorded on a symbol in RTH until the session's first valid trade has reached the store (a 1m bar of this
       symbol stamped at or after today's SESSION_OPEN_HM, poison-filtered like every read), for at most
@@ -196,6 +200,17 @@ def last_blindness() -> Optional[Dict]:
     return _last_blind
 
 
+_last_sight: Optional[float] = None    # r233 (BLIND.4): the last fresh RTH 1m read, epoch s (None = none since taken)
+
+
+def take_sight() -> bool:
+    """r233 (BLIND.4) — True once if a fresh 1m bar was read in RTH since the last call (fetch_candles' clean 1m
+    return), then forgotten. The blindness latch may only call a blind episode over on such a read."""
+    global _last_sight
+    saw, _last_sight = _last_sight is not None, None
+    return saw
+
+
 def clear_blindness():
     """Called once the bot is seeing again, so a recovery notice can be sent."""
     global _last_blind
@@ -362,6 +377,9 @@ def fetch_candles(symbol: str, timeframe: str, count: int) -> Optional[pd.DataFr
                              bars=len(df), refused=BLIND_REFUSE)
             if BLIND_REFUSE:
                 return None
+        elif timeframe == "1m":
+            global _last_sight
+            _last_sight = _time.time()      # r233 (BLIND.4): a fresh 1m bar was READ - the proof "sight restored" needs
 
     logger.debug(f"{symbol} {timeframe}: {len(df)} candles via feed store")
     return df

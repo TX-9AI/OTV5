@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_blind_live_critical.py  v5.0
+tests/check_blind_live_critical.py  v5.1
+v5.1  2026-12-27  OTV5 r233 (BLIND.4) — B3 RE-PINNED, NOT WEAKENED: since r233 a blind episode ends only on a tick that READ a
+      fresh 1m bar (data/market_data.take_sight). The fixture's recovery window is a window of fresh reads, so drive()
+      now also stubs main.take_sight (True exactly when the fixture's record is None, i.e. the bars were read and
+      fresh). Every expected page, time and count is unchanged. The no-read case: tests/check_sight_needs_read.py.
 v5.0  2026-12-04  OTV5 r176 (FEED.16; alert only) — new. A LIVE BOX BLIND FOR MORE THAN 120 s IN RTH IS AN EMERGENCY EVEN
       WITH NO POSITION, AND AN OPEN BLIND EPISODE IS RAISED AGAIN EVERY 15 MIN (INCIDENT BLIND_20261203; REC-20261203-9,
       the box half). 2026-12-03 NFLX (LIVE) and SPX were blind 09:37-15:45 ET; each sent ONE BOT IS BLIND page (blind
@@ -171,7 +175,7 @@ def main():
     def drive(paper, start, end, recover_at=None, alert=None, tl=None, reraise=None):
         clk = _Clock(start)
         saved = {k: getattr(M, k) for k in ("time", "get_alert_manager", "get_trade_logger", "last_blindness",
-                                            "clear_blindness", "_blind_reraise") + tuple(trade_names)}
+                                            "clear_blindness", "_blind_reraise", "take_sight") + tuple(trade_names)}
         saved_bl = BL._time
         alert = alert or _Alert()
         try:
@@ -182,6 +186,7 @@ def main():
                              "fields": {"newest_bar": "2026-12-03 09:36:00-05:00", "age_s": 183, "limit_s": 180}}}
             M.last_blindness = lambda: blind["rec"]
             M.clear_blindness = lambda: None
+            M.take_sight = lambda: blind["rec"] is None             # v5.1 (r233): a clean tick read fresh bars
             for n in trade_names:
                 setattr(M, n, _recorder(n))
             if reraise == "noop":
