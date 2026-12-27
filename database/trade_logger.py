@@ -1,5 +1,17 @@
 """
-database/trade_logger.py  v5.14
+database/trade_logger.py  v5.15
+v5.15 2026-12-27  OTV5 r231 (SCHEMA.3; REC-20261129-4 + REC-20261129-2) — THE MIGRATION CANNOT LEAVE A COLUMN
+      MISSING IN SILENCE. _ensure_db ran every ALTER TABLE ADD COLUMN (39 on a fresh trades.db, e.g. after a configure.sh
+      mode switch) at SQLite's 5 s default busy timeout and swallowed EVERY OperationalError as "already exists", so a
+      "database is locked" (the S3 / capture readers, a second process) left the column missing and the box ran on:
+      update_current_premium (max_premium_seen), the live close's state (live_exit_state) and the exit telemetry then
+      raise on every tick, and a filled exit can go unbooked. Now: one PRAGMA table_info, ALTER only the columns that
+      are missing, connect with MIGRATION_BUSY_S (30 s); "duplicate column name" (another process won the race) is
+      the only error passed; any other is retried MIGRATION_TRIES (3) times and then RAISES (RuntimeError naming the
+      columns, after one ERROR line): the store refuses to open half-migrated, so the process fails at its start and
+      systemd retries it, instead of trading on a store that cannot book. A complete store: zero ALTERs, same as
+      before. REC-20261129-2: _closed_today_rows reads ORDER BY rowid, so the daily-cap sum adds the day's rows in insertion
+      order explicitly (SQLite already scanned in rowid order: no number changes). Constants, no env key.
 v5.14 2026-12-12  OTV5 r192 (REC.3; record only; REC-20261130-8 + REC-20261202-5 + REC-20261204-2) — ONE TRAILING COLUMN, exit_fill_ids TEXT (JSON list of the
       confirmed live close's broker fill ids, every order of the close; NO DEFAULT: NULL = paper, an unread fill, a
       row before r192), written by NEW set_exit_fill_ids from PositionManager._execute_exit. 122 -> 123 columns. The
@@ -410,6 +422,11 @@ def make_record(**kwargs) -> TradeRecord:
     return r
 
 
+# r231 (SCHEMA.3) — the migration's busy wait and its retries for an error that is not "duplicate column". Constants.
+MIGRATION_BUSY_S = 30.0
+MIGRATION_TRIES = 3
+
+
 class TradeLogger:
     """SQLite-backed trade log for options_trader."""
 
@@ -615,7 +632,7 @@ class TradeLogger:
     def _ensure_db(self):
         import os
         os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, timeout=MIGRATION_BUSY_S)   # r231 (SCHEMA.3): wait out a reader
         conn.executescript(self.SCHEMA)
         # Migrate existing DBs — add columns if missing
         _MIGRATION_ADDS = [
@@ -748,14 +765,32 @@ class TradeLogger:
             ("exit_fill_ids",           "TEXT"),
         ]
         _MIGRATION_ADDS = _MIGRATION_ADDS + list(self.EXTRA_ADDS)    # r57: empty on the trades store
+        # 🔴 r231 (SCHEMA.3) — ONE PRAGMA, ONLY THE MISSING COLUMNS, AND NOTHING SWALLOWED BUT A DUPLICATE.
+        _have = {r[1] for r in conn.execute("PRAGMA table_info(trades)")}
+        _failed = {}
         for col, definition in _MIGRATION_ADDS:
-            try:
-                conn.execute(f"ALTER TABLE trades ADD COLUMN {col} {definition}")
-                if col == "is_liquidity_hunt":      # r34: what the writer would have put there (liquidity_hunt sets it)
-                    conn.execute("UPDATE trades SET is_liquidity_hunt = 1 WHERE strategy = 'LiquidityHunt'")
-                conn.commit()
-            except sqlite3.OperationalError:
-                pass  # Column already exists
+            if col in _have:
+                continue
+            for _try in range(MIGRATION_TRIES):
+                try:
+                    conn.execute(f"ALTER TABLE trades ADD COLUMN {col} {definition}")
+                    if col == "is_liquidity_hunt":  # r34: what the writer would have put there (liquidity_hunt sets it)
+                        conn.execute("UPDATE trades SET is_liquidity_hunt = 1 WHERE strategy = 'LiquidityHunt'")
+                    conn.commit()
+                    _failed.pop(col, None)
+                    break
+                except sqlite3.OperationalError as exc:
+                    if "duplicate column" in str(exc).lower():
+                        _failed.pop(col, None)  # another process added it first: present
+                        break
+                    _failed[col] = f"{type(exc).__name__}: {exc}"
+        if _failed:
+            conn.close()
+            logger.error("[schema] trades.db MIGRATION FAILED - %d column(s) could not be added after %d tries: %s. "
+                         "The store is NOT opened half-migrated (a filled exit could not be booked); the process "
+                         "stops here and its restart retries.", len(_failed), MIGRATION_TRIES,
+                         "; ".join(f"{c} ({e})" for c, e in sorted(_failed.items())))
+            raise RuntimeError(f"trades.db migration incomplete: {', '.join(sorted(_failed))}")
         # data said which engine produced a label: L2.5 vs the v1.3 fallback was
         # recoverable only from a [L2 c=..]/[v13] tag in bot.log, so on 2026-07-30
         # the question "has L2.5 ever run?" needed a fleet-wide log grep across
@@ -1533,7 +1568,8 @@ class TradeLogger:
                 WHERE status='closed' AND pnl_usd IS NOT NULL
                 AND date(entry_time) >= ?
                 AND COALESCE(paper_trade,1) = ?
-            """, (lower, self._mode_flag)).fetchall()
+                ORDER BY rowid
+            """, (lower, self._mode_flag)).fetchall()   # r231 (SCHEMA.3, REC-20261129-2): the cap sum's order, explicit
         return [r for r in rows if self._et_date(r["entry_time"]) == today_et]
 
     def realized_pnl_today(self, exclude_strategies=(), exclude_after_cap=False) -> float:
