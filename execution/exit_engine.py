@@ -1,5 +1,13 @@
 """
-execution/exit_engine.py  v5.47
+execution/exit_engine.py  v5.48
+v5.48  2026-12-26  OTV5 r227 (HALF.2; study L-123 PASS; the operator 2026-12-26 "yes") — THE 12:00 HALF-DAY FLATTEN CLOSES AT THE
+      MARK, THROUGH THE HARD CLOSE. On a 13:00 half day from 12:00:00 ET (time_utils.half_day_flatten_due, read on this
+      module's now_et seam) _eod_label names every end-of-day close "hard_close_half_day_12:00_ET" (derived from
+      time_utils.HALF_DAY_FLATTEN, never typed); _exit_policy prices it as the hard close prices a debit, at the mark
+      ("debit_hard_close": the mark order for a mark-priced plan), assignment risk included (a blanket flatten), and as the
+      cross once hard_close_order_mode reads "market" (12:55); paper books it at the mark at once instead of holding it to
+      the cross (the 15:55-cross paper rule is the full-day close's, kept). Every other label, policy and full-day close is
+      unchanged (the "hard_close" prefix every reader keys on is kept).
 v5.47  2026-12-24  OTV5 r222 (LABEL.2; REC-20261125-8; label only) — THE REJECTED-POOL HANDOFF EXIT NO LONGER SAYS "sweep owns
       it". The operator's 2026-09-08 design keeps the handoff (a pool on the trade's side, beyond the entry, REJECTED on a
       close since entry -> exit); its taker, the sweep, was retired at r76 and the Hunt at r153, so the label named a
@@ -1392,8 +1400,29 @@ def _fresh_quote(record, bid_key: str, ask_key: str) -> Tuple[float, float]:
     return (0.0, 0.0)
 
 
+def _half_day_flatten_now() -> bool:
+    """r227 (HALF.2) — True on a 13:00 half day from 12:00:00 ET, read on this module's clock seam. Never raises."""
+    try:
+        from utils.time_utils import half_day_flatten_due
+        return bool(half_day_flatten_due(now_et()))
+    except Exception:                                          # noqa: BLE001
+        return False
+
+
+def _half_day_label() -> str:
+    from utils.time_utils import HALF_DAY_FLATTEN
+    return "hard_close_half_day_%02d:%02d_ET" % (HALF_DAY_FLATTEN.hour, HALF_DAY_FLATTEN.minute)
+
+
+def _is_half_day_flatten(reason) -> bool:
+    return str(reason or "").lower().startswith("hard_close_half_day_")
+
+
 def _eod_label(record) -> str:
-    """r149 — the reason string, DERIVED from the schedule (r71: a label never names a time that did not fire)."""
+    """r149 — the reason string, DERIVED from the schedule (r71: a label never names a time that did not fire).
+    r227 (HALF.2): on a half day from 12:00 every close is the half-day flatten's."""
+    if _half_day_flatten_now():
+        return _half_day_label()
     if has_assignment_risk(record):
         return "hard_close_resting_%02d:%02d_ET" % tuple(EOD_RESTING_AT_ET)
     return "hard_close_ladder_%02d:%02d_ET" % tuple(EOD_LADDER_AT_ET)
@@ -4240,11 +4269,12 @@ class ExitEngine:
             # last rung), unless the outcome is already settled (_eod_determined),
             # which books its best case (nickel / parity - tick). Other exits are
             # unchanged: their walk already ends at the mark, where paper fills them.
+            _hd_flat = _is_half_day_flatten(reason)            # r227 (HALF.2): the 12:00 half-day flatten books the mark now
             if "hard_close" in (reason or "").lower():
-                if hard_close_order_mode(now_et()) != "market":
+                if hard_close_order_mode(now_et()) != "market" and not _hd_flat:
                     return FillResult(confirmed=False, held=True,
                                       detail="paper: EOD close held to the 15:55 cross (latest possible close)")
-                det = self._eod_determined(record)
+                det = self._eod_determined(record) if not _hd_flat else None
                 if det is not None:
                     lim, side, _w = det
                     logger.info(f"[PAPER] EOD settled close {trade_id[:8]} @ {lim:.2f} at the cross ({_w})")
@@ -5851,6 +5881,8 @@ class ExitEngine:
         r149: an assignment-risk close RESTS at its best case until 15:55, then
         CROSSES like everything else (r105's never-cross is superseded)."""
         r = (reason or "").lower()
+        if _is_half_day_flatten(r):                     # r227 (HALF.2): a blanket flatten at the mark, then the cross
+            return "eod_cross" if hard_close_order_mode(now_et()) == "market" else "debit_hard_close"
         if "hard_close" in r:
             if has_assignment_risk(record):
                 return ("eod_cross" if hard_close_order_mode(now_et()) == "market"

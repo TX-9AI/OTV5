@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""tests/check_eod_schedule.py — v5.6
+"""tests/check_eod_schedule.py — v5.7
+v5.7  2026-12-26  OTV5 r227 (HALF.2; study L-123) — E2b RE-POINTED, NOT WEAKENED (WA 38.4): on a half day every close is due from
+      12:00:00 ET (the blanket flatten, time_utils.half_day_flatten_due), so "risk not due at 12:44" no longer holds by
+      design. E2b keeps DEP.12's shifted pair (12:44 / 12:45, 12:49 / 12:50) with half_day_flatten_due forced False, and
+      adds r227's: both kinds not due at 11:59 and due at 12:00 on 11-27, neither due at 12:00 on the full day 11-25.
+      Every other check unchanged.
 v5.6  2026-12-04  OTV5 r177 (ROUND.1) — E11 REWRITTEN TO THE NEW DIRECTION, NOT DELETED: the vertical's 15:55 buy-back
       estimate (0.09 and a fraction) is snapped TOWARD THE FILL SIDE - a buy UP to the cent, 0.10 - through
       tick_size.snap_fill (was _round_to_tick's NEAREST, 0.09; the operator 2026-12-04: every snap toward the fill
@@ -162,10 +167,19 @@ def main() -> int:
     try:
         def _hd(day, h, m):
             return D.datetime(2026, 11, day, h, m, 5, tzinfo=ET)
-        e2b = (not T.eod_close_due(True, _hd(27, 12, 44)) and T.eod_close_due(True, _hd(27, 12, 45))
-               and not T.eod_close_due(False, _hd(27, 12, 49)) and T.eod_close_due(False, _hd(27, 12, 50))
+        _hfd = T.half_day_flatten_due
+        try:
+            T.half_day_flatten_due = lambda *a, **k: False     # r227: DEP.12's shifted pair, the 12:00 flatten aside
+            e2b = (not T.eod_close_due(True, _hd(27, 12, 44)) and T.eod_close_due(True, _hd(27, 12, 45))
+                   and not T.eod_close_due(False, _hd(27, 12, 49)) and T.eod_close_due(False, _hd(27, 12, 50)))
+        finally:
+            T.half_day_flatten_due = _hfd
+        e2b = (e2b and not T.eod_close_due(True, _hd(27, 11, 59)) and not T.eod_close_due(False, _hd(27, 11, 59))
+               and T.eod_close_due(True, _hd(27, 12, 0)) and T.eod_close_due(False, _hd(27, 12, 0))
+               and not T.eod_close_due(False, _hd(25, 12, 0)) and not T.eod_close_due(True, _hd(25, 12, 0))
                and not T.eod_close_due(False, _hd(25, 12, 50)) and not T.eod_close_due(True, _hd(25, 15, 44)))
-        check("E2b half day 11-27: risk due 12:45, others 12:50; full day 11-25 unchanged", e2b)
+        check("E2b half day 11-27: shifted risk 12:45 / others 12:50 (flatten aside), every close due from 12:00 (r227); "
+              "full day 11-25 unchanged", e2b)
     except Exception as exc:                                  # noqa: BLE001
         check("E2b (did not run)", False, f"raised {type(exc).__name__}: {exc}")
 

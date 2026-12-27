@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""tests/check_half_day.py  v5.1
+"""tests/check_half_day.py  v5.2
+v5.2  2026-12-26  OTV5 r227 (HALF.2; study L-123) — H4 RE-POINTED, NOT WEAKENED (WA 38.4): r227 opens the flatten window at
+      12:00:00 ET on a half day (time_utils.half_day_flatten_due: the blanket 12:00 flatten). H4 keeps DEP.12's shape test
+      exactly, run with half_day_flatten_due forced False (the close-anchored window is still the full day's, SH early);
+      NEW H4c pins r227's addition: on the half day is_hard_close_time is False at 11:59 and True at every minute
+      12:00-12:59, and the full day is untouched at 12:00. Every other check unchanged.
 v5.1  2026-11-22  OTV5 r145 (HALF.1) — H3 restated: on a 13:00 half day entries_open() is False ALL SESSION (09:35, 11:29,
       11:30, 12:30), the operator's 2026-11-22 ruling ("just treat them as bank holidays. No trading."); r478's 11:30 clip
       and config.HALF_DAY_ENTRY_LEAD_MIN are gone. H3e (a full day) and every close-side check unchanged; the setups' own
@@ -142,9 +147,20 @@ def _hct(n):
         return "no-clock-arg"
 
 
-bad = sweep(_hct)
-ck("H4  is_hard_close_time: the half-day afternoon is the full day's, SH early; morning unchanged",
+_hfd = getattr(tu, "half_day_flatten_due", None)
+try:
+    if _hfd is not None:
+        tu.half_day_flatten_due = lambda *a, **k: False       # r227: DEP.12's shape, the 12:00 flatten aside (H4c)
+    bad = sweep(_hct)
+finally:
+    if _hfd is not None:
+        tu.half_day_flatten_due = _hfd
+ck("H4  is_hard_close_time (the 12:00 flatten aside): the half-day afternoon is the full day's, SH early; morning unchanged",
    not bad, f"{len(bad)} minute(s), first {bad[:2]}")
+_h4c = ([_hct(at(HALF, 11, 59))] + [_hct(at(HALF, m // 60, m % 60)) for m in range(12 * 60, BELL)]
+        + [_hct(at(FULL, 12, 0))])
+ck("H4c r227: on the half day the flatten window is open from 12:00 (False 11:59, True 12:00-12:59); full day 12:00 False",
+   _h4c[0] is False and all(x is True for x in _h4c[1:-1]) and _h4c[-1] is False, f"{_h4c[:3]}...{_h4c[-2:]}")
 ck("H4b is_hard_close_time takes a clock and is True one minute before the half-day bell",
    _hct(at(HALF, (BELL - 1) // 60, (BELL - 1) % 60)) is True,
    f"{_hct(at(HALF, (BELL - 1) // 60, (BELL - 1) % 60))}")

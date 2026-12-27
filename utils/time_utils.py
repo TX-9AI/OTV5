@@ -1,5 +1,16 @@
 """
-utils/time_utils.py  v5.6
+utils/time_utils.py  v5.7
+v5.7  2026-12-26  OTV5 r227 (HALF.2; study L-123 PASS, HALFDAY_RUNAWAY_NOON_L123_20261224; the operator 2026-12-26 "yes") —
+      ON A 13:00 HALF DAY RUNAWAY MAY OPEN AND EVERY POSITION IS FLATTENED AT 12:00:00 ET. HALF_DAY_ENTRY_SETUPS
+      (RunawayContinuation) are the setups a half day opens, under their normal rules (Runaway's window still ends 10:30);
+      every other setup stays blocked (PARK included: r145's rule, now per setup). no_entries_today(now, strategy=None):
+      True on a half day unless the strategy is in HALF_DAY_ENTRY_SETUPS (a call with no strategy - the credit verticals'
+      choke point, the record passes - still reads True all session). entries_open(now, strategy=None) passes it through.
+      NEW is_half_day_session(now) (the calendar read, factored out) and half_day_flatten_due(now): a half day at or after
+      HALF_DAY_FLATTEN (12:00:00 ET). is_hard_close_time and eod_close_due (both kinds) are True from then on a half day,
+      so main's hard-close branch runs handle_hard_close -> flatten_all on every open record at 12:00 (a blanket flatten
+      through the existing hard close; the 12:45 / 12:50 / 12:55 anchors stay as the backstop and the cross). Full days:
+      every function byte-for-byte the same answers (tests/check_half_day_runaway H6).
 v5.6  2026-12-14  OTV5 r199 (ORB.11; REC-20261128-2) — COMMENTS ONLY: is_hard_close_time's docstring said "≥ 15:40 ET";
       the window opens at FLATTEN_WINDOW_OPEN = EOD_SCHEDULE["resting_at"], 15:45 since r149. Code unchanged.
 v5.5  2026-11-22  OTV5 r145 (HALF.1) — NOTHING OPENS ON A 13:00 HALF DAY. The operator, 2026-11-22: "given our trading
@@ -329,16 +340,15 @@ except Exception:
     FLATTEN_WINDOW_OPEN = HARD_CLOSE
 
 
-def no_entries_today(now: Optional[datetime] = None) -> bool:
-    """r145 (HALF.1) — True when THIS session opens nothing: a listed 13:00 early close.
+# r227 (HALF.2) — the setups a 13:00 half day opens (under their normal rules), and the half-day flatten. Constants of
+# the rule, not knobs: no env, no config key (the operator's L-123 ruling, 2026-12-26).
+HALF_DAY_ENTRY_SETUPS = ("RunawayContinuation",)
+HALF_DAY_FLATTEN = dtime(12, 0)
 
-    The operator, 2026-11-22: half days are treated as bank holidays for trading
-    (no setup opens, paper or live), while the boxes still wake and record data.
-    The one predicate: entries_open() and risk/session_guard.can_enter both ask it.
-    ⚠️ A calendar that cannot be read reads a FULL day (False), the pre-r145
-    behaviour, so a broken read never darkens a full session; entries_open keeps
-    its own fail-closed guard around everything else.
-    """
+
+def is_half_day_session(now: Optional[datetime] = None) -> bool:
+    """r227 — True on a listed 13:00 early close (market_calendar.is_half_day). An unreadable calendar reads a FULL day
+    (False), the pre-r145 behaviour, so a broken read never darkens a full session."""
     try:
         n = now or now_et()
         return bool(market_calendar.is_half_day(n.date()))
@@ -346,7 +356,32 @@ def no_entries_today(now: Optional[datetime] = None) -> bool:
         return False
 
 
-def entries_open(now: Optional[datetime] = None) -> bool:
+def no_entries_today(now: Optional[datetime] = None, strategy: Optional[str] = None) -> bool:
+    """r145 (HALF.1) / r227 (HALF.2) — True when THIS session opens nothing for `strategy`: a listed 13:00 early close,
+    unless the strategy is one of HALF_DAY_ENTRY_SETUPS (RunawayContinuation, r227: study L-123). No strategy (the
+    credit verticals' choke point, the records that only ask "is this a half day") -> True all half day, as r145.
+
+    The operator, 2026-11-22: half days are treated as bank holidays for trading, the boxes still wake and record data;
+    2026-12-26 (L-123): Runaway may open on a half day under its normal rules, PARK stays blocked, and everything is
+    flattened at 12:00. The one predicate: entries_open(), risk/session_guard.can_enter and main._safe_strategy ask it.
+    ⚠️ A calendar that cannot be read reads a FULL day (False); entries_open keeps its own fail-closed guard.
+    """
+    if not is_half_day_session(now):
+        return False
+    return str(strategy or "") not in HALF_DAY_ENTRY_SETUPS
+
+
+def half_day_flatten_due(now: Optional[datetime] = None) -> bool:
+    """r227 (HALF.2) — True on a 13:00 half day at or after HALF_DAY_FLATTEN (12:00:00 ET): every open position is
+    flattened (is_hard_close_time and eod_close_due read it). Full days: always False."""
+    try:
+        n = now or now_et()
+        return is_half_day_session(n) and n.time() >= HALF_DAY_FLATTEN
+    except Exception:                                          # noqa: BLE001
+        return False
+
+
+def entries_open(now: Optional[datetime] = None, strategy: Optional[str] = None) -> bool:
     """r101 — True once ORDERS MAY BE PLACED (config.ENTRY_OPEN_ET, 09:35 ET).
 
     The deciding logic runs whenever the service is up; this is the only thing
@@ -378,7 +413,7 @@ def entries_open(now: Optional[datetime] = None) -> bool:
         # every setup open 09:35-11:30. The bot still runs and records data;
         # is_rth and every close-anchored time are unchanged. Full days: no
         # change (the r60 ruling stands — there is no global afternoon cutoff).
-        if no_entries_today(n):
+        if no_entries_today(n, strategy):                      # r227 (HALF.2): HALF_DAY_ENTRY_SETUPS open on a half day
             return False
         # 🔴 r59 (ENT.1) — THE OVERRIDE APPLIES ON THE PRODUCTION CLOCK TOO. It used to
         # need an explicit `now`, and both choke points call this bare, so
@@ -402,7 +437,8 @@ def eod_close_due(assignment_risk: bool, now: Optional[datetime] = None) -> bool
     else from 15:50, on the ladder. Both cross at 15:55 (HARD_CLOSE)."""
     # r268 (DEP.12, fork-only site) — anchored to the day's bell: 12:45 / 12:50 on a 13:00 close.
     n = now or now_et()
-    return n.time() >= close_anchored(_EOD_REST if assignment_risk else _EOD_LAD, n)
+    # r227 (HALF.2): on a 13:00 half day every position's close is due from 12:00:00 ET (the blanket flatten).
+    return n.time() >= close_anchored(_EOD_REST if assignment_risk else _EOD_LAD, n) or half_day_flatten_due(n)
 
 
 def is_hard_close_time(now: Optional[datetime] = None) -> bool:
@@ -418,7 +454,8 @@ def is_hard_close_time(now: Optional[datetime] = None) -> bool:
     execution/limit_ladder.hard_close_order_mode.
     r478 / DEP.12: 12:40 on a 13:00 close (close_anchored)."""
     now = now or now_et()
-    return now.time() >= close_anchored(FLATTEN_WINDOW_OPEN, now)
+    # r227 (HALF.2): on a 13:00 half day the window opens at 12:00:00 ET (the blanket flatten).
+    return now.time() >= close_anchored(FLATTEN_WINDOW_OPEN, now) or half_day_flatten_due(now)
 
 
 # r60 (2026-08-21): is_past_entry_cutoff() DELETED with ORB_NO_ENTRY_AFTER_ET —

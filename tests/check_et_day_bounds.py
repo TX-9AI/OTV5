@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """
-tests/check_et_day_bounds.py  v5.1
+tests/check_et_day_bounds.py  v5.2
+v5.2  2026-12-26  OTV5 r227 (HALF.2; study L-123) — E5's half-day leg RE-POINTED, NOT WEAKENED (WA 38.4): from r227 the flatten
+      window opens at 12:00:00 ET on a half day (the blanket 12:00 flatten), so "not open one minute before the shifted
+      12:45" no longer holds by design. E5 now asserts: closed at 11:59, open at 12:00 and at the shifted 12:45, and with
+      time_utils.half_day_flatten_due forced False the old shifted pair exactly (closed 12:44, open 12:45); entries_open()
+      with no setup still False at 10:00 and no_entries_today(10:00) True (no setup named), and RunawayContinuation's
+      entries_open True at 10:00. Every other leg of E5 and E1-E4 / E6 / E7 unchanged.
 v5.1  2026-12-14  OTV5 r199 (GATE.12; REC-20261127-5) — NEW E7: data/open_interest._today() (the OI cache's day) is the ET
       date on a UTC host at 21:00 ET (it read the host date: the r170 finding "open_interest.py:120 takes today from the
       host date"). Read in E4's own child runs (no extra process). E1-E6 unchanged.
@@ -297,10 +303,18 @@ def main():
             bad.append(f"full day {d}: close_anchored / no_entries_today")
     for d in (date(2026, 11, 27), date(2026, 12, 24)):
         y, mo, dd = d.year, d.month, d.day
+        _hfd = TU.half_day_flatten_due
+        try:
+            TU.half_day_flatten_due = lambda *a, **k: False      # r227: the shifted DEP.12 pair, the 12:00 flatten aside
+            shifted = (TU.is_hard_close_time(et(y, mo, dd, FW[0] - 3, FW[1]))
+                       and not TU.is_hard_close_time(et(y, mo, dd, FW_1[0] - 3, FW_1[1])))
+        finally:
+            TU.half_day_flatten_due = _hfd
         if not (TU.no_entries_today(et(y, mo, dd, 10, 0)) and not TU.entries_open(et(y, mo, dd, 10, 0))
+                and TU.entries_open(et(y, mo, dd, 10, 0), "RunawayContinuation")                 # r227
                 and TU.is_rth(et(y, mo, dd, 12, 59)) and not TU.is_rth(et(y, mo, dd, 13, 0))
-                and TU.is_hard_close_time(et(y, mo, dd, FW[0] - 3, FW[1]))
-                and not TU.is_hard_close_time(et(y, mo, dd, FW_1[0] - 3, FW_1[1]))
+                and shifted and TU.is_hard_close_time(et(y, mo, dd, FW[0] - 3, FW[1]))
+                and TU.is_hard_close_time(et(y, mo, dd, 12, 0)) and not TU.is_hard_close_time(et(y, mo, dd, 11, 59))
                 and TU.is_rth(from_utc(y, mo, dd, 17, 59)) and not TU.is_rth(from_utc(y, mo, dd, 18, 0))):
             bad.append(f"half day {d}")
     check("E5 is_rth / entries_open / the flatten window / half days are right either side of both DST switches",

@@ -1,5 +1,18 @@
 #!/usr/bin/env python3
-"""tests/check_no_half_day_entries.py  v5.0
+"""tests/check_no_half_day_entries.py  v5.1
+v5.1  2026-12-26  OTV5 r227 (HALF.2; study L-123; the operator 2026-12-26 "yes") — RE-POINTED, NOT WEAKENED (WA 38.4): a half day
+      now opens time_utils.HALF_DAY_ENTRY_SETUPS (RunawayContinuation) under its normal rules and flattens everything at
+      12:00:00 ET; every other setup stays blocked. G3a: every setup but Runaway still holds before the order at every
+      minute of its window on both half days; Runaway now REACHES the order at every minute of its window (09:35-10:30).
+      G5a: can_enter no longer refuses a half day's pass (HALF_DAY_REASON is now the per-setup refusal, main._safe_strategy);
+      at 10:00 / 11:02 it allows, later the hard close / RTH refuse, never HALF_DAY_REASON. G5c: on a half day
+      attempt_new_entry goes past the session gate as on a full day (PARK's per-setup refusal is
+      tests/check_half_day_runaway's H2). G6: the one line names the setups that open. G7a: RE-PINNED to r227's digest
+      R227_CLOSE_SIDE_DIGEST (r144's CLOSE_SIDE_DIGEST kept on record) AND, new, the same vector with
+      time_utils.half_day_flatten_due forced False must still be r144's - so the 12:00 flatten is the ONLY close-side
+      change. G9: no_entries_today reaches market_calendar.is_half_day through NEW is_half_day_session. G1 G2 G3b G3c G4
+      G5b G5d G7b G8 unchanged (G2a: entries_open() with no setup still False all half day; G4: the credit choke point
+      still holds).
 v5.0  2026-11-22  OTV5 r145 (HALF.1) — NEW. NOTHING OPENS ON A 13:00 HALF DAY; A FULL DAY IS UNCHANGED.
       The operator, 2026-11-22: "given our trading system, I don't think we should trade on half days" ("our end of
       day sequence is already structured for a 1600 close"); ruling: "Yes, just treat them as bank holidays. No
@@ -63,7 +76,8 @@ FAILS: list = []
 FULL_ENTRIES_DIGEST = "6b69d357489c12b7"
 FULL_SETUPS_DIGEST = "7f477e16a3e3d4e5"
 FULL_GUARD_DIGEST = "5b9876e887313612"
-CLOSE_SIDE_DIGEST = "0ece697e8fba1edd"
+CLOSE_SIDE_DIGEST = "0ece697e8fba1edd"          # r144's; with the 12:00 flatten forced off it must still be this (G7a)
+R227_CLOSE_SIDE_DIGEST = "8b6d8c02912be43e"               # r227 (HALF.2): the 12:00 half-day flatten in is_hard_close_time / eod_close_due
 R144_ENV_KEYS = ()     # r144's time_utils and session_guard name no OT_ key
 
 
@@ -187,16 +201,24 @@ try:
         finally:
             reset_clock()
 
-    bad = []
+    bad, n_open = [], 0
+    _hds = tuple(getattr(tu, "HALF_DAY_ENTRY_SETUPS", ()) or ())
     for d in HALF:
         for name in sorted(want & set(windows)):
             (sh, sm), (eh, em) = windows[name]
             for h, m in minutes(sh, sm, eh, em):
                 o, w = enter_outcome(name, at(d, h, m)), reoffer(name, at(d, h, m))
-                if o != "held" or w:
+                if name in _hds:                               # r227: Runaway opens on a half day, its own window
+                    if h * 60 + m >= eh * 60 + em:
+                        continue                               # the window is half-open (G3c's rule): its end is not in it
+                    n_open += 1
+                    if o != "reached" or not w:
+                        bad.append((d.isoformat(), name, f"{h}:{m:02d}", o, w))
+                elif o != "held" or w:
                     bad.append((d.isoformat(), name, f"{h}:{m:02d}", o, w))
-    check("G3a every setup, every minute of its own window, both half days: enter() holds before the order and "
-          "the re-offer says closed", not bad, f"{len(bad)} open: {bad[:4]}")
+    check("G3a r227: on both half days every setup but RunawayContinuation holds before the order at every minute of "
+          "its window (the re-offer says closed); RunawayContinuation reaches the order at every minute of its window",
+          not bad and _hds == ("RunawayContinuation",) and n_open > 0, f"{len(bad)} wrong: {bad[:4]} open_minutes={n_open}")
 
     vec, inside = [], []
     for d in FULL:
@@ -258,9 +280,10 @@ try:
 
     g5 = [(d.isoformat(), h, m, r, verdict(at(d, h, m), r))
           for d in HALF for h, m in ((9, 35), (10, 0), (11, 2), (12, 30), (13, 30), (16, 53)) for r in (False, True)]
-    g5bad = [x for x in g5 if not (reason and x[4] == (False, reason))]
-    check("G5a can_enter refuses with HALF_DAY_REASON on both half days, trading pass and rehearsal",
-          reason is not None and not g5bad, f"reason={reason!r}; {len(g5bad)} other: {g5bad[:2]}")
+    g5bad = [x for x in g5 if (x[4][1] == reason) or (not x[3] and (x[1], x[2]) in ((10, 0), (11, 2)) and not x[4][0])]
+    check("G5a r227: can_enter never refuses a half day's pass with HALF_DAY_REASON (now the per-setup refusal); the "
+          "trading pass is allowed at 10:00 and 11:02",
+          reason is not None and not g5bad, f"reason={reason!r}; {len(g5bad)} wrong: {g5bad[:2]}")
     gv = [(d.isoformat(), h, m, r, verdict(at(d, h, m), r)[0], verdict(at(d, h, m), r)[1]
            if "rehearsal (" not in verdict(at(d, h, m), r)[1] else "rehearsal")
           for d in FULL for h, m in minutes() for r in (False, True)]
@@ -304,8 +327,8 @@ try:
         return out, skips, asked
 
     dh = [dispatch(at(d, 10, 0)) for d in HALF]
-    ok_h = all(o == "returned" and not a and s == [(f"entry blocked: {reason}", "entry_blocked")] for o, s, a in dh)
-    check("G5c attempt_new_entry at 10:00 on both half days: one entry_blocked skip, no setup asked", ok_h,
+    ok_h = all(o.startswith("past the gate") and not any(g == "entry_blocked" for _r, g in s) for o, s, _a in dh)
+    check("G5c r227: attempt_new_entry at 10:00 on both half days goes past the session gate (as a full day)", ok_h,
           f"{[(o, s[:1], a) for o, s, a in dh]}")
     dfu = [dispatch(at(d, 10, 0)) for d in FULL]
     ok_f = all(o.startswith("past the gate") and not any(g == "entry_blocked" for _r, g in s) for o, s, _a in dfu)
@@ -333,22 +356,33 @@ try:
     finally:
         lg.removeHandler(h)
         lg.setLevel(_lvl)
-    ok6 = (len(lines) == 2 and all(lv == "INFO" and "NO ENTRIES TODAY" in msg for lv, msg in lines)
+    ok6 = (len(lines) == 2 and all(lv == "INFO" and "ONLY RunawayContinuation may open" in msg for lv, msg in lines)
            and HALF[0].isoformat() in lines[0][1] and HALF[1].isoformat() in lines[1][1])
     check("G6  60 ticks on each half day log ONE [half-day] INFO line per date; 60 on a full day log none", ok6,
           f"{len(lines)} line(s): {[m[:90] for _l, m in lines[:3]]}")
 
     # ── G7 exits and the close side ──────────────────────────────────────────
-    cs = []
-    for d in FULL + HALF:
-        for hh, mm in minutes():
-            n = at(d, hh, mm)
-            cs.append((d.isoformat(), hh, mm, tu.is_rth(n), tu.is_hard_close_time(n), tu.eod_close_due(True, n),
-                       tu.eod_close_due(False, n), tu.close_anchored(tu.HARD_CLOSE, n),
-                       tu.past_close_anchor((15, 40), n)))
-    cd = dig(cs)
-    check("G7a is_rth, is_hard_close_time, eod_close_due, close_anchored, past_close_anchor on all four days are r144's",
-          cd == CLOSE_SIDE_DIGEST, f"{cd} (pinned {CLOSE_SIDE_DIGEST})")
+    def close_side():
+        cs = []
+        for d in FULL + HALF:
+            for hh, mm in minutes():
+                n = at(d, hh, mm)
+                cs.append((d.isoformat(), hh, mm, tu.is_rth(n), tu.is_hard_close_time(n), tu.eod_close_due(True, n),
+                           tu.eod_close_due(False, n), tu.close_anchored(tu.HARD_CLOSE, n),
+                           tu.past_close_anchor((15, 40), n)))
+        return dig(cs)
+    cd = close_side()
+    _hfd = getattr(tu, "half_day_flatten_due", None)
+    try:
+        tu.half_day_flatten_due = lambda *a, **k: False        # r227: the flatten off -> r144's vector exactly
+        cd_off = close_side()
+    finally:
+        if _hfd is not None:
+            tu.half_day_flatten_due = _hfd
+    check("G7a r227: the close side on all four days is r227's (R227_CLOSE_SIDE_DIGEST) and, with the 12:00 half-day "
+          "flatten forced off, r144's (CLOSE_SIDE_DIGEST): the flatten is the only close-side change",
+          cd == R227_CLOSE_SIDE_DIGEST and cd_off == CLOSE_SIDE_DIGEST and _hfd is not None,
+          f"{cd} (pinned {R227_CLOSE_SIDE_DIGEST}); flatten off {cd_off} (r144 {CLOSE_SIDE_DIGEST})")
     touch = []
     for rel in ("execution/exit_engine.py", "execution/position_manager.py", "data/candle_feed.py",
                 "data/market_data.py", "warehouse/s3_push.py", "data/options_chain.py"):
@@ -401,8 +435,11 @@ try:
     eo = calls_in("utils/time_utils.py", "entries_open") or set()
     ce = calls_in("risk/session_guard.py", "can_enter", "SessionGuard") or set()
     ne = calls_in("utils/time_utils.py", "no_entries_today")
-    check("G9  entries_open and SessionGuard.can_enter call no_entries_today, which calls market_calendar.is_half_day",
-          "no_entries_today" in eo and "no_entries_today" in ce and ne is not None and "is_half_day" in ne,
+    hs = calls_in("utils/time_utils.py", "is_half_day_session") or set()
+    check("G9  entries_open and SessionGuard.can_enter call no_entries_today, which calls market_calendar.is_half_day "
+          "(r227: through is_half_day_session)",
+          "no_entries_today" in eo and "no_entries_today" in ce and ne is not None and "is_half_day_session" in ne
+          and "is_half_day" in hs,
           f"entries_open={'no_entries_today' in eo} can_enter={'no_entries_today' in ce} predicate={ne}")
 except Exception as exc:                                          # noqa: BLE001
     import traceback

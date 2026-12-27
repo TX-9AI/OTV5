@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-tests/check_paper_liquid.py  v5.11
+tests/check_paper_liquid.py  v5.12
+v5.12  2026-12-26  OTV5 r227 (HALF.2) — L5c AND L6a RE-PINNED, NOT WEAKENED: r227 changes entry_engine.py (the half-day per-setup order
+      gate: "entries_open() and not _half_day_open(strategy)" at enter and the re-offer, NEW _half_day_open) and exit_engine.py
+      (the 12:00 half-day flatten: _half_day_flatten_now / _half_day_label / _is_half_day_flatten, _eod_label, _exit_policy,
+      the paper hold's half-day exception) on purpose; tests/check_half_day_runaway H1-H6. L5c's and L6a's questions are
+      unchanged; the pins are now R227_EE 0d5bac24fd639126 (R219_EE kept) and R227_XE f5546e38a37834a5 (R222_XE kept).
 v5.11  2026-12-24  OTV5 r222 (LABEL.2) — L6a RE-PINNED, NOT WEAKENED: r222 changes exit_engine.py on purpose (the
       rejected-pool handoff reason's tail - "sweep owns it" -> "the move reversed at the pool: exit (the 09-08 handoff)" -
       and its header; tests/check_handoff_label K1-K4). L6a's question is unchanged; the pinned digest is now R222_XE
@@ -128,10 +133,12 @@ R209_EE = "39d2528e228d9f21"   # r209 (ENTRY.12): the live formula at every stag
 R211_EE = "02e51a07974ec179"   # r211 (ENTRY.13): a shot's cancel race decided without the 2 s flush wait
 R218_EE = "a0670845c6e9ec75"   # r218 (PARK.8): the PARK mark cap in _oneshot_entry
 R219_EE = "ca1811c802ee723b"   # r219 (ENTRY.14): the MATRIX_FAIL re-entry
+R227_EE = "0d5bac24fd639126"   # r227 (HALF.2): the half-day per-setup order gate (_half_day_open)
 R214_XE = "5df8fe16fb49216b"   # r214 (EXIT.21): exit_engine.py less its docstring and _paper_close_strict - replace + cap
 R216_XE = "d3b12b7257dca1dd"   # r216 (LEAD.5): + the led close (_exit_limit, _led_close_px) and the row-move replace
 R216B_XE = "d3c7d505d3997d1d"  # r216b (LEAD.6): + the index stop one tick under the bid (_stop_close_px, _snap_bid)
 R222_XE = "5dccf0d6ff28144e"   # r222 (LABEL.2): the handoff reason's new tail
+R227_XE = "f5546e38a37834a5"   # r227 (HALF.2): the 12:00 half-day flatten (label, policy, paper hold exception)
 R201 = {   # sha256(source without its header docstring [and without _paper_close_strict])[:16] at r201 e6937dc
     "execution/entry_engine.py": "436f7645672c7b92",
     "execution/exit_engine.py": "bf98a496d8662477",
@@ -342,10 +349,10 @@ def l5():
     src = open(os.path.join(ROOT, "execution", "entry_engine.py")).read()
     got = digest(unlog8(src), _DROP["execution/entry_engine.py"])     # r204 (LOG.8): its log-only notice removed
     check("L5c entry_engine.py passes no post_n / kind to paper_fill and, but for its header docstring and r204's "
-          "log-only LOG.8 notice, is byte-identical to r219's pin (every paper and live entry path; r204 ENTRY.9 "
+          "log-only LOG.8 notice, is byte-identical to r227's pin (every paper and live entry path; r204 ENTRY.9 "
           "re-pinned it from r201's, r205 ARMED from r204's)",
-          "post_n" not in src and "kind=\"exit\"" not in src and got == R219_EE,
-          f"digest {got} pinned {R219_EE} (r219; r218 was {R218_EE}, r211 was {R211_EE}, r209 was {R209_EE}, r208 {R208_EE}, r205 {R205_EE}, r204 {R204_EE}, r201 "
+          "post_n" not in src and "kind=\"exit\"" not in src and got == R227_EE,
+          f"digest {got} pinned {R227_EE} (r227; r219 was {R219_EE}, r218 was {R218_EE}, r211 was {R211_EE}, r209 was {R209_EE}, r208 {R208_EE}, r205 {R205_EE}, r204 {R204_EE}, r201 "
           f"{R201['execution/entry_engine.py']})")
     S.setup()
     m0 = S.last_id()
@@ -366,8 +373,8 @@ def l6():
     src = open(os.path.join(ROOT, "execution", "exit_engine.py")).read()
     got = digest(src, _DROP["execution/exit_engine.py"])
     check("L6a exit_engine.py, but for its header docstring and _paper_close_strict, is byte-identical to r214 (every "
-          "live close path, place_exit_order, the 15:55 cross)", got == R222_XE,
-          f"digest {got} pinned {R222_XE} (r222; r216b was {R216B_XE}, r216 was {R216_XE}, r214 {R214_XE}, r201 {R201['execution/exit_engine.py']})")
+          "live close path, place_exit_order, the 15:55 cross)", got == R227_XE,
+          f"digest {got} pinned {R227_XE} (r227; r222 was {R222_XE}, r216b was {R216B_XE}, r216 was {R216_XE}, r214 {R214_XE}, r201 {R201['execution/exit_engine.py']})")
     saved = (PF.rest, PF.record, PF.strict_fills, PF.forced)
 
     def boom(*a, **k):

@@ -1,5 +1,7 @@
 # TRADES — the specs
 
+**`TRADES.md` v5.43 · 2026-12-26 · r227 (HALF.2; study L-123; the operator 2026-12-26 "yes") — the close paragraph: on a listed 13:00 early close Runaway may open under its normal rules (09:35-10:30), PARK and every other setup open nothing, and every open position is flattened at 12:00:00 ET at the mark through the hard close. Full days unchanged.**
+
 **`TRADES.md` v5.42 · 2026-12-13 · r198 (RUN.14) — Runaway (its AS RUNNING block and the pre-fork doctrine): the arm is ONE 1m close beyond the 50 (single close, as traded; REC-20261208-2) plus the live price beyond at the firing tick, and the ATR floor reads CLOSED 5m bars only (REC-20261127-3; the operator 2026-12-08 "Agree" to both).**
 
 **`TRADES.md` v5.41 · 2026-11-26 · r166 (PARK.6) — section 9: PARK's exits gain the X1 underlying stop, first match, on QQQ and SPX only: at the fire `stop_level` = the 11:00 1m close - ATR5 for a call (+ ATR5 for a put), ATR5 the mean true range of the eighteen 5-minute bars 09:30-10:59 built from the 1m bars; out `park_stop` when the last completed 1m close is at or beyond it, priced as a stop (the mark, the mark, the bid, MARKET). The sealed study PARK_EXHAUSTION_20261126 (X1_atr5_1.0); the operator, 2026-11-26: "Yes to land". Section 6's stop table names it. The lock, the delta floor and the 15:45 close are unchanged.**
@@ -135,10 +137,12 @@ a short leg rests a best-case close from **15:45**. Everything else walks the ma
 from **15:50**. Whatever is still open CROSSES at **15:55** (r149 - this supersedes "nothing
 ever crosses" and the "15:45 hard close" wherever they appear below).
 On a listed EARLY CLOSE (13:00: 11-27, 12-24, ...; `utils/market_calendar.EARLY_CLOSES`) every one of these moves
-three hours earlier (r268, DEP.12), and NOTHING OPENS THAT SESSION (r145, HALF.1: the operator, 2026-11-22, "just treat them as bank
-holidays. No trading."; `utils/time_utils.no_entries_today`, read by `entries_open()` and `risk/session_guard.can_enter`). The box wakes and
-records data as on any session; the 11:30 entry clip of r268 is gone (deliberately not bold: check_docs_roster R4 reads the bold times
-above as EOD_SCHEDULE).
+three hours earlier (r268, DEP.12). Since r227 (HALF.2; study L-123, the operator 2026-12-26) ONLY RUNAWAY OPENS THAT SESSION, under
+its normal rules and window (09:35-10:30); PARK and every other setup open nothing (r145, HALF.1's rule, now per setup:
+`utils/time_utils.no_entries_today(now, strategy)`, read by `entries_open()`, `main._safe_strategy` and the order choke points), and
+EVERY open position is flattened at 12:00:00 ET through the hard close, at the mark (exit reason hard_close_half_day_12:00_ET; paper
+books the mark at 12:00; the 12:55 cross is the backstop). The box wakes and records data as on any session (deliberately not bold:
+check_docs_roster R4 reads the bold times above as EOD_SCHEDULE).
 
 **The stops that are one number in `config.py`.** Runaway: a **20%** premium floor
 (`RUNAWAY_MAX_LOSS_PCT`). Hunt (retired r153; these exits manage an open row found at start): NO premium stop - it RECORDS the same floor

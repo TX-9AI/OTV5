@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-utils/market_calendar.py  v5.2
+utils/market_calendar.py  v5.3
+v5.3  2026-12-26  OTV5 r227 (HALF.2) — TEXT ONLY: a half day now opens Runaway only (time_utils.HALF_DAY_ENTRY_SETUPS) and flattens every position at 12:00:00 ET (time_utils.half_day_flatten_due, both reading is_half_day()); the calendar and every function here are unchanged.
 v5.2  2026-11-28  OTV5 r175 (CAL.1) — NYSE TRADES THE FRIDAY BEFORE A SATURDAY NEW YEAR'S DAY: 2027-12-31, 2032-12-31, 2038-12-31 and 2049-12-31 leave US_MARKET_HOLIDAYS (246 closures 2026-2050, was 250). NYSE Rule 7.2: a holiday on a Saturday is observed the Friday before "unless unusual business conditions exist, such as the ending of a monthly or the yearly accounting period"; NYSE's 2028 calendar: "Because the holiday falls on Saturday, January 1, 2028, no New Year's Day holiday is observed." Open 2021-12-31 and 2010-12-31; pandas_market_calendars XNYS agrees. Found by OTVpro (U02 F-CAL-1), confirmed CTL-0006. Selftest M7 inverted (2027-12-31 IS a trading day), NEW M7b (2027-12-24 and 2027-06-18 stay closed). No other date moves; every session 2026-11-30..2027-12-30 answers as before.
 v5.1  2026-11-22  OTV5 r145 (HALF.1) — TEXT ONLY: a half day is still a session (is_trading_day True, the boxes wake and record data) and OPENS NOTHING: utils/time_utils.no_entries_today() reads is_half_day() and entries_open() / risk/session_guard.can_enter refuse every entry all session. The operator, 2026-11-22: "Yes, just treat them as bank holidays. No trading." No date, list or function changes.
 v5.0  2026-10-25  OTV5 r7 (SPLIT.1) — HEADER RESET AT THE LINEAGE SPLIT. Every entry below this line is the predecessor's history (cited by its own prefix); from here each change to this file counts v5.1, v5.2, ...
@@ -66,8 +67,10 @@ the 15:40 flatten and 15:45 cross would have fired ~3 h after a 13:00 bell.
 wake, is_rth runs 09:30-13:00, data is captured, the close side is anchored as above),
 but utils/time_utils.no_entries_today() reads is_half_day() and no setup opens a
 position, paper or live. The operator, 2026-11-22: "Yes, just treat them as bank
-holidays. No trading." A date wrongly listed here would therefore also cost that
-session's entries, one more reason the list is generated, never typed.
+holidays. No trading." r227 (HALF.2, study L-123, 2026-12-26): Runaway alone may open
+on a half day and every position is flattened at 12:00:00 ET. A date wrongly listed
+here would therefore also change that session's entries and close, one more reason
+the list is generated, never typed.
 
 Run:  python3 utils/market_calendar.py            # today's verdict
       python3 utils/market_calendar.py --selftest

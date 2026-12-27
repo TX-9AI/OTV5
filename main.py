@@ -1,5 +1,12 @@
 """
-main.py  v5.64
+main.py  v5.65
+v5.65  2026-12-26  OTV5 r227 (HALF.2; study L-123 PASS; the operator 2026-12-26 "yes") — A 13:00 HALF DAY OPENS RUNAWAY ONLY, AND
+      EVERYTHING IS FLATTENED AT 12:00 ET. _safe_strategy refuses, before the setup is asked, every setup that
+      utils/time_utils.no_entries_today(now, name) blocks (on a half day: all but HALF_DAY_ENTRY_SETUPS, RunawayContinuation)
+      with one plan row (session_guard.HALF_DAY_REASON, gate entry_blocked) - PARK is never asked on a half day. The
+      12:00 flatten needs no new code here: is_hard_close_time() is True from 12:00 on a half day, so the existing
+      hard-close branch runs handle_hard_close -> flatten_all on every open record. The opening-range backstop page now
+      applies on a half day too (a setup can open). Full days unchanged.
 v5.64  2026-12-24  OTV5 r220 (ALRT.3; REC-20261223-7) — A LIVE BOX PAGES WHEN ITS INTRADAY BROKER READ FAILS IN RTH.
       12-23: the boxes logged "Intraday reconcile: broker read failed (... invalid_grant)" every 10-minute slot from
       11:10 to 12:53 ET and nothing paged (only the 12:47 restarts did). NEW _broker_read_note(ok, error, instrument,
@@ -3715,6 +3722,17 @@ def _safe_strategy(name: str, fn, ctx=None):
             return None
     except Exception as _ps_exc:                                # noqa: BLE001
         logger.warning("[plans] state of %s unreadable (%s) - asked as before", name, _ps_exc)
+    # r227 (HALF.2) — A 13:00 HALF DAY OPENS ONLY time_utils.HALF_DAY_ENTRY_SETUPS (RunawayContinuation): every other
+    # setup is not asked, one plan row with the fixed reason (gate entry_blocked). Full days: never True.
+    try:
+        from utils.time_utils import no_entries_today as _net_hd
+        if _net_hd(None, name):
+            from risk.session_guard import HALF_DAY_REASON as _HDR
+            _plan_skip(name, _HDR, gate="entry_blocked")
+            return None
+    except Exception as _hd_exc:                                # noqa: BLE001
+        logger.warning("[half-day] %s: the half-day read failed (%s) - not asked this tick", name, _hd_exc)
+        return None
     try:
         sig = fn()
         # r146 — the plan board learns this strategy was ASKED. AFTER fn().
@@ -8117,8 +8135,8 @@ def _or_backstop(established: bool) -> bool:
         if _OR_BACKSTOP["paged"] == _day or (_now.hour, _now.minute) < OR_BACKSTOP_ET:
             return False
         from utils.time_utils import close_anchored as _ca, no_entries_today as _net
-        if not is_rth() or _net(_now) or _now.time() >= _ca(HARD_CLOSE, _now):
-            return False                                       # no session, a no-entry half day, or past the close
+        if not is_rth() or _net(_now, "RunawayContinuation") or _now.time() >= _ca(HARD_CLOSE, _now):
+            return False                                       # no session, a half day no setup opens (r227), or past the close
         _OR_BACKSTOP["paged"] = _day
         _why = (_OR_INCOMPLETE["reason"].split("|", 1)[-1].strip() if _OR_INCOMPLETE["day"] == _day
                 else "get_orb_range has not returned ESTABLISHED")

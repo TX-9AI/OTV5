@@ -1,5 +1,10 @@
 """
-execution/entry_engine.py  v5.34
+execution/entry_engine.py  v5.35
+v5.35 2026-12-26  OTV5 r227 (HALF.2; study L-123) — the order choke point and the walk's re-offer let time_utils.HALF_DAY_ENTRY_SETUPS
+      (RunawayContinuation) post an opening order on a 13:00 half day (its own window still applies, 10:30); every other
+      setup is refused here as before. NEW _half_day_open(strategy), asked only after the module's entries_open() (the
+      seam checks pin, so a stubbed clock behaves as before) said no: on a half day the per-setup answer. Full days
+      unchanged.
 v5.34 2026-12-24  OTV5 r219 (ENTRY.14; REC-20261218-5; the operator 2026-12-02: "I could live with a delay causing a lower
       risk (better priced) entry, but not a delayed higher risk entry") — A MATRIX_FAIL NO LONGER BURNS THE DAY'S RUNAWAY
       FIRE; IT LEAVES ONE BETTER-PRICED RE-ENTRY. 12-18 TSLA 09:40:19: three missed shots (382.5C 2.41 / 2.43 / 2.58)
@@ -592,6 +597,17 @@ from config import (
     LIMIT_IMPROVE_TICKS
 )
 from utils.time_utils import ts_for_db, fmt_et_short, entries_open, now_et
+
+
+def _half_day_open(strategy) -> bool:
+    """r227 (HALF.2) — asked only when entries_open() (this module's name: the seam every check pins) said no: on a 13:00
+    half day, where entries_open() is False for every caller, time_utils.entries_open(strategy=) - True only for
+    time_utils.HALF_DAY_ENTRY_SETUPS (RunawayContinuation). Fails closed. Full days: False, so entries_open() decides."""
+    try:
+        from utils import time_utils as _tu
+        return bool(_tu.is_half_day_session()) and bool(_tu.entries_open(strategy=strategy))
+    except Exception:                                          # noqa: BLE001
+        return False
 from utils.heartbeat import touch as _hb_touch                     # r133 D2: never raises
 
 
@@ -817,7 +833,7 @@ class EntryEngine:
         # ⚠️ AND IT REFUSES BEFORE THE ORDER, NOT AFTER THE FILL. Returning None
         # here means no broker call, no record, no position — the caller logs a
         # no-trade and the strategy re-signals next tick.
-        if not entries_open():
+        if not entries_open() and not _half_day_open(getattr(signal, "strategy_name", None)):   # r227 (HALF.2)
             _h, _m = _cfg_entry_open()
             logger.info(
                 "[entry-gate] %s %s HELD — entries open at %02d:%02d ET "
@@ -1219,7 +1235,7 @@ class EntryEngine:
             win = (getattr(_c, "ENTRY_WINDOWS", None) or {}).get(str(strategy_name or ""))
             if not win:
                 return False, f"no entry window on record for {strategy_name!r}"
-            if not entries_open():
+            if not entries_open() and not _half_day_open(strategy_name):   # r227 (HALF.2): per setup on a half day
                 return False, "entries are closed"
             n = now_et()
             (sh, sm), (eh, em) = win

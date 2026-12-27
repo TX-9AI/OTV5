@@ -1,5 +1,6 @@
 """
-risk/session_guard.py  v5.4
+risk/session_guard.py  v5.5
+v5.5  2026-12-26  OTV5 r227 (HALF.2; study L-123; the operator 2026-12-26 "yes") — ON A 13:00 HALF DAY can_enter NO LONGER REFUSES THE WHOLE PASS: time_utils.HALF_DAY_ENTRY_SETUPS (RunawayContinuation) may open under their normal rules, so the dispatch runs; every other setup is refused one by one with HALF_DAY_REASON (main._safe_strategy asks time_utils.no_entries_today(now, name)), and the order choke points refuse them too. The "[half-day]" INFO line (once per date) says which setups open and that every position is flattened at 12:00 ET. HALF_DAY_REASON's text names the per-setup rule. Full days unchanged. If HALF_DAY_ENTRY_SETUPS were empty the r145 refusal would stand as before.
 v5.4  2026-11-22  OTV5 r145 (HALF.1) — ON A 13:00 HALF DAY can_enter REFUSES, AS ON A BANK HOLIDAY. The operator, 2026-11-22: "given our trading system, I don't think we should trade on half days"; ruling: "Yes, just treat them as bank holidays. No trading." The first gate asks time_utils.no_entries_today() (the same predicate entries_open() asks at the order choke points) and refuses with one fixed reason, HALF_DAY_REASON (no clock in it, r73), in a trading pass and a rehearsal alike, so main.attempt_new_entry asks no setup all session (one plan row per strategy, edge-triggered, gate entry_blocked) and no setup picks a contract. The first refusal of each date logs one INFO line, "[half-day] <date> is a 13:00 early close: NO ENTRIES TODAY ...", for the daily review. Full days: the gate is never reached past its test; every other gate, reason and the rehearsal are unchanged. Gate tests/check_no_half_day_entries.py.
 v5.3  2026-11-21  OTV5 r140 (MACRO.2) — THE VIX CRISIS GATE IS DELETED, the second copy of the gate the operator removed on 2026-09-17 ("VIX crisis — get rid of it. That is major opportunity."; restated 2026-11-21: "VIX 'CRISIS' is something that I view as an opportunity not as something we sit out."). can_enter refused every new entry while MacroSnapshot.new_entries_allowed was False (VIX >= 30): on Friday 2026-11-20 from 12:17 ET, VIX 39.53, it blocked every entry on all 14 boxes. The branch goes (and the field with it, macro_data v5.4); the RTH, 09:35 floor and hard-close gates and the rehearsal are unchanged. can_enter keeps its macro parameter, accepted and unused, so no caller breaks. Gate tests/check_no_vix_gate.py.
 v5.2  2026-11-14  OTV5 r119 (HYG §5.5, HYG.24) — must_close_all, seconds_to_open and log_session_state go (uncalled), and the seconds_until_rth_open import only seconds_to_open used. can_enter is unchanged. No caller anywhere (OTV5 code, tests, tools, docs, dtp: token scan + grep on r118). Nothing else changes; the module's behaviour is identical.
@@ -87,7 +88,8 @@ logger = logging.getLogger(__name__)
 
 # r145 (HALF.1) — the refusal on a 13:00 half day. Fixed text, no clock (r73), so the
 # edge-triggered plan row says it once per strategy.
-HALF_DAY_REASON = "half day (13:00 ET close) — no entries today (r145, treated as a bank holiday)"
+HALF_DAY_REASON = ("half day (13:00 ET close) — this setup opens nothing today (r145; r227: only RunawayContinuation "
+                   "opens on a half day, everything flattens at 12:00 ET)")
 _half_day_said: set = set()     # the dates whose one [half-day] line has been logged
 
 
@@ -97,10 +99,11 @@ def _say_half_day_once(d) -> None:
     if key in _half_day_said:
         return
     _half_day_said.add(key)
-    logger.info("[half-day] %s is a 13:00 early close: NO ENTRIES TODAY - no setup opens a position, "
-                "paper or live (r145 HALF.1; the operator, 2026-11-22: \"just treat them as bank holidays. "
-                "No trading.\"). The bot runs and records market data; exits and the end-of-day sequence "
-                "are unchanged.", key)
+    from utils.time_utils import HALF_DAY_ENTRY_SETUPS as _HDS, HALF_DAY_FLATTEN as _HDF
+    logger.info("[half-day] %s is a 13:00 early close: ONLY %s may open (its normal rules and window); every other "
+                "setup opens nothing (r145 HALF.1 / r227 HALF.2, study L-123), and EVERY open position is flattened "
+                "at %s ET. The bot runs and records market data.", key, ", ".join(_HDS) or "no setup",
+                _HDF.strftime("%H:%M:%S"))
 
 
 
@@ -176,10 +179,13 @@ class SessionGuard:
         # today, so nothing rehearses opening. The order choke points refuse on
         # the same predicate (entries_open), so this gate only saves the
         # dispatch: no setup is asked, no contract is picked. Full days: False.
+        # r227 (HALF.2): only time_utils.HALF_DAY_ENTRY_SETUPS (Runaway) open on a half day - the pass runs and every
+        # other setup is refused by name (main._safe_strategy, HALF_DAY_REASON) and at the order choke points.
         _n = _tu.now_et()
         if no_entries_today(_n):
             _say_half_day_once(_n.date())
-            return False, HALF_DAY_REASON
+            if not _tu.HALF_DAY_ENTRY_SETUPS:
+                return False, HALF_DAY_REASON
 
         _noted: list = []
         if not is_rth():
