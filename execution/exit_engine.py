@@ -1,5 +1,15 @@
 """
-execution/exit_engine.py  v5.48
+execution/exit_engine.py  v5.49
+v5.49  2026-12-27  OTV5 r232 (EXIT.7 MIRROR; REC-20261128-9; the operator 2026-12-14: "Do whichever version of each of those
+      you recommend that best maximize our P&L.") — THE TRAIL'S FIRST TICK NEVER LOWERS THE STOP. _update_trail's
+      first-activation branch wrote its seed entry x (1 + TRAIL_LOCK_PCT) over _trail_stops, discarding a higher trail already stored - the FVG trail written first on the same tick (armed at +20%), a
+      post-target trail, or a restart's persisted level - against "the higher of the two governs": measured on OTV5,
+      9 of 20 activations lowered a live stop 1-7 ticks (SPX 11-04 14.80 -> 14.50). The seed is now max(seed, the
+      stored trail), and the log names a kept trail; the structure-trail variant (r91, Breakout's structure-floor
+      seed, then 25% behind the move) is unchanged, exactly r497's scope. Mainline otv4 r497 (075c95a, 2026-10-20, the operator's yes) fixed
+      exactly this and was never mirrored. Still on the live path after r190 / r216: RunawayContinuation reaches the
+      trail (step 4 of _evaluate_orb) whenever the structure line and the profit lock hold. The stop only ratchets up;
+      every other rule unchanged.
 v5.48  2026-12-26  OTV5 r227 (HALF.2; study L-123 PASS; the operator 2026-12-26 "yes") — THE 12:00 HALF-DAY FLATTEN CLOSES AT THE
       MARK, THROUGH THE HARD CLOSE. On a 13:00 half day from 12:00:00 ET (time_utils.half_day_flatten_due, read on this
       module's now_et seam) _eod_label names every end-of-day close "hard_close_half_day_12:00_ET" (derived from
@@ -4046,14 +4056,20 @@ class ExitEngine:
             if structure_trail:
                 # the entry-time structural floor; the move has to earn its way
                 # above this before the trail means anything
-                initial_trail = hard_stop
+                seed = hard_stop
             else:
-                initial_trail = max(entry * (1 + TRAIL_LOCK_PCT), entry)
+                seed = max(entry * (1 + TRAIL_LOCK_PCT), entry)
+            # r232 (EXIT.7 mirror of otv4 r497): the entry x 1.25 seed never LOWERS a stored trail (the FVG trail
+            # written first on this tick, a post-target trail, a restart's level); the higher governs. Keep this
+            # argument order. The structure-floor seed (r91, Breakout) is unchanged, as in r497.
+            held = None if structure_trail else self._trail_stops.get(trade_id)   # r497's scope: the 1.25 seed
+            initial_trail = max(seed, held) if held is not None else seed
             self._trail_stops[trade_id] = initial_trail
             logger.info(
                 f"TRAIL ACTIVATED: {trade_id[:8]} "
                 f"initial_trail=${initial_trail:.2f}"
                 f"{' (structure floor)' if structure_trail else ''}"
+                + (f" (kept the stored trail over the ${seed:.2f} seed)" if initial_trail > seed else "")
             )
 
         current_trail = self._trail_stops.get(trade_id, hard_stop)

@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """
-tests/check_trail_restart.py  v5.3
+tests/check_trail_restart.py  v5.4
+v5.4  2026-12-27  OTV5 r232 (EXIT.7 mirror; REC-20261128-9) — T6 RE-PINNED, NOT WEAKENED: T6 pinned "the activation tick lands
+      where the uninterrupted engine lands", with the uninterrupted engine OVERWRITING its stored trail by the seed
+      ("mainline's EXIT.7 is the open ruling on that overwrite"). r232 lands that ruling (otv4 r497's K7): the seed never
+      lowers a stored trail. T6 now asks the same two things on the new rule: a restart with a PRE-activation level
+      (1.30, peak 1.45 < 1.50) stays UN-armed on a tick below activation (1.45: kills arm-always), and at the
+      activation tick (1.50) lands exactly where an uninterrupted engine holding the same 1.30 lands (1.30). T1-T5,
+      T7 unchanged.
 v5.3  2026-12-11  OTV5 r190 (STRUCTURE.1) — the Runaway's r190 winner side (the premium profit lock, which takes the same
       1.70 tick here as runaway_profit_lock) is pinned OFF for this checker (runaway_structure.RATCHET_ENABLED = False),
       exactly as OT_DECAY_STOP=0 pins the decay stop off: this checker proves the recovered trail in isolation; the
@@ -150,16 +157,21 @@ def main():
     # so the restart must land exactly there too - NOT keep 1.30. An arm-always seed keeps 1.30: this is the case
     # that separates "armed wherever the uninterrupted engine would be" from "armed always" on THIS tree, where
     # the Runaway seed (1.25) and the gain floor at 1.50 (1.25) coincide and mainline's 1.24-vs-1.25 case cannot.
+    # v5.4 (r232, EXIT.7): the uninterrupted engine holding the same 1.30 keeps it at activation (otv4 r497 K7)
     u = ExitEngine(paper_trading=True)
-    for px in (1.10, 1.30, 1.50):
-        u.evaluate(rec("w1"), px)
+    u._trail_stops["w1"] = 1.30
+    u.evaluate(rec("w1"), 1.50)
     t_unint = trail(u, "w1")
     f = ExitEngine(paper_trading=True)
-    f.evaluate(rec("p1", trail_stop=1.30, mfe_premium=1.45, max_premium_seen=1.45), 1.50)
+    p_rec = rec("p1", trail_stop=1.30, mfe_premium=1.45, max_premium_seen=1.45)
+    f.evaluate(p_rec, 1.45)
+    armed_below = bool(f._trail_active.get("p1"))
+    f.evaluate(p_rec, 1.50)
     t6 = trail(f, "p1")
-    check("T6 a pre-activation level (1.30, peak 1.45 < 1.50) stays un-armed; the activation tick lands where the "
-          "uninterrupted engine lands, not at 1.30",
-          t6 == t_unint and t_unint > 0 and t6 != 1.30, f"restart {t6} vs uninterrupted {t_unint}")
+    check("T6 a pre-activation level (1.30, peak 1.45 < 1.50) stays un-armed below activation; the activation tick "
+          "lands where an uninterrupted engine holding 1.30 lands (1.30, EXIT.7)",
+          not armed_below and t6 == t_unint == 1.30 and f._trail_active.get("p1") is True,
+          f"armed below={armed_below} restart {t6} vs uninterrupted {t_unint}")
 
     # T7 — ADOPTED unchanged
     g = ExitEngine(paper_trading=True)
