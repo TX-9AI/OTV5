@@ -1,5 +1,16 @@
 """
-notifications/alert_route.py  v5.3
+notifications/alert_route.py  v5.4
+v5.4  2026-12-27  OTV5 r229 (ROUTE.4; REC-20261129-8, the OTV5 half; cash protection) — THE THREE ORDER-GUARD RED PAGES
+      ARE CRITICAL. execution/order_guard's "ORDER GUARD — ...: order O FILLED after an error and is NOT in the DB",
+      "ORDER GUARD [X] — leftover working order(s) O FILLED before the cancel" and "ORDER GUARD [X] — restart could
+      not clear its working orders (...)" each name a broker position or order the box does not hold in its DB, and
+      were routed as routine (held in control's paced queue). CRITICAL_RE now carries, word for word
+      dtp r629's three (each anchored on the page's "ORDER GUARD" head): "ORDER GUARD .. FILLED after an error",
+      "ORDER GUARD .. leftover working order(s) .. FILLED before the cancel" (the order ids sit between; anchored on
+      "FILLED before the cancel" so the informational "restart found N leftover working order(s) and cancelled them
+      ... part-filled" page stays routine) and "ORDER GUARD .. restart could not clear its working orders"; each goes
+      direct AND is written via=direct for control (dedup by id). dtp alert_triage / alert_router CRIT_RE take the
+      same three (the dtp half; tests/check_alert_direct A11 holds exact parity). Alert routing only.
 v5.3  2026-12-04  OTV5 r176 (FEED.16; INCIDENT BLIND_20261203; REC-20261203-9, the box half) — A LIVE BOX BLIND FOR MORE
       THAN 120 s IN RTH IS AN EMERGENCY, EVEN WITH NO POSITION. 2026-12-03 NFLX (LIVE) was blind 09:37-15:45; its one
       BOT IS BLIND page (blind 45s, no open positions) was routed to control as info and nothing escalated. is_critical:
@@ -94,7 +105,11 @@ CRITICAL_RE = re.compile(r"EMERGENCY|CATASTROPHIC|HALT|KILL[ _-]?SWITCH|DISK|REC
                          r"BOOKING FAILED AFTER A LIVE FILL|ORDER GUARD\b[^\n]*\bstill unresolved after|"
                          r"UNRECORDED POSITION at the broker|"
                          # v5.2 (ROUTE.3): the box's own - the lost-gone close, the 90 s net, control down
-                         r"no longer holds\b[^\n]*\bNO new close|STILL NOT FILLED after|control not acking",
+                         r"no longer holds\b[^\n]*\bNO new close|STILL NOT FILLED after|control not acking|"
+                         # v5.4 (r229, ROUTE.4): execution/order_guard's three red pages (REC-20261129-8)
+                         r"ORDER GUARD\b[^\n]*\bFILLED after an error|"
+                         r"ORDER GUARD\b[^\n]*\bleftover working order\(s\)[^\n]*\bFILLED before the cancel|"
+                         r"ORDER GUARD\b[^\n]*\brestart could not clear its working orders",
                          re.IGNORECASE)
 # v5.2 (ROUTE.3): ADP (an adopted position) is critical unless the record says the box is paper (dtp paper_box).
 CRITICAL_UNLESS_PAPER = frozenset({"ADP"})

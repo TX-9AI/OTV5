@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """
-tests/check_alert_direct.py  v5.2
+tests/check_alert_direct.py  v5.3
+v5.3  2026-12-27  OTV5 r229 (ROUTE.4; REC-20261129-8) — A11 RE-PINNED, NOT WEAKENED: alert_route v5.4 adds execution/
+      order_guard's three red pages to CRITICAL_RE (dtp r629's alternatives, each anchored on "ORDER GUARD": "..
+      FILLED after an error", ".. leftover working order(s) .. FILLED before the cancel", ".. restart could not clear
+      its working orders"); the frozen dtp lists carry them (the dtp half of the
+      same recommendation) and GUARD_PHRASES joins BOX_PHRASES as phrases dtp must hold in BOTH alert_triage and
+      alert_router. Exact parity both ways is unchanged: A11 stays red against a live dtp source that lacks them.
 v5.2  2026-12-21  OTV5 r214 (EXIT.21) — A4 / A5 RE-PINNED, NOT WEAKENED: r214's hard cap reads the book and the positions
       before every fresh close, so A4's "no positions read" (the 90 s watch reads no broker) becomes "exactly one positions
       read per close posted" (the cap's; the watch still adds none - A7 is unchanged). A5's fill-on-the-3rd-pass scenario
@@ -88,15 +94,26 @@ DTP_TRIAGE_CRIT = (r"EMERGENCY|CATASTROPHIC|HALT|KILL[ _-]?SWITCH|RECONCILE MISM
                    r"LONE SHORT|GO TO TASTYTRADE NOW|"
                    r"BOOKING FAILED AFTER A LIVE FILL|ORDER GUARD\b[^\n]*\bstill unresolved after|"
                    r"UNRECORDED POSITION at the broker|"
-                   r"no longer holds\b[^\n]*\bNO new close|STILL NOT FILLED after|control not acking")
+                   r"no longer holds\b[^\n]*\bNO new close|STILL NOT FILLED after|control not acking|"
+                   r"ORDER GUARD\b[^\n]*\bFILLED after an error|"
+                   r"ORDER GUARD\b[^\n]*\bleftover working order\(s\)[^\n]*\bFILLED before the cancel|"
+                   r"ORDER GUARD\b[^\n]*\brestart could not clear its working orders")
 DTP_ROUTER_CRIT = (r"EMERGENCY|CATASTROPHIC|HALT|KILL[ _-]?SWITCH|DISK|RECONCILE MISMATCH|could not be cancelled|"
                    r"LONE SHORT|GO TO TASTYTRADE NOW|"
                    r"BOOKING FAILED AFTER A LIVE FILL|ORDER GUARD\b[^\n]*\bstill unresolved after|"
                    r"UNRECORDED POSITION at the broker|"
-                   r"no longer holds\b[^\n]*\bNO new close|STILL NOT FILLED after|control not acking")
+                   r"no longer holds\b[^\n]*\bNO new close|STILL NOT FILLED after|control not acking|"
+                   r"ORDER GUARD\b[^\n]*\bFILLED after an error|"
+                   r"ORDER GUARD\b[^\n]*\bleftover working order\(s\)[^\n]*\bFILLED before the cancel|"
+                   r"ORDER GUARD\b[^\n]*\brestart could not clear its working orders")
 DTP_CODES = {"HCF", "EXR", "SLC", "RCU"}
 # alert_route v5.2's own three (ROUTE.3): dtp r592 must hold each in BOTH alert_triage and alert_router
 BOX_PHRASES = {r"no longer holds\b[^\n]*\bNO new close", r"STILL NOT FILLED after", r"control not acking"}
+# v5.3 (r229, ROUTE.4): order_guard's three red pages - dtp must hold each in BOTH alert_triage and alert_router too
+GUARD_PHRASES = {r"ORDER GUARD\b[^\n]*\bFILLED after an error",
+                 r"ORDER GUARD\b[^\n]*\bleftover working order\(s\)[^\n]*\bFILLED before the cancel",
+                 r"ORDER GUARD\b[^\n]*\brestart could not clear its working orders"}
+BOX_PHRASES = BOX_PHRASES | GUARD_PHRASES
 
 
 def check(name, ok, detail=""):
