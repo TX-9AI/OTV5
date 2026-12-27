@@ -1,6 +1,17 @@
 #!/usr/bin/env python3
 """
-warehouse/retention_purge.py  v5.7
+warehouse/retention_purge.py  v5.8
+v5.8  2026-12-27  OTV5 r234 (RET.3; REC-20261129-5) — CANDLES AND CHAIN SNAPSHOTS ARE CUT AT WHAT S3 CONFIRMED. The
+      candles (RETENTION_DAYS) and the chain_snapshots date tree (TREE_DAYS) were deleted by age alone, so a push
+      failing longer than a window would have destroyed the only copy (nothing lost so far). Candles: each
+      symbol+interval is cut at min(age cutoff, its candle_ledger.json mark + 1 ms) (`SYM|interval`, the newest bar
+      s3_push.push_candles read back); an own pair with no mark keeps its rows; another family's pair (never pushed,
+      the s3_push allow-list) stays age-only; an unreadable own symbol holds every unmarked pair. chain_snapshots: an
+      old `<date>/` dir is kept while any own `<SYM>.jsonl.gz` in it has fewer confirmed lines in chain_ledger.json
+      (push_file's {"n": ...}, paths compared resolved) than complete lines on disk. A ledger absent or unreadable
+      on a box that pushes deletes nothing from that table/tree (one log line each, like RET.2's CDC ledger); a box
+      that provably never pushes (_box_never_pushes, r233) stays age-only. A healthy push deletes exactly what the
+      age-only purge did. Constants in this file only. Gate NEW tests/check_purge_push_mark.py P1-P10.
 v5.7  2026-12-14  OTV5 r199 (LOG.6; REC-20261209-6) — PREDICT_ARTIFACT_DAYS: tick_series 20, marks_read_series 20 in
       predict_log.db (utils/predict_log's own store since r199, beside the derived store: <dir of derived_db>/predict_log.db),
       clamped to the same `dseries|<table>` push mark (_safe_cutoff), so an unshipped row is never deleted. Its WAL is
@@ -289,6 +300,7 @@ Run:  python3 warehouse/retention_purge.py            # dry, prints the plan
 from __future__ import annotations
 
 import fcntl
+import gzip
 import os
 import sqlite3
 import sys
@@ -529,6 +541,116 @@ def _rowid_cap(table, path=None):
         return int(led["pseries|%s" % table]), ""
     except (OSError, ValueError, KeyError, TypeError):
         return None, "no push cursor (pseries|%s) - none pruned: S3 cannot be shown to hold these rows" % table
+
+
+# ── r234 (RET.3) — CANDLES AND CHAIN SNAPSHOTS ARE CUT AT WHAT S3 CONFIRMED ─────────────────────────────────────────
+# candle_ledger.json `SYM|interval` = the newest ts_epoch_ms push_candles read back; chain_ledger.json {path: {"n"}}
+# = the lines push_file read back. A ledger absent or unreadable on a box that pushes deletes nothing (RET.2's rule).
+CHAIN_LEDGER = os.path.join(_STATE_DIR, "chain_ledger.json")
+CHAIN_SUFFIX = ".jsonl.gz"            # s3_push.discover's suffix for the chain tree
+
+
+def _read_ledger(path):
+    """(dict, "") or (None, why) for a JSON-object ledger."""
+    import json
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            led = json.load(fh)
+    except FileNotFoundError:
+        return None, "absent"
+    except (OSError, ValueError) as exc:
+        return None, "unreadable (%s)" % type(exc).__name__
+    if not isinstance(led, dict):
+        return None, "unreadable (not an object)"
+    return led, ""
+
+
+def _push_scope():
+    """allowed(sym) -> bool, s3_push's own allow-list for this box's own symbol; None when the own symbol is unread
+    (the pusher then uploads nothing, so nothing may be treated as another family's)."""
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "_rp_s3_push", os.path.join(os.path.dirname(os.path.abspath(__file__)), "s3_push.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        me = str(mod.own_symbol() or "").strip()
+        if me:
+            return lambda sym: mod.allowed_symbol(sym, me)
+    except Exception:  # noqa: BLE001 - unread own symbol holds every unmarked pair
+        pass
+    return None
+
+
+def _candle_cut(sym, interval, age_cut_ms, led, allowed):
+    """(cut_ms or None, note): rows of this pair with ts_epoch_ms < cut_ms may go; None = keep them all."""
+    lk = "%s|%s" % (sym, interval)
+    if allowed is not None and not allowed(sym):
+        return age_cut_ms, ""                    # another family: never pushed by design, age only
+    try:
+        hwm = int(led[lk])
+    except (KeyError, TypeError, ValueError):
+        return None, "%s (no push mark)" % lk
+    if hwm + 1 < age_cut_ms:
+        return hwm + 1, "%s (push mark %.1f day(s) behind the window)" % (lk, (age_cut_ms - hwm) / 86400000.0)
+    return age_cut_ms, ""
+
+
+def _complete_lines(path):
+    """Complete lines in a multi-member gzip, counted as s3_push.read_lines reads them."""
+    n, last_nl = 0, True
+    try:
+        with gzip.open(path, "rb") as fh:
+            for raw in fh:
+                n += 1
+                last_nl = raw.endswith(b"\n")
+    except Exception:  # noqa: BLE001 - a torn member ends the read, as in read_lines
+        pass
+    return n if last_nl else n - 1
+
+
+def _chain_hold(root, cutoff_day, allowed):
+    """(hold(name) -> bool, note): a <date>/ dir older than cutoff_day is held while any own chain file in it has
+    fewer lines confirmed in chain_ledger.json than complete lines on disk."""
+    never, why = _box_never_pushes()
+    if never:
+        return (lambda _n: False), "age only: this box never pushes - %s" % why
+    led, err = _read_ledger(CHAIN_LEDGER)
+    if led is None:
+        return (lambda _n: True), ("chain ledger %s (%s) - no date directory deleted: S3 cannot be shown to hold "
+                                   "them" % (err, CHAIN_LEDGER))
+    confirmed = {}
+    for k, v in led.items():
+        try:
+            confirmed[os.path.realpath(k)] = int((v or {}).get("n", 0) or 0)
+        except (AttributeError, TypeError, ValueError):
+            continue
+    held = []
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        names = []
+    for n in names:
+        d = os.path.join(root, n)
+        if n >= cutoff_day or not os.path.isdir(d):
+            continue
+        try:
+            files = sorted(os.listdir(d))
+        except OSError:
+            held.append(n)
+            continue
+        for f in files:
+            if not f.endswith(CHAIN_SUFFIX):
+                continue
+            if allowed is not None and not allowed(f[:-len(CHAIN_SUFFIX)]):
+                continue                         # another family: never pushed by design
+            p = os.path.realpath(os.path.join(d, f))
+            if confirmed.get(p, 0) != _complete_lines(p):
+                held.append(n)
+                break
+    held_set = set(held)
+    note = ("kept %d date dir(s) S3 has not confirmed: %s" % (len(held), ", ".join(held))) if held else ""
+    return (lambda name: name in held_set), note
 
 
 # 🔑 r255 — DATE-PARTITIONED FILE TREES under data/. Not tables: the unit of
@@ -838,7 +960,7 @@ def _et_cutoff(days: int) -> str:
     return (now - timedelta(days=days)).date().isoformat()
 
 
-def _tree_purge(root: str, days, apply: bool) -> int:
+def _tree_purge(root: str, days, apply: bool, hold=None) -> int:
     """Remove whole `<date>/` directories older than the cutoff. -> dirs removed.
 
     ⚠️ `days is None` MEANS DECLARED-BUT-INERT AND RETURNS -1, which the caller
@@ -848,6 +970,7 @@ def _tree_purge(root: str, days, apply: bool) -> int:
     ⚠️ THE NAME IS THE GUARD. Only a directory whose name parses as a date is
     ever considered, so a stray file or a scratch folder under the tree cannot
     be deleted by a rule written for dates.
+    r234 (RET.3): `hold(name)` True keeps that directory (S3 has not confirmed it); None = age only.
     """
     if days is None:
         return -1
@@ -865,6 +988,8 @@ def _tree_purge(root: str, days, apply: bool) -> int:
         except ValueError:
             continue
         if n >= cutoff:
+            continue
+        if hold is not None and hold(n):
             continue
         removed += 1
         if apply:
@@ -1139,16 +1264,46 @@ def purge(apply: bool = False, feed_db: str = "", derived_db: str = "") -> dict:
     removed: dict = {}
     failed: list = []
 
+    # r234 (RET.3): the own-symbol allow-list, read once, only on a box that pushes
+    never, never_why = _box_never_pushes()
+    allowed = None if never else _push_scope()
+
     fc = _open(feed_db)
     if fc is not None:
+        # r234 (RET.3): candles are cut per symbol+interval at the push mark (candle_ledger.json `SYM|interval`)
+        c_led, c_err = (None, "") if never else _read_ledger(SERIES_LEDGER)
+        c_held = []
+        if never:
+            _log("🛡️ candles: age only: this box never pushes - %s" % never_why)
+        elif c_led is None:
+            _log("🛡️ candles: candle ledger %s (%s) - no candle deleted: S3 cannot be shown to hold them"
+                 % (c_err, SERIES_LEDGER))
         for interval, days in RETENTION_DAYS.items():
             if not days:
                 continue                      # None = keep everything
             cutoff_ms = int((now - days * DAY) * 1000)
+            if never:
+                plan = [("interval=? AND ts_epoch_ms < ?", (interval, cutoff_ms))]
+            elif c_led is None:
+                plan = []
+            else:
+                try:
+                    syms = [r[0] for r in fc.execute(
+                        "SELECT DISTINCT symbol FROM candles WHERE interval=? AND ts_epoch_ms < ?",
+                        (interval, cutoff_ms))]
+                except sqlite3.Error:
+                    continue
+                plan = []
+                for sym in syms:
+                    cut, why = _candle_cut(sym, interval, cutoff_ms, c_led, allowed)
+                    if why:
+                        c_held.append(why)
+                    if cut is not None:
+                        plan.append(("interval=? AND symbol IS ? AND ts_epoch_ms < ?", (interval, sym, cut)))
             try:
-                n = fc.execute(
-                    "SELECT COUNT(*) FROM candles WHERE interval=?"
-                    " AND ts_epoch_ms < ?", (interval, cutoff_ms)).fetchone()[0]
+                n = 0
+                for where, args in plan:
+                    n += fc.execute("SELECT COUNT(*) FROM candles WHERE " + where, args).fetchone()[0]
             except sqlite3.Error:
                 continue
             removed[f"candles/{interval}"] = n
@@ -1161,10 +1316,13 @@ def purge(apply: bool = False, feed_db: str = "", derived_db: str = "") -> dict:
                 # 🔴 r256 GUARDED THE FAILURE; r416 GUARDS THE DURATION. One
                 # table failing must cost that table and not the run — and a
                 # run that cannot finish must keep what it finished.
-                got, _out = _delete_batched(
-                    fc, "candles", "interval=? AND ts_epoch_ms < ?",
-                    (interval, cutoff_ms), failed, deadline)
+                got = 0
+                for where, args in plan:
+                    g, _out = _delete_batched(fc, "candles", where, args, failed, deadline)
+                    got += g
                 removed[f"candles/{interval}"] = got
+        if c_held:
+            _log("🛡️ candles: kept, S3 has not confirmed them: " + ", ".join(c_held))
 
         for table, days in ARTIFACT_DAYS.items():
             if table in NEVER_PURGE:
@@ -1310,7 +1468,13 @@ def purge(apply: bool = False, feed_db: str = "", derived_db: str = "") -> dict:
     # ── r255: date-partitioned file trees ───────────────────────────────────
     for tree, days in TREE_DAYS.items():
         root = os.path.join(HERE, "data", tree)
-        n = _tree_purge(root, days, apply)
+        hold = None
+        if tree == "chain_snapshots" and days is not None:
+            # r234 (RET.3): a date directory S3 has not confirmed is kept
+            hold, _note = _chain_hold(root, _et_cutoff(int(days)), allowed)
+            if _note:
+                _log(f"🛡️ tree/{tree}: {_note}")
+        n = _tree_purge(root, days, apply, hold)
         # ⚠️ -1 IS "DECLARED, NOT ENFORCED" AND MUST NOT RENDER AS ZERO.
         removed[f"tree/{tree}"] = ("declared, not enforced" if n < 0 else n)
 
