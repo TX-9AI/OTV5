@@ -1,5 +1,14 @@
 """
-main.py  v5.65
+main.py  v5.66
+v5.66  2026-12-27  OTV5 r228 (BAL.1; REC-20261226-1) — A LIVE BOX PROVES THE ACCOUNT'S CASH MOVED ONLY BY TRADING (the
+      operator's concern: funds used to buy crypto and moved off the exchange). NEW _balance_start(state): main() calls
+      it on a LIVE box right after the startup reconcile (the 09:15 wake and every restart): utils/balance_continuity
+      .start_check - today's cash balance against the stored prior close and every transaction since it. NEW
+      _balance_close_pass(state): the observing branch calls it after _fade_record_pass every pass; on a LIVE box
+      balance_continuity.pass_ takes the close read once a day from the bell + 60 s (16:01 ET, 13:01 on a half day),
+      before the 16:05 conductor. Each logs one "[balance-continuity] START|EOD verdict=..." line (dollar amounts and a
+      verdict, never an account number) and a RED pages CRITICAL (code RCU). A paper box calls neither. No call in the
+      RTH tick; the r220 broker-read page is unchanged (a failed read here is UNREAD, not a mismatch).
 v5.65  2026-12-26  OTV5 r227 (HALF.2; study L-123 PASS; the operator 2026-12-26 "yes") — A 13:00 HALF DAY OPENS RUNAWAY ONLY, AND
       EVERYTHING IS FLATTENED AT 12:00 ET. _safe_strategy refuses, before the setup is asked, every setup that
       utils/time_utils.no_entries_today(now, name) blocks (on a half day: all but HALF_DAY_ENTRY_SETUPS, RunawayContinuation)
@@ -5318,6 +5327,28 @@ def _fade_record_pass() -> None:
         logger.debug("[fade1545] pass skipped: %s", exc)
 
 
+def _balance_start(state) -> None:
+    """r228 (BAL.1) — a LIVE box's START balance-continuity verdict (utils/balance_continuity.start_check). Never
+    raises; a paper box never calls the broker for it."""
+    if getattr(state, "paper_trading", True):
+        return
+    try:
+        from utils import balance_continuity as _bal
+        _bal.start_check(os.environ.get("OT_INSTRUMENT", INSTRUMENT))
+    except Exception as exc:                                    # noqa: BLE001
+        logger.error("[balance-continuity] START skipped (%s)", type(exc).__name__)
+
+
+def _balance_close_pass(state) -> None:
+    """r228 (BAL.1) — the observing branch: a LIVE box's close read and EOD verdict, once a day after the bell
+    (utils/balance_continuity.pass_). Never raises; paper: nothing."""
+    try:
+        from utils import balance_continuity as _bal
+        _bal.pass_(os.environ.get("OT_INSTRUMENT", INSTRUMENT), bool(getattr(state, "paper_trading", True)))
+    except Exception as exc:                                    # noqa: BLE001
+        logger.debug("[balance-continuity] close pass skipped: %s", exc)
+
+
 def _iv_rank_pass() -> None:
     """r200 (IVR.1) — RECORD ONLY: utils/iv_rank.pass_() starts at most one background /market-metrics refresh when the
     cached IV rank is due (never waits on it). Pre-open: every observing pass; RTH: after the tick's orders. Never
@@ -6768,6 +6799,7 @@ def main_loop(state: BotState):
                 _overnight_record_pass()                        # r197 (OVN.1): record only, pre-open, once a day
                 _iv_rank_pass()                                 # r200 (IVR.1): record only, a background refresh
                 _fade_record_pass()                             # r217 (FADE.1): record only, SPX; settle + catch-up
+                _balance_close_pass(state)                      # r228 (BAL.1): LIVE only, the close read once a day
                 if _rehearsal_disabled():
                     _rehearsal_note(state)
                     secs = seconds_until_rth_open()
@@ -8401,6 +8433,7 @@ def main():
     _recover_open_position(state, restart_type)
     if not state.paper_trading:                                 # r150 (OGAP.5): the walled paper book, after the cash
         _paper_wall.recover()
+    _balance_start(state)                                       # r228 (BAL.1): LIVE only, the START verdict
 
     # ── Fetch ORB range on start/restart ─────────────────────────────────────
     # Runs unconditionally: get_orb_range.py always writes the last valid range

@@ -136,3 +136,6 @@ data/dxlink_assign.json
 data/dxlink_assign.json.tmp
 data/option_candles_state.json
 data/option_candles_state.json.tmp
+# r228 (BAL.1) - utils/balance_continuity's stored close / start (dollar amounts; runtime only, never pushed)
+data/balance_continuity.json
+data/balance_continuity.json.tmp

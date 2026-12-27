@@ -1,5 +1,12 @@
 """
-notifications/alert_manager.py  v5.8
+notifications/alert_manager.py  v5.9
+v5.9  2026-12-27  OTV5 r228 (BAL.1; REC-20261226-1) — NEW send_balance_mismatch_alert(instrument, phase, reasons, money,
+      crypto, detail): utils/balance_continuity's RED verdict (START at a live start, EOD after the close): money moved
+      in the account (a withdrawal / transfer / ACH / journal / wire, or crypto), a transaction it cannot class, or the
+      cash balance / booked P&L does not reconcile with the broker's transactions. Code RCU (alert_route CRITICAL_CODES:
+      sent direct AND written for control, the r220 path) and the words "BALANCE RECONCILE MISMATCH" (CRITICAL_RE on the
+      box and in control's triage). Carries dollar amounts, counts and reason words only - never an account number, a
+      credential or a transaction's description. Every other send_* is unchanged.
 v5.8  2026-12-24  OTV5 r220 (ALRT.3; REC-20261223-7) — NEW send_broker_read_failed_alert(instrument, fails, since_et,
       error) and send_broker_read_restored_alert(instrument, fails, failing_for_s). 12-23: every box logged "Intraday
       reconcile: broker read failed ... invalid_grant" from 11:10 to 12:53 ET and nothing paged. The failure page uses
@@ -487,6 +494,20 @@ class AlertManager:
             f"({float(failing_for_s or 0) / 60.0:.0f} min) | {fmt_et_short()}",
             code="MSG", meta={"cause": "broker_read_restored", "fails": int(fails), "paper": False,
                               "failing_for_s": round(float(failing_for_s or 0), 1)})
+
+    def send_balance_mismatch_alert(self, instrument: str, phase: str, reasons, money: int = 0, crypto: int = 0,
+                                    detail: str = "") -> bool:
+        """r228 (BAL.1) - the account's cash did not move by trading alone (utils/balance_continuity RED; once per phase
+        per day). CRITICAL by its code (RCU) and by its words. No account number, credential or description."""
+        why = ", ".join(str(r) for r in (reasons or ())) or "?"
+        moved = int(money or 0) + int(crypto or 0)
+        head = ("MONEY MOVED: %d money movement(s), %d crypto transaction(s) | GO TO TASTYTRADE NOW | " % (
+            int(money or 0), int(crypto or 0))) if moved else ""
+        return self._send(
+            f"\U0001F534 BALANCE RECONCILE MISMATCH | {instrument} | LIVE | {phase} | {head}reasons: {why} | "
+            f"{' '.join(str(detail or '').split())[:600]} | {fmt_et_short()}",
+            code="RCU", meta={"cause": "balance_continuity", "phase": str(phase), "reasons": list(reasons or ()),
+                              "money": int(money or 0), "crypto": int(crypto or 0), "paper": False})
 
     def send_blind_alert(self, instrument: str, snapshot: dict,
                          open_positions: Optional[list] = None,
