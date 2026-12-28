@@ -1,5 +1,19 @@
 """
-data/candle_feed.py  v5.15
+data/candle_feed.py  v5.16
+v5.16 2026-12-27  OTV5 r238 (FEED.11; REC-20261209-3, operator 2026-12-14: "Do whichever version of each of those you
+      recommend that best maximize our P&L") — A CLOSED BAR TAKES THE VENDOR'S VOLUME CORRECTION. Measured 2026-12-14
+      (r199 row FEED.11): the "shrunken SOFI 5m" was a correct 5m beside an INFLATED 1m - after a reconnect one forming
+      1m carried the minute's tape twice (SOFI 12-07 10:00: 109,341.95 stored and pushed; the vendor re-sent 62,725.95
+      at 10:01:26 and FEED.9b refused it, since it keeps any version that does not lose more than 5% of the volume);
+      also CVX 12-07 / 12-09, AMZN 12-09, and inflated 5m on GOOGL / UNH. 1m is never refereed, so the inflated
+      minute was permanent, fed PARK's commitment gate and Breakout's volume base, and made FEED.10 judge the right 5m
+      "short". NEW _take_correction_locked, asked only when the FEED.9b rule refused a row and FEED.10 did not handle
+      it: a CLOSED bar (1m / 5m / 15m / 1h, its span elapsed) whose new version has EXACTLY the stored open, high, low
+      and close and a smaller, positive volume replaces the stored volume (the double-count signature); one
+      "FEED.11: took the vendor's volume correction" line per (symbol, interval) with the stored and taken values.
+      A 10-08-style slice changes the open or the range and is still refused; a forming bar, a 0-volume (index) bar, a
+      new volume of 0 / NULL and 1d (last-write-wins already) are unchanged. Not in this change: re-pushing a corrected
+      bar to S3 (s3_push ships each bar once; the warehouse keeps the inflated copy, named in the row).
 v5.15 2026-12-15  OTV5 r201 (ORP.4; REC-20261215-3) — THE OPENING-TAPE RESCUE RE-PULLS ONLY FOR MISSING 1m BARS. The
       operator, 2026-12-15: the 1m candle is canonical and the 5m candle only its backup; "Nothing compares the 5m bar
       against the 1m bars or blocks on a mismatch, ever". _maybe_rescue_opening_range now asks
@@ -1584,6 +1598,7 @@ def _within_rth(ts_ms: int, interval: str) -> bool:
 
 # ── v4.20 FEED.10 — the 1m referee's spans, grace and helpers ───────────────────
 _REFEREE_SPAN_MIN = {"5m": 5, "15m": 15, "1h": 60}
+_CORRECTION_SPAN_MIN = {"1m": 1, "5m": 5, "15m": 15, "1h": 60}   # v5.16 FEED.11: the bars a volume correction can reach
 REFEREE_CLOSE_GRACE_S = 60.0    # r277: a bar is refereed only once its span + this has passed - the final live
                                 # update and the bar's last 1m both land well inside it (was 5.0 in r276)
 
@@ -1995,6 +2010,7 @@ class FeedStore:
         # EXT subscription), and a refusal has to be judgeable after the fact.
         refused: Dict[Tuple[str, str], List[Tuple]] = {}
         overrode: Dict[Tuple[str, str], List[Tuple]] = {}
+        corrected: Dict[Tuple[str, str], List[Tuple]] = {}
         now_ms = _time.time() * 1000.0
         for r in rows:
             span = _REFEREE_SPAN_MIN.get(r[1])
@@ -2003,7 +2019,14 @@ class FeedStore:
                 if done:
                     continue
             if self.conn.execute(self._UPSERT_CANDLE_SQL, r).rowcount == 0:
+                if self._take_correction_locked(r, now_ms, corrected):   # v5.16 FEED.11
+                    continue
                 refused.setdefault((r[0], r[1]), []).append(r)
+        for (sym, iv), cc in corrected.items():
+            r, stored = cc[0]
+            logger.info("FEED.11: took the vendor's volume correction on %d %s %s bar(s) (same OHLC, smaller "
+                        "volume: a double-counted bar); first ts=%d stored OHLCV=%s taken OHLCV=%s",
+                        len(cc), sym, iv, r[2], stored, tuple(r[3:8]))
         for (sym, iv), rr in refused.items():
             first = rr[0]
             kept = self.conn.execute(
@@ -2025,6 +2048,35 @@ class FeedStore:
         self.conn.executemany(
             "INSERT OR REPLACE INTO feed_meta (symbol, interval, last_write_epoch) "
             "VALUES (?,?,?)", [(s, i, now) for (s, i) in touched])
+
+    def _take_correction_locked(self, r: Tuple, now_ms: float, corrected) -> bool:
+        """v5.16 FEED.11 — the vendor's volume correction of a CLOSED bar the FEED.9b rule just refused. True (and the
+        stored volume replaced) only when the bar's span has elapsed, the stored row has the very same open, high, low
+        and close as `r`, and r's volume is positive and smaller than the stored one (the double-count signature: SOFI
+        2026-12-07 10:00 1m, 109,341.95 stored, 62,725.95 re-sent at 10:01:26). Anything else - a forming bar, another
+        open or range (a 10-08-style slice), a 0-volume or NULL side, 1d, any error - False: the refusal stands."""
+        try:
+            span = _CORRECTION_SPAN_MIN.get(r[1])
+            if span is None or r[2] + span * 60_000 > now_ms:
+                return False
+            new_v = r[7]
+            if new_v is None or not (float(new_v) > 0):
+                return False
+            stored = self.conn.execute(
+                "SELECT open, high, low, close, volume FROM candles WHERE "
+                "symbol=? AND interval=? AND ts_epoch_ms=?", (r[0], r[1], r[2])).fetchone()
+            if stored is None or any(x is None for x in stored):
+                return False
+            if tuple(float(x) for x in stored[:4]) != tuple(float(x) for x in r[3:7]):
+                return False
+            if not (float(new_v) < float(stored[4])):
+                return False
+            self.conn.execute("UPDATE candles SET volume=? WHERE symbol=? AND interval=? AND ts_epoch_ms=?",
+                              (float(new_v), r[0], r[1], r[2]))
+            corrected.setdefault((r[0], r[1]), []).append((r, tuple(stored)))
+            return True
+        except Exception:                                        # noqa: BLE001 — the refusal stands, never raise
+            return False
 
     def _referee_one_locked(self, r: Tuple, span: int, refused, overrode) -> bool:
         """FEED.10 for ONE closed 5m/15m/1h row. True when it handled the row; False

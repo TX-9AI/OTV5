@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""tests/check_bar_referee.py  v5.0
+"""tests/check_bar_referee.py  v5.1
+v5.1  2026-12-27  OTV5 r238 (FEED.11) — R5 RE-POINTED (section 38.4), not weakened: its stored QQQ_EXT 5m bar was the
+      1m aggregate's OHLC at DOUBLE the volume, which is exactly the double-count FEED.11 (candle_feed v5.16) now
+      corrects without the referee, so the "incomplete minutes: 9b refuses" half no longer isolated the referee's
+      scope. The stored bar's close now sits 0.05 off the aggregate (as a real inflated replay's can), so FEED.11
+      does not apply and R5 still proves what it is for: with an *_EXT minute missing the 9b rule refuses even
+      though the plain series holds that minute; complete, the referee takes the replay. Every other check unchanged.
 v5.0  2026-10-25  OTV5 r7 (SPLIT.1) — HEADER RESET AT THE LINEAGE SPLIT. Every entry below this line is the predecessor's history (cited by its own prefix); from here each change to this file counts v5.1, v5.2, ...
 v1.1  2026-10-12  OTV4TEST r277 (FEED.10b) — R11-R13, from 1-REPORTER's critique (MSG-1REP-1012-12). R11: a
       bar's FINAL live update that lands 10 s after its close, while its last 1m is still partial in the store,
@@ -223,7 +229,8 @@ def main():
                  for k in range(5)]
         ea = agg(ext_m)
         mins_in("QQQ_EXT", ext_m)
-        st.conn.execute("INSERT INTO candles VALUES ('QQQ_EXT','5m',?,?,?,?,?,?)", (TE,) + tuple(ea[:4]) + (ea[4] * 2,))
+        st.conn.execute("INSERT INTO candles VALUES ('QQQ_EXT','5m',?,?,?,?,?,?)",      # v5.1: close 0.05 off (FEED.11)
+                        (TE,) + tuple(ea[:3]) + (ea[3] + 0.05, ea[4] * 2))
         mins_in("QQQ", ext_m)                                   # the plain series holds the same minutes too
         st.conn.execute("INSERT INTO candles VALUES ('QQQ','5m',?,?,?,?,?,?)", (TE,) + tuple(ea[:4]) + (ea[4] * 2,))
         st.conn.execute("DELETE FROM candles WHERE symbol='QQQ_EXT' AND interval='1m' AND ts_epoch_ms=?", (TE + 240_000,))

@@ -4,9 +4,9 @@
 Do not edit by hand: the generator runs inside the land command and
 the canary fails on drift (WORKING_AGREEMENT 33).
 
-651 Python modules across 12 local packages.
+652 Python modules across 12 local packages.
 
-**Reached by:** 147 imported · 25 declared entry points · 395 referenced from a script, unit or doc but never imported · **84 by nothing here**.
+**Reached by:** 147 imported · 25 declared entry points · 396 referenced from a script, unit or doc but never imported · **84 by nothing here**.
 
 ⚠️ The last group is a REVIEW LIST, not a delete list. A
 `land.spec CHECK` line ships inside a tarball and is never
@@ -42,7 +42,7 @@ execution.exit_engine); every such edge is listed below like any other.
 - `analysis/market_state.py` - the structural state assembly.
   **Carries the vocabulary, classifies nothing.**
 
-**Where the evidence lives:** `tests/` holds 435 standing
+**Where the evidence lives:** `tests/` holds 436 standing
 checks (`check_*.py`, all run by `tools/boot_sweep.py` at boot)
 plus the studies that produced every threshold in
 `docs/TRADES.md`. **A number in a strategy file should be
@@ -65,7 +65,7 @@ Change these with the most care; a break here reaches everything downstream.
 | `execution/position_manager.py` | 58 | check_absent_inputs.py, check_admission.py, check_admission_wired.py, check_blind_reacquire.py |
 | `strategy/plan.py` | 58 | breakout_plan.py, check_anchors.py, check_breakout_rearm.py, check_chain_ordering.py |
 | `data/derived_store.py` | 44 | anchors.py, breakout_plan.py, check_breakout_rearm.py, check_derived_layer.py |
-| `data/options_chain.py` | 43 | base_strategy.py, check_armed_iv_term.py, check_armed_matrix.py, check_blind_reacquire.py |
+| `data/candle_feed.py` | 43 | breakout_plan.py, candle_logger.py, check_absent_inputs.py, check_audit_20260823.py |
 
 ## Every module
 
@@ -191,7 +191,7 @@ Change these with the most care; a break here reaches everything downstream.
 
 ### `data/candle_feed.py`
 - **calls:** `analysis/__init__.py`, `analysis/opening_tape.py`, `config.py`, `data/tasty_client.py`, `strategy/park_plan.py`, `utils/__init__.py`, `utils/market_calendar.py`, `utils/predict_log.py`
-- **called by:** `analysis/gap_measure.py`, `analysis/tape_at_level.py`, `data/candle_logger.py`, `data/market_data.py`, `derived/counterfactual.py`, `derived/levels.py`, `derived/surface.py`, `execution/fill_observers.py`, `main.py`, `strategy/breakout_plan.py`, `strategy/park_plan.py`, `strategy/shadow_rules.py`, `tests/check_absent_inputs.py`, `tests/check_audit_20260823.py`, `tests/check_bar_referee.py`, `tests/check_brk_cash_index.py`, `tests/check_brk_spec_1029.py`, `tests/check_brk_strike_inside.py`, `tests/check_brk_zero_risk.py`, `tests/check_ext_polarity.py`, `tests/check_feed_always_on.py`, `tests/check_feed_fractional_size.py`, `tests/check_feed_log_noise.py`, `tests/check_feed_node_rest.py`, `tests/check_feed_session_release.py`, `tests/check_foreign_symbol_board.py`, `tests/check_gap_measure.py`, `tests/check_half_day_rth.py`, `tests/check_key_vocabulary.py`, `tests/check_oneshot_lead.py`, `tests/check_orb_1m_canonical.py`, `tests/check_orb_incomplete.py`, `tests/check_park_commit.py`, `tests/check_predict_log.py`, `tests/check_preempt_record.py`, `tests/check_prime_ramp.py`, `tests/check_rebuild_1m.py`, `tests/check_reconnect_jitter.py`, `tests/check_replay_overwrite.py`, `tests/check_seed_candles.py`, `tests/check_spxw_settle.py`, `tests/check_store_paths.py`
+- **called by:** `analysis/gap_measure.py`, `analysis/tape_at_level.py`, `data/candle_logger.py`, `data/market_data.py`, `derived/counterfactual.py`, `derived/levels.py`, `derived/surface.py`, `execution/fill_observers.py`, `main.py`, `strategy/breakout_plan.py`, `strategy/park_plan.py`, `strategy/shadow_rules.py`, `tests/check_absent_inputs.py`, `tests/check_audit_20260823.py`, `tests/check_bar_referee.py`, `tests/check_brk_cash_index.py`, `tests/check_brk_spec_1029.py`, `tests/check_brk_strike_inside.py`, `tests/check_brk_zero_risk.py`, `tests/check_ext_polarity.py`, `tests/check_feed_always_on.py`, `tests/check_feed_fractional_size.py`, `tests/check_feed_log_noise.py`, `tests/check_feed_node_rest.py`, `tests/check_feed_session_release.py`, `tests/check_feed_vendor_correction.py`, `tests/check_foreign_symbol_board.py`, `tests/check_gap_measure.py`, `tests/check_half_day_rth.py`, `tests/check_key_vocabulary.py`, `tests/check_oneshot_lead.py`, `tests/check_orb_1m_canonical.py`, `tests/check_orb_incomplete.py`, `tests/check_park_commit.py`, `tests/check_predict_log.py`, `tests/check_preempt_record.py`, `tests/check_prime_ramp.py`, `tests/check_rebuild_1m.py`, `tests/check_reconnect_jitter.py`, `tests/check_replay_overwrite.py`, `tests/check_seed_candles.py`, `tests/check_spxw_settle.py`, `tests/check_store_paths.py`
 
 ### `data/candle_logger.py`
 - **calls:** `config.py`, `data/candle_feed.py`
@@ -1156,6 +1156,10 @@ Change these with the most care; a break here reaches everything downstream.
 ### `tests/check_feed_vacuum.py`
 - **calls:** `warehouse/__init__.py`, `warehouse/retention_purge.py`
 - **called by:** (not imported) — referenced in `docs/BACKLOG.md`, `docs/ENV.md`
+
+### `tests/check_feed_vendor_correction.py`
+- **calls:** `data/candle_feed.py`
+- **called by:** (not imported) — referenced in `docs/BACKLOG.md`
 
 ### `tests/check_fees.py`
 - **calls:** (none)
