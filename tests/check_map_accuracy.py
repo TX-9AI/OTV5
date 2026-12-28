@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""tests/check_map_accuracy.py — v5.5
+"""tests/check_map_accuracy.py — v5.6
+v5.6  2026-12-27  OTV5 r237 (CHK.11) — E2 RE-POINTED (section 38.4): _land_scripts reads the scripts land.sh v5.7 runs as
+      `"$LAND_PY" <script>` (the control venv) as well as `python3 <script>`. E2's assertion is unchanged.
 v5.5  2026-12-12  OTV5 r191 (PRE.7) — R1 / R1b's runtime tuples gain s3_push.ROWID_TABLES (the prepared-plan record's four
       tables, read by the new rowid_series stage, push_rowid): a real read, read off the module like its siblings.
 v5.4  2026-12-04  OTV5 r181 (PAPER.1) — R1b's literal-argument exemptions gain "paper_orders": s3_push's new paper_orders
@@ -118,10 +120,10 @@ def _unit_scripts():
 
 
 def _land_scripts():
-    """Repo scripts outside tests/ that tools/land.sh runs with python3."""
+    """Repo scripts outside tests/ that tools/land.sh runs with python3 or (v5.6) "$LAND_PY"."""
     src = open(os.path.join(_root, "tools", "land.sh"), encoding="utf-8").read()
     code = "\n".join(l for l in src.splitlines() if not l.lstrip().startswith("#"))
-    return {p for p in re.findall(r"python3\s+\"?[^\s\"]*?((?:tools|warehouse|deploy)/[\w/]+\.py)", code)}
+    return {p for p in re.findall(r"(?:python3|\"\$LAND_PY\")\s+\"?[^\s\"]*?((?:tools|warehouse|deploy)/[\w/]+\.py)", code)}
 
 
 def main():

@@ -1,4 +1,7 @@
-"""tests/check_instrument_unset.py — v5.2
+"""tests/check_instrument_unset.py — v5.3
+v5.3  2026-12-27  OTV5 r237 (CHK.11) — U7 RE-POINTED (section 38.4): land.sh v5.7's CHECK line runs `"$LAND_PY" "$chk"`
+      (the control venv), so U7 finds the lander's CHECK line by that text. What it asserts (an explicit OT_INSTRUMENT on
+      that line) is unchanged.
 v5.2  2026-11-15  OTV5 r123 (HYG.27) — OT_RESTING_DB leaves the scratch env (r118 deleted execution/resting_orders.py, its only reader).
 v5.1  2026-10-26  OTV5 r38 (HYG.18) — scratch no longer names dir="/var/tmp": mkdtemp honours TMPDIR, which boot_sweep and land.sh point
       at a per-run dir they remove (HYG.14), so a sweep leaves nothing behind (237 dirs had piled up on SOFI). No check changed.
@@ -170,7 +173,7 @@ finally:
     if _saved is not None:
         os.environ["OT_INSTRUMENT"] = _saved
 land = open(os.path.join(_root, "tools", "land.sh"), encoding="utf-8").read()
-runs = [ln for ln in land.splitlines() if 'python3 "$chk"' in ln and not ln.lstrip().startswith("#")]
+runs = [ln for ln in land.splitlines() if '"$LAND_PY" "$chk"' in ln and not ln.lstrip().startswith("#")]
 check("U7 the sweep and the lander hand checkers an explicit OT_INSTRUMENT",
       seen.get("env", {}).get("OT_INSTRUMENT") == "QQQ" and runs and all("OT_INSTRUMENT=" in ln for ln in runs),
       f"sweep={seen.get('env', {}).get('OT_INSTRUMENT')!r} lander_lines={len(runs)}")

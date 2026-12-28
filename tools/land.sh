@@ -1,5 +1,16 @@
 #!/usr/bin/env bash
-# tools/land.sh — v5.6
+# tools/land.sh — v5.7
+# v5.7  2026-12-27  OTV5 r237 (CHK.11; REC-20261216-4, mirrors dtp land.sh v1.22 / r611 CHK.9) — EVERY PYTHON THE LANDER
+#   RUNS IS THE CONTROL VENV, WHATEVER SHELL STARTED IT. The env-doc generator, every CHECK, the FILE / WRITE map
+#   generators and check_land_discipline ran as bare `python3`, resolved from the caller's PATH: the dtp venv from this
+#   session (measured 2026-09-27), /usr/bin/python3 (no numpy / pytz / tzdata) from a non-login shell, so the same tree
+#   could grade green or red on the interpreter, not the content (r199-r201 each graded on whatever the caller had).
+#   Now LAND_PY=/home/ubuntu/day_trader_pro/venv/bin/python (a fixed path, never a knob - the same one dtp's lander
+#   pins) runs all five; when it is not executable the land is REFUSED before anything is extracted ("THE LAND
+#   INTERPRETER IS MISSING") - never a silent fall back to python3. The re-run hint names it too. Gate NEW
+#   tests/check_land_interpreter.py I1-I5; re-pointed (none dropped): check_land_tooling v5.3 T6,
+#   check_land_spec_parse v5.4 L19/L20, check_instrument_unset v5.3 U7 and check_map_accuracy v5.6 E2 follow the
+#   lander's new CHECK / script lines.
 # v5.6  2026-11-28  OTV5 r174 (LAND.14) — STAGING IS REMOVED ONLY WHEN IT IS A STAGING DIRECTORY, THE LANDER REFUSES TO RUN FROM INSIDE A CHECKOUT, AND GIT'S
 #   LOCAL ENVIRONMENT IS CLEARED (CTL-0004, the operator's yes 2026-11-28). Measured in a sandbox (CTL-0004 harness): run
 #   from a checkout the re-exec set STAGE=/tmp and, with a /tmp/<half>/land.spec present, the success path ran
@@ -336,7 +347,7 @@ _spec_val() {                       # $1 = whole line, $2 = directive token
 #   DEL    <path>                            REMOVED from the repo (v1.4)
 #   POS    <path>|<literal string>          must be present after extraction
 #   NEG    <path>|<literal string>          must be ABSENT after extraction
-#   CHECK  <path>                           a SCRIPT PATH, run as `python3 <p>`
+#   CHECK  <path>                           a SCRIPT PATH, run as `$LAND_PY <p>` (v5.7: the control venv)
 #   ORDER  <n>                              half sequencing within one archive
 #
 # 🔴 v1.3 — POS/NEG ARE FIXED STRINGS (`grep -qF`), NOT PATTERNS. They were
@@ -382,6 +393,16 @@ declare -a COMMITTED=()    # v1.2 — repos this run committed to, in order
 if git -C "$STAGE" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   echo "  🔴 REFUSED: the staging directory $STAGE is inside a git checkout."
   echo "     Run the archive's root land.sh via dtp tools/deploy.sh:  bash /home/ubuntu/day_trader_pro/tools/deploy.sh"
+  exit 1
+fi
+
+# ── CHK.11 (v5.7) — ONE INTERPRETER FOR EVERYTHING THE LANDER RUNS ─────────────────────────────────────────────
+# A fixed path, not PATH's python3: a non-login shell resolves python3 to /usr/bin/python3 (no numpy / pytz / tzdata),
+# so a CHECK graded on the caller's shell, not the tree. Missing = refused here, before any extract; never a fall back.
+LAND_PY=/home/ubuntu/day_trader_pro/venv/bin/python
+if [ ! -x "$LAND_PY" ]; then
+  echo "  🔴 REFUSED: THE LAND INTERPRETER IS MISSING ($LAND_PY is not executable)."
+  echo "     Every CHECK runs under the control venv (CHK.11); rebuild it before landing. Nothing was extracted."
   exit 1
 fi
 
@@ -656,7 +677,7 @@ land_one() {
   [ "$deleted" -gt 0 ] && echo "  removed $deleted file(s) named by DEL"
 
   if [ -f "$repo/tests/gen_env_doc.py" ]; then
-    if ! ( cd "$repo" && python3 tests/gen_env_doc.py >/dev/null 2>&1 ) || [ ! -s "$repo/docs/ENV.md" ]; then
+    if ! ( cd "$repo" && "$LAND_PY" tests/gen_env_doc.py >/dev/null 2>&1 ) || [ ! -s "$repo/docs/ENV.md" ]; then
       die "ENV DOC regeneration failed (tests/gen_env_doc.py exited non-zero or wrote nothing) — refusing."; return 1
     fi
     pb_step "env doc"; pb_clear
@@ -689,7 +710,7 @@ land_one() {
     # ~110 checkers mkdtemp without removing; TMPDIR points them into $_scratch,
     # which is removed below on both branches.
     mkdir -p "$_scratch/tmp"
-    if ( cd "$repo" && env -u LAND_ARCHIVE -u LAND_STAGE TMPDIR="$_scratch/tmp" OT_TRADES_DB="$_scratch/trades.db" OT_DERIVED_DB="$_scratch/derived_store.db" OT_SIGNAL_JOURNAL_DIR="$_scratch/signal_journal" OT_LOG_FILE="$_scratch/bot.log" OT_COUNTERFACTUAL_DIR="$_scratch/counterfactual" OT_FEED_DB="$_scratch/feed_store.db" OT_WAREHOUSE_STATE="$_scratch/warehouse_state" OT_PLAN_STATES_FILE="$_scratch/plan_states.json" OT_HEARTBEAT_FILE="$_scratch/BOT_HEARTBEAT" OT_INSTRUMENT="${OT_INSTRUMENT:-QQQ}" python3 "$chk" </dev/null ) >/dev/null 2>&1; then
+    if ( cd "$repo" && env -u LAND_ARCHIVE -u LAND_STAGE TMPDIR="$_scratch/tmp" OT_TRADES_DB="$_scratch/trades.db" OT_DERIVED_DB="$_scratch/derived_store.db" OT_SIGNAL_JOURNAL_DIR="$_scratch/signal_journal" OT_LOG_FILE="$_scratch/bot.log" OT_COUNTERFACTUAL_DIR="$_scratch/counterfactual" OT_FEED_DB="$_scratch/feed_store.db" OT_WAREHOUSE_STATE="$_scratch/warehouse_state" OT_PLAN_STATES_FILE="$_scratch/plan_states.json" OT_HEARTBEAT_FILE="$_scratch/BOT_HEARTBEAT" OT_INSTRUMENT="${OT_INSTRUMENT:-QQQ}" "$LAND_PY" "$chk" </dev/null ) >/dev/null 2>&1; then
       rm -rf "${_scratch:?}"
       pb_clear
       echo "  check: $chk PASS"
@@ -697,7 +718,7 @@ land_one() {
       rm -rf "${_scratch:?}"
       pb_clear
       echo "  🔴 CHECK FAILED: $chk"
-      echo "     re-run it yourself:  cd $repo && python3 $chk"
+      echo "     re-run it yourself:  cd $repo && $LAND_PY $chk"
       die "A DECLARED CHECK DID NOT PASS"; return 1
     fi
   done 3< <(grep -E '^CHECK[[:space:]]' "$spec")
@@ -727,12 +748,12 @@ land_one() {
   # never look like "passed" (the CV.1 failure).
 
   if [ -f "$repo/tests/gen_file_map.py" ]; then
-    python3 tests/gen_file_map.py >/dev/null 2>&1 || { die "FILE MAP regeneration failed"; return 1; }
+    "$LAND_PY" tests/gen_file_map.py >/dev/null 2>&1 || { die "FILE MAP regeneration failed"; return 1; }
     pb_step "file map"; pb_clear
     echo "  file map: regenerated"
   fi
   if [ -f "$repo/tests/gen_write_map.py" ]; then
-    python3 tests/gen_write_map.py >/dev/null 2>&1 || { die "WRITE MAP regeneration failed"; return 1; }
+    "$LAND_PY" tests/gen_write_map.py >/dev/null 2>&1 || { die "WRITE MAP regeneration failed"; return 1; }
     pb_step "write map"; pb_clear
     echo "  write map: regenerated"
   fi
@@ -770,7 +791,7 @@ land_one() {
     die "check_land_discipline.py NOT FOUND — cannot confirm the bookkeeping."; return 1
   fi
   echo "  discipline checker: $ld/tools/check_land_discipline.py"
-  python3 "$ld/tools/check_land_discipline.py" --repo "$repo" --rev "$rev" \
+  "$LAND_PY" "$ld/tools/check_land_discipline.py" --repo "$repo" --rev "$rev" \
     --ledger "$ledger" \
     || { die "LAND DISCIPLINE FAILED"; return 1; }
 

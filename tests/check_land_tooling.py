@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_land_tooling.py  v5.2
+tests/check_land_tooling.py  v5.3
+v5.3  2026-12-27  OTV5 r237 (CHK.11) — T6 RE-POINTED (section 38.4): the CHECK line runs `"$LAND_PY" "$chk"` (land.sh
+      v5.7 pins the control venv), so T6 anchors on that text. Every store it requires is unchanged; the interpreter
+      itself is gated by tests/check_land_interpreter.py.
 v5.2  2026-11-15  OTV5 r123 (HYG.27) — T6 RE-POINTED: OT_RESTING_DB is no longer required under $_scratch - r118 deleted
       the resting-offer store (execution/resting_orders.py), its only reader. Every other store unchanged.
 v5.1  2026-10-31  OTV5 r68 (CFG.5) — T6 RE-POINTED (section 38.4): OT_RESTING_STOP_STATE is no longer required under $_scratch -
@@ -125,7 +128,7 @@ def main():
     # ── T6 (r109) — the check stage hands every checker scratch stores ──────
     _ls = open(os.path.join(ROOT, "tools", "land.sh"), encoding="utf-8").read()
     _runs = [ln for ln in _ls.splitlines()
-             if 'python3 "$chk"' in ln and not ln.lstrip().startswith("#")]
+             if '"$LAND_PY" "$chk"' in ln and not ln.lstrip().startswith("#")]
     _need = ('OT_TRADES_DB="$_scratch/', 'OT_DERIVED_DB="$_scratch/',
              'OT_SIGNAL_JOURNAL_DIR="$_scratch/',                              # r123: OT_RESTING_DB gone
              'OT_LOG_FILE="$_scratch/', 'OT_COUNTERFACTUAL_DIR="$_scratch/',    # r194, r287

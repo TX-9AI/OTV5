@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""tests/check_land_spec_parse.py — v5.3
+"""tests/check_land_spec_parse.py — v5.4
+v5.4  2026-12-27  OTV5 r237 (CHK.11) — L19/L20 RE-POINTED (section 38.4): their v5.3-loop mutant swaps the CHECK line's
+      `"$LAND_PY" "$chk" </dev/null )` (land.sh v5.7) for `"$LAND_PY" "$chk" )`; it matched the old `python3 "$chk"`
+      text. What L18-L20 assert is unchanged.
 v5.3  2026-11-28  OTV5 r174 (LAND.14) — CTL-0004's harness as gates (every lander copy has /tmp/ rewritten into a fake
       root; HOME, TMPDIR and git's global config fake; canaries in the fake /tmp and HOME). L21 the deploy.sh shape lands
       and removes only its staging; L22 a run from inside a checkout is REFUSED by name; L23 C (from a checkout with a
@@ -350,7 +353,7 @@ _SK = BASE_SPEC.format(extra="CHECK  tests/check_eat.py\nCHECK  tests/check_afte
 _src = open(os.path.join(_root, "tools", "land.sh"), encoding="utf-8").read()
 _old_loop = (_src.replace("read -r -u 3 line", "read -r line", 1)
                  .replace("done 3< <(grep -E '^CHECK[[:space:]]'", "done < <(grep -E '^CHECK[[:space:]]'", 1)
-                 .replace('python3 "$chk" </dev/null )', 'python3 "$chk" )', 1))
+                 .replace('"$LAND_PY" "$chk" </dev/null )', '"$LAND_PY" "$chk" )', 1))
 _reverted = _old_loop.replace('if [ "$nchk" != "$ndecl" ]; then', "if false; then", 1)
 _mut_ok = _old_loop != _src and _reverted != _old_loop and "read -r -u 3 line" not in _old_loop
 rc, out, sha, head = _land(_SK, stdincheck=True)

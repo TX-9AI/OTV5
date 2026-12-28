@@ -4,9 +4,9 @@
 Do not edit by hand: the generator runs inside the land command and
 the canary fails on drift (WORKING_AGREEMENT 33).
 
-650 Python modules across 12 local packages.
+651 Python modules across 12 local packages.
 
-**Reached by:** 147 imported · 25 declared entry points · 394 referenced from a script, unit or doc but never imported · **84 by nothing here**.
+**Reached by:** 147 imported · 25 declared entry points · 395 referenced from a script, unit or doc but never imported · **84 by nothing here**.
 
 ⚠️ The last group is a REVIEW LIST, not a delete list. A
 `land.spec CHECK` line ships inside a tarball and is never
@@ -42,7 +42,7 @@ execution.exit_engine); every such edge is listed below like any other.
 - `analysis/market_state.py` - the structural state assembly.
   **Carries the vocabulary, classifies nothing.**
 
-**Where the evidence lives:** `tests/` holds 434 standing
+**Where the evidence lives:** `tests/` holds 435 standing
 checks (`check_*.py`, all run by `tools/boot_sweep.py` at boot)
 plus the studies that produced every threshold in
 `docs/TRADES.md`. **A number in a strategy file should be
@@ -1307,7 +1307,7 @@ Change these with the most care; a break here reaches everything downstream.
 
 ### `tests/check_instrument_unset.py`
 - **calls:** `utils/__init__.py`, `utils/instrument.py`
-- **called by:** (not imported) — referenced in `docs/BACKLOG.md`, `docs/ENV.md`
+- **called by:** (not imported) — referenced in `docs/BACKLOG.md`, `docs/ENV.md`, `tools/land.sh`
 
 ### `tests/check_intraday_adopt.py`
 - **calls:** `config.py`, `database/trade_logger.py`, `execution/__init__.py`, `execution/exit_engine.py`, `execution/ladder_registry.py`, `execution/limit_ladder.py`, `execution/order_guard.py`, `execution/position_manager.py`, `main.py`, `utils/time_utils.py`
@@ -1332,6 +1332,10 @@ Change these with the most care; a break here reaches everything downstream.
 ### `tests/check_land_discipline_ref.py`
 - **calls:** (none)
 - **called by:** (not imported) — referenced in `docs/BACKLOG.md`
+
+### `tests/check_land_interpreter.py`
+- **calls:** (none)
+- **called by:** (not imported) — referenced in `docs/BACKLOG.md`, `tools/land.sh`
 
 ### `tests/check_land_reissue.py`
 - **calls:** (none)
@@ -1483,7 +1487,7 @@ Change these with the most care; a break here reaches everything downstream.
 
 ### `tests/check_map_accuracy.py`
 - **calls:** (none)
-- **called by:** (not imported) — referenced in `docs/BACKLOG.md`, `docs/ENV.md`, `docs/WORKING_AGREEMENT.md`
+- **called by:** (not imported) — referenced in `docs/BACKLOG.md`, `docs/ENV.md`, `docs/WORKING_AGREEMENT.md`, `tools/land.sh`
 
 ### `tests/check_mark_rapid.py`
 - **calls:** `config.py`, `data/options_chain.py`, `database/trade_logger.py`, `execution/__init__.py`, `execution/buying_power.py`, `execution/entry_engine.py`, `execution/exit_engine.py`, `execution/ladder_registry.py`, `execution/lead_entry.py`, `execution/mark_order.py`, `execution/order_confirm.py`, `execution/order_guard.py`, `execution/tick_size.py`, `notifications/__init__.py`, `notifications/alert_route.py`, `strategy/__init__.py`, `strategy/park_plan.py`, `strategy/runaway_plan.py`
