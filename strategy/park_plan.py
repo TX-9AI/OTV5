@@ -1,5 +1,24 @@
 """
-strategy/park_plan.py  v5.13
+strategy/park_plan.py  v5.14
+v5.14 2026-12-27  OTV5 r236 (PARK.9; REC-20261207-5) — GATE-G'S PRIOR CLOSE IS THE OFFICIAL CLOSE, NOT THE LAST RTH 1m
+      CLOSE. The gap (09:30 open - prior close) read the prior session's 15:59 1m close, which is not the 16:00 closing
+      auction: on the 403 PARK sessions 10-26..12-24 (S3 derived_plan_check vs session_summary) it differed on 380, by
+      up to 91 bp (CVX 11-18), QQQ -8.6..+22.8 bp, SPX -8.7..+11.7 bp; QQQ 12-04 used 654.5561 for the official
+      654.41. Against Nasdaq's official closing print (sale condition M) the vendor's prev_day_close_price matched
+      275 of 277 Nasdaq-listed sessions, the 1m close 33. first_hour_bars() now also returns prior_close_official:
+      the feed store's session_summary row for `symbol` whose day_id is `day` (dxFeed's day id, days since 1970-01-01)
+      with prev_day_close_price > 0 and prev_day_id before `day`, the newest one recorded before the window opens
+      (the 11:00 bar's close), so a restart decides the same. read_first_hour() takes it first ("prior close from the
+      session summary (official close; last 1m close X)"), then the 1m close as before ("prior close from the
+      store"), then the caller's. A summary more than OFFICIAL_MAX_DEV (2%) from the 1m close or an unreadable table
+      falls to the 1m close with one note saying why; no row for the day (or no session_summary table) falls to it
+      silently - the source note "prior close from the store" already says which close was used. Known vendor behaviour, measured and kept: on an
+      ex-dividend morning prev_day_close_price is dividend-adjusted (QQQ 12-21 676.7188 for 677.90, CVX 11-18), so the
+      gap is net of the dividend; once (QQQ 12-08) the morning value was off by 1.02 and corrected at 16:00. The
+      "prior_close" key (the 1m close) is unchanged for its other reader, strategy/ogap_plan (retired). Replayed on
+      the 403 sessions, GATE-G changes on 2: CRM 11-20 (long, gap -0.11 -> 0.00: refused -> passes on to the
+      commitment gate) and SPX 12-23 (refused anyway at first_hour_move). Every other gate, the strike, the size and
+      the exits are unchanged. Gate tests/check_park_official_close.py.
 v5.13 2026-12-13  OTV5 r196 (PARK.SHADOW; record only) — ONCE BASE HOLDS, EVERY FILTER REFUSAL AND THE READY FIRE ARE
       HANDED TO strategy/park_shadow (the operator, 2026-12-13: "Yes to the shadow question"): the commitment gate
       STARVED (filters [commit_starved]) or refused (its unmet conditions), C8.1 refused ([c8_first_hour_extended]), and
@@ -131,6 +150,9 @@ PRICING = "mark"
 
 _ET_ZONE = "America/New_York"
 MIN_ASK = float(config.PARK_MIN_ASK)
+# r236 (PARK.9): a vendor prior close further than this from the last RTH 1m close is not trusted (the 1m close is used
+# and the row says so). The largest real gap measured 10-26..12-24 was 0.91% (CVX 11-18, an ex-dividend morning).
+OFFICIAL_MAX_DEV = 0.02
 
 # WA 36 - a cheaper ask is not a contract this trade can hold (the study's floor).
 GATES = {
@@ -147,9 +169,11 @@ def _f(v) -> Optional[float]:
 
 
 def first_hour_bars(symbol: str, day):
-    """{"open_0930", "close_1030", "spot_1100", "prior_close"} for `day` from the feed store's 1m candles
-    (None where a bar is absent), or a string naming why the store could not be read. NEVER raises.
-    prior_close = the last 1m close of the most recent earlier RTH session in the store."""
+    """{"open_0930", "close_1030", "spot_1100", "prior_close", "prior_close_official", "official_note"} for `day` from
+    the feed store's 1m candles (None where a bar is absent), or a string naming why the store could not be read.
+    NEVER raises. prior_close = the last 1m close of the most recent earlier RTH session in the store.
+    prior_close_official (r236) = the vendor's prev_day_close_price from session_summary (day_id = `day`, the newest
+    row recorded before the 11:00 bar closes), or None with official_note saying why."""
     from datetime import datetime
     try:
         import sqlite3
@@ -171,6 +195,7 @@ def first_hour_bars(symbol: str, day):
                 "SELECT ts_epoch_ms, close FROM candles WHERE symbol=? AND interval='1m' AND ts_epoch_ms < ? "
                 "AND ts_epoch_ms >= ? AND close > 0 ORDER BY ts_epoch_ms DESC LIMIT 600",
                 (symbol, ms(9, 30), ms(9, 30) - 6 * 86_400_000)).fetchall()
+            off, off_note = _official_prior_close(conn, symbol, day, (ms(*config.PARK_SPOT_BAR_ET) + 60_000) / 1000.0)
         finally:
             conn.close()
     except Exception as exc:                                    # noqa: BLE001
@@ -181,10 +206,38 @@ def first_hour_bars(symbol: str, day):
         if (9, 30) <= (et.hour, et.minute) < (16, 0):
             prior = float(c)
             break
+    if off is not None and prior is not None and abs(off / prior - 1.0) > OFFICIAL_MAX_DEV:
+        off, off_note = None, "session summary %.4f is more than %g%% from the last 1m close %.4f - not used" % (
+            off, OFFICIAL_MAX_DEV * 100, prior)
     return {"open_0930": float(b930[0]) if b930 else None,
             "close_1030": float(b1030[1]) if b1030 else None,
             "spot_1100": float(b1100[1]) if b1100 else None,
-            "prior_close": prior}
+            "prior_close": prior,
+            "prior_close_official": off,
+            "official_note": off_note}
+
+
+def _official_prior_close(conn, symbol: str, day, before_epoch: float):
+    """(price, note): the vendor's official close of the session before `day` - session_summary.prev_day_close_price
+    on the row whose day_id is `day` (dxFeed day id = days since 1970-01-01) and prev_day_id an earlier day, the newest
+    recorded before `before_epoch`. (None, why) when there is none or the table cannot be read. NEVER raises."""
+    from datetime import date as _date
+    try:
+        did = (day - _date(1970, 1, 1)).days
+        r = conn.execute(
+            "SELECT prev_day_close_price, prev_day_id FROM session_summary WHERE symbol=? AND day_id=? "
+            "AND prev_day_close_price > 0 AND prev_day_id < ? AND ts_epoch < ? ORDER BY ts_epoch DESC LIMIT 1",
+            (symbol, did, did, float(before_epoch))).fetchone()
+    except Exception as exc:                                    # noqa: BLE001
+        if "no such table" in str(exc):                         # a store from before the series tables (fixtures)
+            return None, ""
+        return None, "session summary unreadable (%s)" % type(exc).__name__
+    if not r:                                                   # none for the day: "prior close from the store" says it
+        return None, ""
+    v = _f(r[0])
+    if v is None or v <= 0:
+        return None, "session summary without a prior close"
+    return v, ""
 
 
 def read_first_hour(t, cond, *, symbol: str, day, prior_close=None):
@@ -203,7 +256,15 @@ def read_first_hour(t, cond, *, symbol: str, day, prior_close=None):
         t.starved(*missing)
         return None
     o, c1030, spot = bars["open_0930"], bars["close_1030"], bars["spot_1100"]
-    prev, src = bars.get("prior_close"), "store"
+    # r236 (PARK.9): the official close first (the vendor's session summary), then the last RTH 1m close, then the caller
+    prev, src = bars.get("prior_close_official"), None
+    if prev is not None:
+        m1 = bars.get("prior_close")
+        src = "session summary (official close; last 1m close %s)" % ("%.4f" % m1 if m1 is not None else "none")
+    else:
+        prev, src = bars.get("prior_close"), "store"
+        if bars.get("official_note"):
+            t.note("official close not used: %s" % bars["official_note"])
     if prev is None:
         prev, src = _f(prior_close), "caller"
     if prev is None:
