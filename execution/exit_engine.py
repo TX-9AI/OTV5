@@ -1,5 +1,15 @@
 """
-execution/exit_engine.py  v5.49
+execution/exit_engine.py  v5.50
+v5.50  2026-12-29  OTV5 r239 (PAGE.3; REC-20261228-4; alert text only) — THE HARD CAP PAGE SAYS WHAT THE BOT DID. 12-28 QQQ
+      (the Runaway exit, ~09:44 ET) paged "HARD CAP - order 540396173 works 2, room 0, record remainder 5 — NOT replaced;
+      cancelled and re-posted within the cap", but the order had already filled 5 of 5 at 2.03: the remainder filled
+      between the poll and the positions read (room 0), the cancel then failed on a filled order and nothing was
+      re-posted. _replace_close no longer pages at the refusal: it hands the page's head (order, works, room, record
+      remainder, NOT replaced) to the poll loop on the legacy result (cap_note), and the loop sends ONE close-cap page
+      when the cancel's outcome is known (NEW _cap_outcome): the order FILLED -> "the order had already FILLED N of Q at
+      P — nothing cancelled, nothing re-posted" (fills unreadable: said so); it died -> "cancelled and re-posted within
+      the cap" (kept; a part fill named); REJECTED, a cancel that failed or is still pending -> "nothing re-posted" and
+      what resumes. The page kind (close-cap, once per trade) and every order, cancel, read and booking are unchanged.
 v5.49  2026-12-27  OTV5 r232 (EXIT.7 MIRROR; REC-20261128-9; the operator 2026-12-14: "Do whichever version of each of those
       you recommend that best maximize our P&L.") — THE TRAIL'S FIRST TICK NEVER LOWERS THE STOP. _update_trail's
       first-activation branch wrote its seed entry x (1 + TRAIL_LOCK_PCT) over _trail_stops, discarding a higher trail already stored - the FVG trail written first on the same tick (armed at +20%), a
@@ -5017,6 +5027,7 @@ class ExitEngine:
         cancel_requested = False
         _pre_read = None                     # r139 (EXIT.18): the read taken after a cancel that raised
         _no_replace = False                  # r214 (EXIT.21): an over-covering replacement is cancelled, never re-priced
+        _cap_note = None                     # r239 (PAGE.3): a HARD CAP refusal's page head, sent with its outcome
         # r216 (LEAD.5): a LED mark close (reprice given, the lead on the record) rests at least the class's measured
         # post -> rest time, polls every lead_matrix.POLL_S, and is REPLACED only when its led price moves to another
         # row (one option tick); an unchanged row keeps resting. Anything else: r214's 2 s cadence, unchanged.
@@ -5039,6 +5050,12 @@ class ExitEngine:
 
             if status == OrderStatus.FILLED:
                 fill = self._net_fill_price(record, placed)
+                if _cap_note:                                  # r239 (PAGE.3): the refused order had filled
+                    self._cap_outcome(trade_id, _cap_note, (
+                        "the order reads FILLED (its fills unreadable)" if fill is None or fill[0] <= 0 else
+                        f"the order had already FILLED {fill[0]:g} of {self._order_qty(placed)} at {fill[1]:.2f}")
+                        + " — nothing cancelled, nothing re-posted")
+                    _cap_note = None
                 if fill is None or fill[0] <= 0:
                     # Broker says filled but fills unreadable — refuse to book
                     # fiction. 🔴 r138 (EXIT.12, M2): KEEP the order id (it stays in the row's live_exit_state), so
@@ -5060,6 +5077,9 @@ class ExitEngine:
                 return self._partial_result(record, prior, total, order_id, trade_id)
 
             if status == OrderStatus.REJECTED:
+                if _cap_note:                                  # r239 (PAGE.3)
+                    self._cap_outcome(trade_id, _cap_note, "the order was REJECTED — nothing re-posted this pass")
+                    _cap_note = None
                 record.pop("_live_exit_order_id", None)
                 self._count_stop_attempt(record, reason)     # r139 (EXIT.15): a rejected stop attempt counts
                 why = getattr(placed, "reject_reason", None) or "unknown"
@@ -5071,6 +5091,12 @@ class ExitEngine:
                                   detail=f"rejected: {why}")
 
             if status in self._DEAD_STATES:
+                if _cap_note:                                  # r239 (PAGE.3): cancelled - the re-post is within the cap
+                    _pf = self._net_fill_price(record, placed)
+                    self._cap_outcome(trade_id, _cap_note, "cancelled and re-posted within the cap" + (
+                        f" ({_pf[0]:g} of {self._order_qty(placed)} filled first at {_pf[1]:.2f})"
+                        if _pf is not None and _pf[0] > 0 else ""))
+                    _cap_note = None
                 if getattr(placed, "replacing_order_id", None) and not cancel_requested:
                     # r214 (EXIT.21): replaced (a replace whose reply was lost): harvest it, adopt the replacement.
                     _fw = self._follow_replacement(record, session, account, placed, trade_id)
@@ -5108,6 +5134,8 @@ class ExitEngine:
                     # condition not met -> rep.kind "legacy" and the cancel below runs exactly as before.
                     rep = self._replace_close(record, session, account, placed, order_id, prior, total,
                                               mark_price, reason, trade_id)
+                    if rep.kind == "legacy" and getattr(rep, "cap_note", None):
+                        _cap_note = rep.cap_note               # r239 (PAGE.3): paged with the cancel's outcome
                     if rep.kind == "result":
                         return rep.res
                     if rep.kind in ("replaced", "resolve"):
@@ -5156,6 +5184,10 @@ class ExitEngine:
                         # Cancel failed — the order may still be working. Keep
                         # the order id on the record so the NEXT tick RESUMES
                         # this order rather than double-submitting.
+                        if _cap_note:                          # r239 (PAGE.3)
+                            self._cap_outcome(trade_id, _cap_note, "the cancel failed — nothing re-posted; the same "
+                                                                   "order resumes next tick")
+                            _cap_note = None
                         self._alert_live_exit_once(
                             trade_id, "deadline",
                             f"LIVE close UNFILLED at deadline {trade_id[:8]} "
@@ -5166,6 +5198,10 @@ class ExitEngine:
                                           detail="deadline; cancel failed; resuming next tick")
                 else:
                     # Cancel didn't resolve within the grace window either.
+                    if _cap_note:                              # r239 (PAGE.3)
+                        self._cap_outcome(trade_id, _cap_note, "the cancel is still pending — nothing re-posted; the "
+                                                               "same order resumes next tick")
+                        _cap_note = None
                     self._alert_live_exit_once(
                         trade_id, "deadline",
                         f"LIVE close UNRESOLVED {trade_id[:8]} order {order_id} "
@@ -5232,6 +5268,24 @@ class ExitEngine:
         except Exception:                                      # noqa: BLE001
             return 0
 
+    @staticmethod
+    def _order_qty(o):
+        """r239 (PAGE.3) — the order's own quantity (the smallest leg's), for a page; "?" when unreadable."""
+        try:
+            q = min(float(getattr(lg, "quantity", 0) or 0) for lg in (getattr(o, "legs", None) or []))
+            return f"{q:g}" if q > 0 else "?"
+        except Exception:                                      # noqa: BLE001
+            return "?"
+
+    def _cap_outcome(self, trade_id, note, outcome) -> None:
+        """r239 (PAGE.3; REC-20261228-4) — the ONE close-cap page of a HARD CAP refusal, sent once the cancel's outcome
+        is known: its head (order, works, room, record remainder, NOT replaced) and what the bot actually did. Text only;
+        no broker call. Never raises."""
+        try:
+            self._alert_live_exit_once(trade_id, "close-cap", f"{note}; {outcome}")
+        except Exception:                                      # noqa: BLE001
+            pass
+
     def _close_room(self, record, session, account, exclude=()) -> Optional[int]:
         """r214 (EXIT.21) — how many contracts a close may still work: the broker-held quantity less the remaining
         quantity of every OTHER working close order on the contract (each leg; the smallest). The book is read before
@@ -5292,11 +5346,10 @@ class ExitEngine:
                 return legacy
             room = self._close_room(record, session, account, exclude=(order_id,))
             if (room is not None and left > room) or left > total - int(done):
-                self._alert_live_exit_once(trade_id, "close-cap",
-                                           f"LIVE close {tid}: HARD CAP - order {order_id} works {left}, room "
-                                           f"{room}, record remainder {total - int(done)} — NOT replaced; cancelled "
-                                           f"and re-posted within the cap")
-                return legacy
+                # r239 (PAGE.3): the page waits for the cancel's outcome (the poll loop sends it via _cap_outcome).
+                return SimpleNamespace(kind="legacy", cap_note=(
+                    f"LIVE close {tid}: HARD CAP - order {order_id} works {left}, room {room}, record remainder "
+                    f"{total - int(done)} — NOT replaced"))
         except Exception as exc:                               # noqa: BLE001
             logger.warning(f"LIVE exit {tid}: replace pre-check failed ({exc}) - cancel and re-post")
             return legacy

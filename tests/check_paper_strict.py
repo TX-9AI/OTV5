@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_paper_strict.py  v5.9
+tests/check_paper_strict.py  v5.10
+v5.10  2026-12-29  OTV5 r239 (PAGE.3) — P4a RE-PINS ONE live-close digest: _confirm_and_book_live_exit_pass (the poll loop
+      keeps a HARD CAP refusal's page head, NEW _cap_note, and sends the close-cap page with the cancel's outcome; text
+      only, every order, cancel, read and booking unchanged). The other 28 digests are untouched; every assertion is
+      unchanged (tests/check_cap_page_outcome P1-P6 prove the new text).
 v5.9  2026-12-23  OTV5 r216b (LEAD.6) — P4a RE-PINS THREE live-close digests: _exit_limit (an index stop-class close posts
       lead_matrix.stop_limit through NEW _stop_close_px), _close_single_leg (its tick snap does not clamp an index stop to
       the bid: NEW _snap_bid) and _confirm_and_book_live_exit_pass (the poll loop's re-read is NEW _close_px_now). Every
@@ -373,7 +377,7 @@ LIVE_DIGESTS = {   # r179 f15ed5e: sha256(source)[:16]. A deliberate later LIVE 
     "ExitEngine._close_watch_begin": "22b056c8eea2ca5b",
     "ExitEngine._close_watch_end": "807a2ad179cf561c",
     "ExitEngine._confirm_and_book_live_exit": "683592aab82a2268",
-    "ExitEngine._confirm_and_book_live_exit_pass": "c7aebfebf5612188",   # r216b (LEAD.6) stop re-read (r216 19b9f1a61146f955, r214 afc3891eaeb64810)
+    "ExitEngine._confirm_and_book_live_exit_pass": "2b8ed560e3132248",   # r239 (PAGE.3) the cap page's outcome (r216b c7aebfebf5612188, r216 19b9f1a61146f955, r214 afc3891eaeb64810)
     "ExitEngine._exit_limit": "0aad118bb1d3a90f",   # r216b (LEAD.6) the index stop (r216 a5e2b058118409c6, r214 1327533387211c81)
     "ExitEngine._mark_close_loop": "ade8d83a55875f1d",   # r214 (EXIT.21) ctl (was 055a772ffe3950ea)
     "ExitEngine._place": "d85b962ea8577f39",   # r214 (EXIT.21) replace branch (was 083fff7ad374d5f9)
