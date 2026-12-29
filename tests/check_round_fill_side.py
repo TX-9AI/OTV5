@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_round_fill_side.py  v5.2
+tests/check_round_fill_side.py  v5.3
+v5.3  2026-12-29  OTV5 r242 (TICK.4) — R1 RE-POINTED, NOT WEAKENED: its "penny >= $3 (nickel)" list cases named QQQ, which
+      r242 makes an all-penny class (config.PENNY_ALL: 0.01 at any premium on the fallback). Those four cases now name
+      CVX (a penny class, the nickel at $3 and up - the same rule, unchanged), and QQQ's own cases are added at the
+      penny (3.125 buy 3.13 / sell 3.12). Every other assertion unchanged; tests/check_tick_penny_all K1-K7.
 v5.2  2026-12-23  OTV5 r216 (LEAD.5) — R6's ROUND_ALLOW names execution/lead_matrix's ROW index
       round((s_rest - float(u)) / step) - a count of underlying steps, not an order price; every lead_matrix price goes
       through snap_fill (tests/check_lead_exit LX1). Every other assertion unchanged.
@@ -102,8 +106,9 @@ def r1():
     cases = [
         ("SOFI", 0.065, "buy", 0, 0, 0.07), ("SOFI", 0.065, "sell", 0, 0, 0.06),     # penny < $3, off grid
         ("SOFI", 0.07, "buy", 0, 0, 0.07), ("SOFI", 0.07, "sell", 0, 0, 0.07),       # penny < $3, on grid
-        ("QQQ", 3.125, "buy", 0, 0, 3.15), ("QQQ", 3.125, "sell", 0, 0, 3.10),       # penny >= $3 (nickel), off
-        ("QQQ", 3.15, "buy", 0, 0, 3.15), ("QQQ", 3.15, "sell", 0, 0, 3.15),         # penny >= $3, on
+        ("CVX", 3.125, "buy", 0, 0, 3.15), ("CVX", 3.125, "sell", 0, 0, 3.10),       # penny >= $3 (nickel), off
+        ("CVX", 3.15, "buy", 0, 0, 3.15), ("CVX", 3.15, "sell", 0, 0, 3.15),         # penny >= $3, on
+        ("QQQ", 3.125, "buy", 0, 0, 3.13), ("QQQ", 3.125, "sell", 0, 0, 3.12),       # r242: all-penny at any premium
         ("SPX", 2.325, "buy", 0, 0, 2.35), ("SPX", 2.325, "sell", 0, 0, 2.30),       # index < $3 (nickel), off
         ("SPX", 2.35, "buy", 0, 0, 2.35), ("SPX", 2.35, "sell", 0, 0, 2.35),         # index < $3, on
         ("SPX", 4.35, "buy", 0, 0, 4.40), ("SPX", 4.35, "sell", 0, 0, 4.30),         # index >= $3 (dime), off

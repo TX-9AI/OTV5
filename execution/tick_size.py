@@ -1,5 +1,14 @@
 """
-execution/tick_size.py  v5.1
+execution/tick_size.py  v5.2
+v5.2  2026-12-29  OTV5 r242 (TICK.4; HYG.15 #6, operator yes 2026-12-28) — THE FALLBACK KNOWS THE ALL-PENNY CLASSES, AND A
+      FAILED VENUE-RULE FETCH IS RETRIED. (1) With no venue rule and no off-nickel quote, resolve() priced QQQ / SPY /
+      IWM as any penny class: 0.01 under $3, 0.05 at $3 and up - but these quote on the penny at every premium, so a
+      buy at $3+ on a nickel-grid quote snapped UP to the nickel (up to $0.04 a contract each way). NEW: a symbol in
+      config.PENNY_ALL resolves 0.01 at any premium (source "list"); SPX and every other class are unchanged. (2)
+      mark_fetch_failed() latched for the life of the process, so one transient failure at boot left the whole session
+      on the fallback. _FETCH_FAILED now holds the failure's monotonic time and needs_venue_rule() answers True again
+      once FETCH_RETRY_S (600 s) has passed - at most one retry per symbol per 10 minutes, never a hot loop; a success
+      (cache_venue_rule) clears the failure. Every other path is unchanged.
 v5.1  2026-12-04  OTV5 r177 (ROUND.1) — ONE ROUNDING HELPER FOR EVERY ORDER PRICE, AND IT ROUNDS TOWARD THE FILL SIDE.
       REVERSES the 2026-08-24 operator rule "always round in our favour" (buy DOWN / sell UP) for every price snapped to
       the venue grid. The operator, 2026-12-04, on SOFI's live day ("Yes, investigate it. Fix it"): a SELL close with
@@ -62,13 +71,15 @@ one.
 """
 
 import logging
+import time
 from typing import Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
 # symbol -> [(threshold_or_None, value)], sorted with None (the catch-all) last
 _VENUE_RULES: dict = {}
-_FETCH_FAILED: set = set()
+_FETCH_FAILED: dict = {}       # v5.2 (r242): symbol -> time.monotonic() of the last failed fetch
+FETCH_RETRY_S = 600.0          # v5.2 (r242): a failed venue-rule fetch is retried at most once per this many seconds
 
 COARSE_DEFAULT = 0.10
 
@@ -92,6 +103,7 @@ def cache_venue_rule(symbol: str, tick_sizes) -> bool:
             return False
         rules.sort(key=lambda r: (r[0] is None, r[0] if r[0] is not None else 0))
         _VENUE_RULES[str(symbol).upper()] = rules
+        _FETCH_FAILED.pop(str(symbol).upper(), None)           # v5.2 (r242): a success ends the failure
         logger.info("[tick] venue rule for %s: %s", symbol,
                     " · ".join(f"<{t}:{v}" if t else f"else:{v}" for t, v in rules))
         return True
@@ -113,11 +125,16 @@ def needs_venue_rule(symbol: str) -> bool:
     warning each time it prices off the guess.
     """
     sym = str(symbol or "").upper()
-    return sym not in _VENUE_RULES and sym not in _FETCH_FAILED
+    if sym in _VENUE_RULES:
+        return False
+    t = _FETCH_FAILED.get(sym)
+    # v5.2 (r242): a failure is answered for FETCH_RETRY_S, then retried once (never every tick, never for the session)
+    return t is None or time.monotonic() - t >= FETCH_RETRY_S
 
 
 def mark_fetch_failed(symbol: str) -> None:
-    _FETCH_FAILED.add(str(symbol).upper())
+    """Record a failed venue-rule fetch now (v5.2, r242: its time - the retry waits FETCH_RETRY_S from here)."""
+    _FETCH_FAILED[str(symbol).upper()] = time.monotonic()
 
 
 def _from_venue(symbol: str, price: float) -> Optional[float]:
@@ -177,6 +194,12 @@ def resolve(symbol: str, price: float,
             logger.warning("[tick] NO VENUE RULE for %s — falling back to the "
                            "PENNY_CLASSES guess. This is the path that should "
                            "never price a live order.", symbol)
+        try:
+            from config import PENNY_ALL                       # v5.2 (r242): penny at every premium
+        except Exception:                                      # noqa: BLE001
+            PENNY_ALL = ()
+        if sym in PENNY_ALL:
+            return 0.01, "list"
         penny = sym in PENNY_CLASSES
         bound = float(PRICE_INCREMENT_BOUNDARY)
         if penny:

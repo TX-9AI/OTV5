@@ -1,5 +1,9 @@
 """
-config.py  v5.34
+config.py  v5.35
+v5.35  2026-12-29  OTV5 r242 (TICK.4; HYG.15 #6, operator yes 2026-12-28) — NEW PENNY_ALL = {"QQQ", "SPY", "IWM"}: the names
+      quoted on the penny grid at EVERY premium (the Penny Interval Program's all-penny classes), read only by
+      execution/tick_size.resolve's no-venue-rule fallback, which returned the nickel above PRICE_INCREMENT_BOUNDARY ($3)
+      for them as for any penny class. SPX stays out (index options are not in the program: 0.05 / 0.10).
 v5.34  2026-12-26  OTV5 r224 (CND.2) — TENT_ENABLED GOES (OT_TENT_ENABLED is no longer read): its one reader, condor_roll.check_and_execute_tent, is deleted with the rest of the uncalled tent builder. TENT_FLOOR_PCT stays (exit_engine and iron_condor_strategy read it).
 v5.33  2026-11-24  OTV5 r155 (BOXF.2, M4) — PARK_MODE, PARK_ENV_REFUSED AND _pk_raw GO (OT_PARK is no longer read): whether PARK runs on a box is its box flag `park` (utils/box_flags.SCHEMA, default on; deploy/box_flags/<SYM> `park = off` turns it off on that box), read in one place, strategy/plan_state. The operator, 2026-11-24: "Yes" (the design's M4). A stale OT_PARK in a unit is named IGNORED on the [flags] start line (utils/box_flags.REPLACED_ENV, presence only). Every PARK number is unchanged; no new key.
 v5.32  2026-11-22  OTV5 r150 (OGAP.5) — COMMENT ONLY: the OGAP block says OGAP is paper on every box, a live box booking it on the walled paper book (execution/paper_wall); r149's "dormant on a live box" is gone. Every value unchanged; no new key.
@@ -1204,6 +1208,8 @@ PENNY_CLASSES = {
 }
 # SPX is DELIBERATELY ABSENT — index options are not in the penny program.
 PRICE_INCREMENT_BOUNDARY    = 3.00
+# v5.35 (r242, TICK.4): penny at EVERY premium (all-penny classes) - the fallback never coarsens these above $3.
+PENNY_ALL = {"QQQ", "SPY", "IWM"}
 
 STRIKE_INCREMENTS = {
     # Index products with true 0DTE — full strategy set (condor/butterfly OK)

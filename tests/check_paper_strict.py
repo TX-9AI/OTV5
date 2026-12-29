@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_paper_strict.py  v5.10
+tests/check_paper_strict.py  v5.11
+v5.11  2026-12-29  OTV5 r242 (TICK.4) — P4a RE-PINS ONE digest: execution/tick_size.py (the no-venue-rule fallback prices
+      config.PENNY_ALL at 0.01 at any premium; a failed venue-rule fetch is retried after FETCH_RETRY_S instead of never).
+      The other 28 digests are untouched; every assertion is unchanged (tests/check_tick_penny_all K1-K7).
 v5.10  2026-12-29  OTV5 r239 (PAGE.3) — P4a RE-PINS ONE live-close digest: _confirm_and_book_live_exit_pass (the poll loop
       keeps a HARD CAP refusal's page head, NEW _cap_note, and sends the close-cap page with the cancel's outcome; text
       only, every order, cancel, read and booking unchanged). The other 28 digests are untouched; every assertion is
@@ -392,7 +395,7 @@ LIVE_DIGESTS = {   # r179 f15ed5e: sha256(source)[:16]. A deliberate later LIVE 
     "execution/mark_order.py": "6e81cc4cf8139fb7",           # r184 (LEAD.1) re-pin: stream_epoch = known_through
     "execution/order_confirm.py": "d5b73b1a1ee78956",   # r191 (PRE.7) record only; r211 (ENTRY.13) poll_s (was ac2f9389d6f80f24)
     "execution/order_guard.py": "b21a134e760dc671",   # r191 (PRE.7) + r192 (REC.3): record only
-    "execution/tick_size.py": "5a92b2650cc24b77",
+    "execution/tick_size.py": "85c22e4f26ca45d0",   # r242 (TICK.4) PENNY_ALL + the fetch retry (was 5a92b2650cc24b77)
 }
 _DIG_FUNCS = {
     "execution/entry_engine.py": ("EntryEngine", ["_place_single_leg", "_walk_stop", "_mark_quote", "_fresh_quote",
