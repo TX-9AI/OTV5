@@ -1,5 +1,8 @@
 """
-main.py  v5.70
+main.py  v5.71
+v5.71  2026-12-29  OTV5 r244 (CHAIN.1; REC-20261229-1) — the "no chain this tick" line is quiet while data/options_chain
+      holds the session's chain (before 09:32:30 ET on a trading day, chain_held): one INFO line per day instead of a
+      WARNING every tick; the plan rows still record every tick (gate no_chain). Every other miss is said as before.
 v5.70  2026-12-29  OTV5 r243 (HYG.15 #2a + #4; the 12-28 triage, operator yes 2026-12-28; record only) — THE TWO DEAD
       VOL FIELDS ARE PUBLISHED, AND THE FORK STATE READS THE FRAMES THE ENGINE BUILDS. (1) fire_snapshot and
       strategy_note carried iv_slope and expected_move_straddle empty on every row (S3: 0 of 86 fire_snapshot rows since
@@ -4562,6 +4565,22 @@ def _chain_miss_say(rehearsing: bool) -> str:
     the chain has no marks by nature, so it is said once per ET date per process at INFO and then
     not at all; the plan rows (gate no_chain) still record every tick. Measured 2026-10-12..16:
     2,428 of these WARNINGs, all after the bell. Returns the level used ("warning"/"info"/"")."""
+    try:                                                        # r244 (CHAIN.1): the 09:32:30 hold is not a miss
+        from data.options_chain import chain_held as _held_fn
+        _held = _held_fn()
+    except Exception:                                           # noqa: BLE001
+        _held = ""
+    if _held:
+        try:
+            from utils.time_utils import now_et as _ne
+            _hk = "held|" + _ne().strftime("%Y-%m-%d")
+        except Exception:                                       # noqa: BLE001
+            _hk = "held|?"
+        if _hk in _CHAIN_MISS_SAID:
+            return ""
+        _CHAIN_MISS_SAID.add(_hk)
+        logger.info("no options chain yet - %s; the plan rows carry every tick (gate no_chain)", _held)
+        return "info"
     if not rehearsing:
         logger.warning("Could not fetch options chain — skipping entry attempt")
         return "warning"

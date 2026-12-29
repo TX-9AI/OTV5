@@ -1,5 +1,15 @@
 """
-data/options_chain.py  v5.6
+data/options_chain.py  v5.7
+v5.7  2026-12-29  OTV5 r244 (CHAIN.1; REC-20261229-1, operator approved 2026-12-29) — THE SESSION'S CHAIN IS FIRST BUILT AT
+      09:32:30 ET. CVX logs "Chain FAIL-LOUD: CVX ... built with ZERO live marks" at ERROR 09:30:49-09:31:49 most mornings
+      (35 lines in its bot.log; 12-18 the same): the open's first option quotes are not in chain_marks yet, and the
+      earliest entry is 09:35 (ENTRY_OPEN_ET), so nothing needs a chain before then. NEW CHAIN_FIRST_BUILD_ET (9, 32, 30)
+      and chain_held(now): on a trading day (utils.market_calendar.is_trading_day; a half day the same) before 09:32:30
+      ET (utils.time_utils.now_et - no local clock) fetch_chain() for the session's own chain (expiry None) reads the
+      REST structure and keeps the desired subscriptions published (the feed keeps the contracts warm) but builds
+      nothing: no marks read, no OI REST call, no FAIL-LOUD, one INFO line per day, and returns None (every caller
+      already handles a missing chain: see row CHAIN.1). From 09:32:30 it builds exactly as before; a named expiry
+      (the probe's next-day chain) is never held; evenings and non-trading days are unchanged.
 v5.6  2026-12-15  OTV5 r200 (IVR.1; record only; REC-20261127-4) — OptionsChain.iv_rank defaults to None, not 0.0: nothing
       has set it since r119, and its 0.0 was recorded as chain_iv_rank on every trade. The rank recorded now comes from
       utils/iv_rank (TastyTrade /market-metrics) through main._chain_iv_rank; no reader decides on it.
@@ -268,6 +278,29 @@ def _store_epoch(rows) -> float:
 
 _ZERO_MARKS_SAID: set = set()          # r301 (LOG.1): (symbol, expiry) said once per process outside RTH
 
+# v5.7 (r244, CHAIN.1) — no session chain is built before this ET time on a trading day (the earliest entry is 09:35).
+CHAIN_FIRST_BUILD_ET = (9, 32, 30)
+_CHAIN_HELD_SAID: set = set()          # v5.7: ET dates the hold has been said on (one INFO line per day)
+
+
+def chain_held(now=None) -> str:
+    """v5.7 (r244, CHAIN.1) — why the session's chain is not built yet ('' = build). On a trading day (the market
+    calendar; a half day the same) before CHAIN_FIRST_BUILD_ET ET: held. `now` is an ET datetime (default
+    utils.time_utils.now_et()). An unreadable clock or calendar never holds (the build stays as before). NEVER raises."""
+    try:
+        if now is None:
+            from utils.time_utils import now_et
+            now = now_et()
+        from utils import market_calendar as _mc
+        if not _mc.is_trading_day(now.date()):
+            return ""
+        if (now.hour, now.minute, now.second) < tuple(CHAIN_FIRST_BUILD_ET):
+            return ("the session's chain is first built at %02d:%02d:%02d ET (the open's quotes settle; the earliest "
+                    "entry is 09:35)" % tuple(CHAIN_FIRST_BUILD_ET))
+    except Exception:                                           # noqa: BLE001
+        return ""
+    return ""
+
 
 def zero_marks_log_level(symbol: str, today_str: str, in_rth=None) -> str:
     """r301 (LOG.1) — how loud a ZERO-live-marks chain is. INSIDE RTH it is the v3.1 FAIL-LOUD:
@@ -407,6 +440,19 @@ class OptionsChainFetcher:
                 oc.streamer_symbol for oc in calls_raw + puts_raw
                 if oc.streamer_symbol
             ]
+
+            # v5.7 (r244, CHAIN.1): before 09:32:30 ET on a trading day the session's chain is not built - the subs stay
+            # published (the feed keeps the contracts warm), nothing else is read, nothing is logged at ERROR.
+            _held = chain_held(_net()) if expiry is None else ""
+            if _held:
+                if streamer_syms:
+                    self._publish_desired_subs(today_str, streamer_syms)
+                _day = _net().strftime("%Y-%m-%d")
+                if _day not in _CHAIN_HELD_SAID:
+                    _CHAIN_HELD_SAID.add(_day)
+                    logger.info(f"[chain] {symbol} {today_str}: not built yet - {_held}; subs kept published "
+                                f"({len(streamer_syms)} symbols). Said once per day.")
+                return None
 
             # ── v4.0: REAL OPEN INTEREST ────────────────────────────────────
             # `open_interest` was declared on OptionContract and NEVER ASSIGNED,
