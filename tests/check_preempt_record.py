@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-tests/check_preempt_record.py  v5.2
+tests/check_preempt_record.py  v5.3
+v5.3  2026-12-29  OTV5 r243 (HYG.15 #4) — R10 RE-PINNED, NOT WEAKENED: r243 renames Runaway's record-only anchor stamp
+      anchor_fork15 (fork_dir("15m"), a frame never built: None on every row) to anchor_fork1h (the 1h fork), so the
+      replay's plan_check table digest moves (438 rows either way; 08c75459 -> 7768acc7) while plan_tick (bbe80981),
+      trades (940f0cea), candles and chain_marks are byte-identical to r242's - no decision changes. REPLAY_DIGEST and
+      REPLAY_DIGEST_FLOOR are now 1aa718000ae35d34 (r181 / r205c a6c3db6eebd727cb kept in the comment).
 v5.2  2026-12-17  OTV5 r205 (ARMED) — R10 RE-PINNED, NOT WEAKENED: r205 removes the R floor for Runaway on purpose (the
       operator 2026-12-16: "Enter immediately upon a body close over the 50 & take our chances"; strategy/criteria
       R_FLOOR_NONE), so the replay's plan_tick / plan_check rows change (Runaway's "r" check is recorded with gate None
@@ -102,8 +107,8 @@ os.environ.pop("OT_DAILY_LOSS_LIMIT", None)
 ET = ZoneInfo("America/New_York")
 DAY = (2026, 12, 3)
 FAILED = []
-REPLAY_DIGEST = "a6c3db6eebd727cb"     # R10 (r205c): the floor kept = r181 f0e5b47 / r190 6bb80b8 / r204 (r205b: 871187a0b0e0f099)
-REPLAY_DIGEST_FLOOR = "a6c3db6eebd727cb"   # R10: the same with the floor put back = r181 f0e5b47 / r190 6bb80b8 / r204
+REPLAY_DIGEST = "1aa718000ae35d34"     # R10 (r243: anchor_fork1h in plan_check; r205c a6c3db6eebd727cb): the floor kept = r181 f0e5b47 / r190 6bb80b8 / r204 (r205b: 871187a0b0e0f099)
+REPLAY_DIGEST_FLOOR = "1aa718000ae35d34"   # R10 (r243; was a6c3db6eebd727cb): the same with the floor put back = r181 f0e5b47 / r190 6bb80b8 / r204
 
 # contract v1.1b's columns (s2.0-s2.7, s3, s5.1, s5.2), transcribed: (name, type, not null)
 _PPT = ("system T1 symbol T1 strategy T1 direction T1 plan_ts_epoch R1 tick_id I1 boot_epoch R1 tick_start_epoch R1 "

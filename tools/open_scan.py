@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-tools/open_scan.py  v5.1 — THE DAILY OPEN SCAN: IS THE PIPELINE READY, AND ARE THE
+tools/open_scan.py  v5.2 — THE DAILY OPEN SCAN: IS THE PIPELINE READY, AND ARE THE
+v5.2  2026-12-29  OTV5 r243 (HYG.15) — KNOWN loses the HYG.15 findings the 12-28 triage found fixed or moot: the noise-floor
+      warning, trend vote STARVED 1d, the [schema] record key warning, fork:1d, snapshot-empty gap_class / fork, and
+      iv_slope / expected_move_straddle (r243 publishes both); each is reported RED again if it ever comes back. The
+      NO VENUE RULE warning is labelled TICK.4 (r242); character / character_held_s stay WATCH, labelled by design
+      ("HYG.15 BANDS_SET off": no state is emitted until the bands are fitted).
 v5.1  2026-11-08  OTV5 r76 (RETIRE.1) — LEVEL_PLANS drops the removed sweep (Hunt, Breakout). The operator, 2026-11-07: "Running dead code and logging dead code activity is unnecessary drag. Yes, I want all of those things fixed."
 v5.0  2026-10-25  OTV5 r7 (SPLIT.1) — HEADER RESET AT THE LINEAGE SPLIT. Every entry below this line is the predecessor's history (cited by its own prefix); from here each change to this file counts v5.1, v5.2, ...
 PLANS SEEING WHAT THEY SHOULD?
@@ -65,14 +70,9 @@ KNOWN = {
     "feed:underlying_series": "FEED.3",
     "feed:theo_series": "FEED.3",
     "warn:execution.exit_engine: [exit] strategy 'Breakout' has no exit route": "EXIT.3",
-    "warn:execution.tick_size: [tick] NO VENUE RULE": "HYG.15",
-    "warn:__main__: [size] noise floor UNMEASURABLE": "HYG.15",
-    "warn:analysis.trend_engine: trend vote STARVED 1d": "HYG.15",
-    "warn:database.trade_logger: [schema] record key": "HYG.15",
-    "fork:1d": "HYG.15",
-    "snapshot-empty:iv_slope": "HYG.15", "snapshot-empty:expected_move_straddle": "HYG.15",
-    "snapshot-empty:character": "HYG.15", "snapshot-empty:character_held_s": "HYG.15",
-    "snapshot-empty:gap_class": "HYG.15", "snapshot-empty:fork": "HYG.15",
+    "warn:execution.tick_size: [tick] NO VENUE RULE": "TICK.4",
+    # r243: by design until the character bands are fitted (analysis/character BANDS_SET False)
+    "snapshot-empty:character": "HYG.15 BANDS_SET off", "snapshot-empty:character_held_s": "HYG.15 BANDS_SET off",
 }
 LEVEL_PLANS = ("LiquidityHunt", "Breakout")
 LEVEL_INPUTS = ("levels_above", "levels_below", "nearest_above", "nearest_below",

@@ -1,5 +1,9 @@
 """
-strategy/runaway_plan.py  v5.10
+strategy/runaway_plan.py  v5.11
+v5.11 2026-12-29  OTV5 r243 (HYG.15 #4; record only) — THE ANCHOR STAMP READS THE 1h FORK. The record-only stamp wrote
+      anchor_fork15 from the 15m fork_dir read, a fork the engine never builds (derived/forks.FRAMES = 1h, 1d), so it
+      was None on every row (ORB dropped its own fork15 the same way). It now writes anchor_fork1h from fork_dir("1h"),
+      the fork that exists; nothing reads it to decide anything.
 v5.10 2026-12-21  OTV5 r211 (ENTRY.13) — THE ROW IS KEYED BY THE FRESH S, NOT THE 2 s FLUSH. fresh_obs (the observations
       _key_row and the rapid shots' _keyed_shot key the row by) read quote_series only - the 2 s flush - so at a pointer
       fire 0.05 s after the boundary the "freshest" S was up to 2 s old and re-keyed the pointer's row (QQQ 12-21
@@ -2151,10 +2155,10 @@ class RunawayPlan:
                                     _st.line() if _st.limit is not None else f"not priced - {_st.why}")
 
 
-        # r12 — ANCHORS, record only: dealer flow at the target strike, the 15m fork
+        # r12 — ANCHORS, record only: dealer flow at the target strike, the 1h fork (r243: the 15m fork is never built)
         _k = float(getattr(prep.contract, "strike", 0) or 0) if prep.contract is not None else None
         _A.stamp(t, charm_at_strike=_A.charm_at(_k), vanna_at_strike=_A.vanna_at(_k),
-                 fork15=_A.fork_dir("15m"), vwap_minus_price=(lambda v: None if v is None else v - price_now)(_A.vwap()))
+                 fork1h=_A.fork_dir("1h"), vwap_minus_price=(lambda v: None if v is None else v - price_now)(_A.vwap()))
         if prep.starved:
             t.starved(*prep.starved)
             return prep

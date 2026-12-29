@@ -1,5 +1,17 @@
 """
-main.py  v5.69
+main.py  v5.70
+v5.70  2026-12-29  OTV5 r243 (HYG.15 #2a + #4; the 12-28 triage, operator yes 2026-12-28; record only) — THE TWO DEAD
+      VOL FIELDS ARE PUBLISHED, AND THE FORK STATE READS THE FRAMES THE ENGINE BUILDS. (1) fire_snapshot and
+      strategy_note carried iv_slope and expected_move_straddle empty on every row (S3: 0 of 86 fire_snapshot rows since
+      11-30): nothing put iv_slope on ctx, and _apply_vol_ports called volatility_measures.summarise without the ATM
+      call / put mids. NEW chain_vol_inputs(chain, spot) (pure, no I/O) reads the tick's chain (ctx["chain"], set
+      before _apply_vol_ports): the ATM straddle's mids (the strike nearest spot with a two-sided call AND put) and the
+      smile slope (analysis.second_order.iv_slope - the function derived/surface records - over the OTM side: puts at or
+      under spot, calls at or over, iv above 0). _apply_vol_ports passes the mids to summarise (expected_move_straddle =
+      call mid + put mid, the market's own number) and publishes ctx["iv_slope"]; a missing chain or quote leaves None.
+      (2) _publish_recorder_keys' fork_state read {"15m", "1h"}, and no 15m fork is ever built (derived/forks.FRAMES =
+      1h, 1d): it now reads derived.forks.FRAMES, so the 1d fork the engine does build is recorded and the never-built
+      15m key is gone. Nothing reads either value to decide anything.
 v5.69  2026-12-29  OTV5 r240 (FILL.6; REC-20261228-9; record only) — A RUNAWAY ARMED FIRE'S FILL GETS ITS OWN PLAN_LEDGER ROW
       CARRYING ITS TRADE. The armed fire (r205 / r209, the minute-boundary post from the observer slice) never passes
       Plan.take(), so no plan_ledger row existed for it and the fill's link_trade attached the trade to nothing (12-28 QQQ,
@@ -2656,7 +2668,8 @@ def _publish_recorder_keys(ctx: dict) -> None:
 
     def _fork_state():
         from derived import anchors as _A
-        st = {tf: _A.fork_dir(tf) for tf in ("15m", "1h")}
+        from derived.forks import FRAMES as _FR                # r243 (HYG.15 #4): the frames the engine builds
+        st = {tf: _A.fork_dir(tf) for tf in _FR}
         st["reject_reason"] = ctx.get("fork_reject_reason")
         return st if any(v is not None for v in st.values()) else None
     _put("fork_state", _fork_state)
@@ -2674,6 +2687,34 @@ def _publish_recorder_keys(ctx: dict) -> None:
                 ctx.setdefault("swept_level_kind", _ev.get("kind"))
     except Exception as exc:                                   # noqa: BLE001
         logger.debug("recorder key swept_level not published: %s", exc)
+
+
+def chain_vol_inputs(chain, spot) -> tuple:
+    """r243 (HYG.15 #2a; record only) — (call_mid, put_mid, iv_slope) from one chain, any of them None when unmeasurable.
+    The mids: the strike nearest `spot` that has a two-sided call AND put (bid > 0, ask >= bid). iv_slope:
+    analysis.second_order.iv_slope over the OTM smile - puts at or under spot, calls at or over, iv above 0. Pure (no
+    I/O). NEVER raises."""
+    try:
+        s = float(spot or 0.0) or float(getattr(chain, "spot_price", 0.0) or 0.0)
+        if chain is None or s <= 0:
+            return None, None, None
+
+        def mid(c):
+            b, a = float(getattr(c, "bid", 0) or 0), float(getattr(c, "ask", 0) or 0)
+            return (b + a) / 2.0 if b > 0 and a >= b else None
+        calls = {round(float(c.strike), 4): c for c in (getattr(chain, "calls", None) or [])}
+        puts = {round(float(p.strike), 4): p for p in (getattr(chain, "puts", None) or [])}
+        both = [k for k in calls if k in puts and mid(calls[k]) is not None and mid(puts[k]) is not None]
+        cm = pm = None
+        if both:
+            k = min(both, key=lambda x: (abs(x - s), x))
+            cm, pm = mid(calls[k]), mid(puts[k])
+        from analysis.second_order import iv_slope as _ivs
+        pts = [(k, float(p.iv)) for k, p in puts.items() if k <= s and float(getattr(p, "iv", 0) or 0) > 0]
+        pts += [(k, float(c.iv)) for k, c in calls.items() if k >= s and float(getattr(c, "iv", 0) or 0) > 0]
+        return cm, pm, _ivs(pts)
+    except Exception:                                          # noqa: BLE001
+        return None, None, None
 
 
 def _apply_vol_ports(ctx: dict) -> None:
@@ -2700,11 +2741,14 @@ def _apply_vol_ports(ctx: dict) -> None:
         bars = []
         if df5 is not None and not getattr(df5, "empty", True):
             bars = df5.tail(120).to_dict("records")
+        _cm, _pm, _slope = chain_vol_inputs(ctx.get("chain"), ctx.get("price"))   # r243 (HYG.15 #2a)
         summ = _vm.summarise(bars, "5m", spot=ctx.get("price"),
-                             atm_iv=ctx.get("atm_iv"))
+                             atm_iv=ctx.get("atm_iv"), call_mid=_cm, put_mid=_pm)
         for k, v in summ.items():
             if v is not None or ctx.get(k) is None:
                 ctx[k] = v
+        if _slope is not None or ctx.get("iv_slope") is None:
+            ctx["iv_slope"] = _slope                           # r243: the smile slope, record only
     except Exception as exc:                                   # noqa: BLE001
         logger.debug("vol measures unavailable: %s", exc)
 

@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-tests/check_open_scan.py  v5.2
+tests/check_open_scan.py  v5.3
+v5.3  2026-12-29  OTV5 r243 (HYG.15) — O3 AND O5 RE-POINTED, NOT WEAKENED: tools/open_scan v5.2 drops the fixed HYG.15
+      KNOWN tags (fork:1d, snapshot-empty iv_slope / gap_class / fork, the noise-floor / trend-STARVED / [schema]
+      warnings). O3: a never-built 1d fork is still WATCH (its level rule is unchanged) and now unlabelled; O5's known
+      empty field is "character" (still KNOWN, by design) instead of iv_slope (published since r243). Every other
+      assertion unchanged; tests/check_hyg15_record.py.
 v5.2  2026-11-08  OTV5 r76 (RETIRE.1) — O4's blind level-reading plan is the Hunt (LEVEL_PLANS no longer carries the removed sweep); unchanged otherwise.
 v5.1  2026-10-26  OTV5 r38 (HYG.18) — scratch no longer names dir="/var/tmp": mkdtemp honours TMPDIR, which boot_sweep and land.sh point
       at a per-run dir they remove (HYG.14), so a sweep leaves nothing behind (237 dirs had piled up on SOFI). No check changed.
@@ -90,7 +95,7 @@ def _derived(path, live_levels=3, fork1h_built=1, level_zero=False, empty_field=
     c.execute("INSERT INTO plan_tick VALUES (?,?,?,?)", (t, "LiquidityHunt", "HOLD", "in play"))
     for k, v in (("levels_above", 0 if level_zero else 5), ("levels_below", 3), ("nearest_above", 741.0)):
         c.execute("INSERT INTO plan_check VALUES (?,?,?,?,?)", (t, "LiquidityHunt", k, v, "n/a"))
-    p = {"gex": 1.0, "vwap": 735.0, "levels": {"above": [1], "below": [1]}, "iv_slope": None}
+    p = {"gex": 1.0, "vwap": 735.0, "levels": {"above": [1], "below": [1]}, "character": None}   # r243: a KNOWN empty
     if empty_field:
         p[empty_field] = None
     c.execute("INSERT INTO fire_snapshot VALUES ('t1','QQQ',?,?)", (t, json.dumps(p)))
@@ -144,9 +149,9 @@ def main() -> int:
               lv.get("feed:quote_series:stale") == "RED" and lv.get("feed:prints:stale") == "WATCH", str(lv))
         check("O2 an engine with failures is RED", lv.get("engine:levels") == "RED", str(lv))
         known1d = [f for f in s.f if f["sig"].startswith("fork:1d")]
-        check("O3 zero live levels RED; 1h fork never built RED; 1d WATCH and labelled",
+        check("O3 zero live levels RED; 1h fork never built RED; 1d WATCH (r243: no longer a KNOWN HYG.15 tag)",
               lv.get("levels:live") == "RED" and lv.get("fork:1h:never-built") == "RED"
-              and known1d and known1d[0]["level"] == "WATCH" and known1d[0]["known"], str(lv))
+              and known1d and known1d[0]["level"] == "WATCH" and not known1d[0]["known"], str(lv))
 
         # ── live phase: yesterday baseline, then today ───────────────────
         out = os.path.join(td, "out")
@@ -168,7 +173,7 @@ def main() -> int:
         check("O4 a level-reading plan that sees 0 levels is RED (blind)",
               "sees NOTHING for levels_above" in txt and "🔴 LiquidityHunt" in txt, txt[:600])
         check("O5 an unknown empty snapshot field is RED; a known one is WATCH",
-              "🔴 snapshot field 'brand_new_input'" in txt and "🟡 snapshot field 'iv_slope'" in txt, txt[:900])
+              "🔴 snapshot field 'brand_new_input'" in txt and "🟡 snapshot field 'character'" in txt, txt[:900])
         new_blk = txt.split("NEW since the last run:", 1)[1].split("\n  🟢", 1)[0].split("\n  🔴 ", 1)[0] if "NEW since" in txt else ""
         check("O6 a warning absent yesterday is NEW; a known one is never NEW",
               "a brand new failure" in new_blk and "no exit route" not in new_blk, new_blk[:400])
