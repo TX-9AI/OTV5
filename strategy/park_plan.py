@@ -1,5 +1,16 @@
 """
-strategy/park_plan.py  v5.14
+strategy/park_plan.py  v5.15
+v5.15 2026-12-29  OTV5 r241 (PARK.10; REC-20261228-3; trading behaviour - the equity commitment gate's fail-closed read)
+      — A COMPLETE HALF-DAY PRIOR SESSION IS A COMPLETE PRIOR SESSION. The gate needs the prior session from
+      PARK_COMMIT_MIN_PRIOR_BARS (370) of its 390 1m bars; a 13:00 half day has 210 when whole, so on 12-28 (after the
+      12-24 half day) CVX, GOOGL, NFLX, TSLA and UNH read "STARVED ... prior session from 210 bars" and paged a thin
+      tape that was whole (a re-pull could not help). session_bars() now also returns "prior_days" (the date of each
+      prior session, newest first) and NEW prior_min_bars(sess) judges the newest prior session against its OWN length:
+      on a listed early close (utils.market_calendar.close_shift_minutes, 180 on a 13:00 day) the minimum is
+      PARK_COMMIT_MIN_PRIOR_BARS less the shift (190 of 210: the same 20-bar allowance a full day has); a full day, an
+      unreadable calendar or a session dict without "prior_days" keeps 370. tape_short (the 11:01 gate) and tape_gaps
+      (the early watch and the candle feed's re-pull trigger) both use it. MEASURED from S3 (read-only), every session
+      after a half day in the data (11-30, 12-28; 6 equities each): see row PARK.10. No config key, env or exit change.
 v5.14 2026-12-27  OTV5 r236 (PARK.9; REC-20261207-5) — GATE-G'S PRIOR CLOSE IS THE OFFICIAL CLOSE, NOT THE LAST RTH 1m
       CLOSE. The gap (09:30 open - prior close) read the prior session's 15:59 1m close, which is not the 16:00 closing
       auction: on the 403 PARK sessions 10-26..12-24 (S3 derived_plan_check vs session_summary) it differed on 380, by
@@ -383,8 +394,26 @@ def session_bars(symbol: str, day, n_prior: int = 6):
         by.setdefault(et.date(), {})[_hhmm(et.hour, et.minute)] = (
             float(o), float(h), float(l), float(c), _f(v) if v not in (None, "") else None)
     today = by.pop(day, {})
-    prior = [by[d] for d in sorted(by, reverse=True) if d < day][:n_prior]
-    return {"today": today, "prior": prior}
+    days = [d for d in sorted(by, reverse=True) if d < day][:n_prior]
+    return {"today": today, "prior": [by[d] for d in days], "prior_days": days}   # v5.15: prior_days (r241)
+
+
+def prior_min_bars(sess) -> int:
+    """v5.15 (r241, PARK.10) — the fewest 1m bars the newest prior session may hold and still read complete: on a listed
+    early close (market_calendar.close_shift_minutes > 0, 180 on a 13:00 day) PARK_COMMIT_MIN_PRIOR_BARS less the shift
+    (the same 20-bar allowance a 390-bar day has: 190 of 210); else PARK_COMMIT_MIN_PRIOR_BARS. A sess without
+    "prior_days", or a calendar that cannot answer, keeps the full-day minimum. NEVER raises."""
+    full = int(config.PARK_COMMIT_MIN_PRIOR_BARS)
+    try:
+        days = (sess or {}).get("prior_days") or []
+        if days:
+            from utils import market_calendar as _mc
+            shift = int(_mc.close_shift_minutes(days[0]))
+            if shift > 0:
+                return max(1, full - shift)
+    except Exception:                                           # noqa: BLE001
+        pass
+    return full
 
 
 def _window(bars: dict, a, b):
@@ -396,7 +425,7 @@ def tape_short(sess: dict) -> list:
     """What makes this name's tape too thin to read the gate (empty = readable). FAILS CLOSED on any of: no 09:30 /
     10:30 / 10:59 bar today; the hour bar from fewer than PARK_COMMIT_MIN_HOUR_BARS 1m bars; the participation window
     from fewer than PARK_COMMIT_MIN_PART_BARS bars, or any of them without volume; fewer than PARK_COMMIT_MIN_PRIOR prior
-    sessions holding that window; the prior session from fewer than PARK_COMMIT_MIN_PRIOR_BARS bars."""
+    sessions holding that window; the prior session from fewer than prior_min_bars(sess) bars (v5.15: a half day's own)."""
     out = []
     today, prior = (sess or {}).get("today") or {}, (sess or {}).get("prior") or []
     for hm in ((9, 30), tuple(config.PARK_SIGNAL_BAR_ET), (10, 59)):
@@ -413,7 +442,7 @@ def tape_short(sess: dict) -> list:
     n_ok = sum(1 for p in prior[:config.PARK_COMMIT_LOOKBACK] if part_ok(p))
     if n_ok < config.PARK_COMMIT_MIN_PRIOR:
         out.append("%d prior sessions hold the participation window" % n_ok)
-    if not prior or len(prior[0]) < config.PARK_COMMIT_MIN_PRIOR_BARS:
+    if not prior or len(prior[0]) < prior_min_bars(sess):          # v5.15 (r241): a half day by its own length
         out.append("prior session from %d bars" % (len(prior[0]) if prior else 0))
     return out
 
@@ -450,7 +479,7 @@ def tape_gaps(sess, upto) -> list:
                and all(x[4] is not None for x in _window(p, *config.PARK_COMMIT_PART_ET)))
     if w_ok < config.PARK_COMMIT_MIN_PRIOR:
         out.append("%d prior sessions hold the participation window" % w_ok)
-    if not prior or len(prior[0]) < config.PARK_COMMIT_MIN_PRIOR_BARS:
+    if not prior or len(prior[0]) < prior_min_bars(sess):          # v5.15 (r241): a half day by its own length
         out.append("prior session from %d bars" % (len(prior[0]) if prior else 0))
     return out
 
