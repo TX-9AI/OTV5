@@ -4,9 +4,9 @@
 Do not edit by hand: the generator runs inside the land command and
 the canary fails on drift (WORKING_AGREEMENT 33).
 
-653 Python modules across 12 local packages.
+654 Python modules across 12 local packages.
 
-**Reached by:** 147 imported · 25 declared entry points · 397 referenced from a script, unit or doc but never imported · **84 by nothing here**.
+**Reached by:** 147 imported · 25 declared entry points · 398 referenced from a script, unit or doc but never imported · **84 by nothing here**.
 
 ⚠️ The last group is a REVIEW LIST, not a delete list. A
 `land.spec CHECK` line ships inside a tarball and is never
@@ -42,7 +42,7 @@ execution.exit_engine); every such edge is listed below like any other.
 - `analysis/market_state.py` - the structural state assembly.
   **Carries the vocabulary, classifies nothing.**
 
-**Where the evidence lives:** `tests/` holds 437 standing
+**Where the evidence lives:** `tests/` holds 438 standing
 checks (`check_*.py`, all run by `tools/boot_sweep.py` at boot)
 plus the studies that produced every threshold in
 `docs/TRADES.md`. **A number in a strategy file should be
@@ -303,7 +303,7 @@ Change these with the most care; a break here reaches everything downstream.
 
 ### `derived/registry.py`
 - **calls:** `data/derived_store.py`, `derived/character_engine.py`, `derived/counterfactual.py`, `derived/forks.py`, `derived/indicators.py`, `derived/levels.py`, `derived/notes.py`, `derived/plan_ledger.py`, `derived/plans.py`, `derived/snapshot.py`, `derived/surface.py`
-- **called by:** `database/trade_logger.py`, `derived/levels.py`, `main.py`, `status.py`, `strategy/iron_condor_strategy.py`, `tests/check_column_readers.py`, `tests/check_derived_layer.py`
+- **called by:** `database/trade_logger.py`, `derived/levels.py`, `main.py`, `status.py`, `strategy/iron_condor_strategy.py`, `tests/check_armed_fill_record.py`, `tests/check_column_readers.py`, `tests/check_derived_layer.py`
 
 ### `derived/snapshot.py`
 - **calls:** `analysis/order_flow.py`, `analysis/volatility_measures.py`, `data/derived_store.py`, `derived/__init__.py`, `derived/anchors.py`, `derived/base.py`, `derived/gamma_regime.py`
@@ -612,6 +612,10 @@ Change these with the most care; a break here reaches everything downstream.
 ### `tests/check_anchors.py`
 - **calls:** `analysis/trade_readiness.py`, `derived/__init__.py`, `derived/anchors.py`, `strategy/__init__.py`, `strategy/plan.py`
 - **called by:** (not imported) — referenced in `docs/PLAN_SPEC.md`
+
+### `tests/check_armed_fill_record.py`
+- **calls:** `derived/registry.py`
+- **called by:** (not imported) — referenced in `docs/BACKLOG.md`, `docs/ENV.md`
 
 ### `tests/check_armed_fire.py`
 - **calls:** `analysis/__init__.py`, `analysis/commitment.py`, `execution/__init__.py`, `execution/entry_engine.py`, `execution/entry_ladder.py`, `execution/fill_observers.py`, `execution/paper_fill.py`, `execution/tick_size.py`, `main.py`, `risk/__init__.py`, `risk/risk_manager.py`, `strategy/__init__.py`, `strategy/criteria.py`, `strategy/runaway_continuation.py`, `strategy/runaway_plan.py`, `utils/__init__.py`, `utils/blind_reacquire.py`

@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_paper_liquid.py  v5.14
+tests/check_paper_liquid.py  v5.15
+v5.15  2026-12-29  OTV5 r240 (FILL.6) — L5c RE-PINNED, NOT WEAKENED: r240 changes entry_engine.py on purpose (record only: a
+      rapid shot keeps the walk's timing ledger entry - _cancel ends it only when no next shot follows, _rapid_shot ends it
+      when none is posted; tests/check_armed_fill_record A1-A7). L5c's question is unchanged; the pin is now R240_EE
+      77267982ce4370d1 (R227_EE kept).
 v5.14  2026-12-29  OTV5 r239 (PAGE.3) — L6a RE-PINNED, NOT WEAKENED: r239 changes exit_engine.py on purpose (the HARD CAP
       page waits for the cancel's outcome: _replace_close's cap_note, NEW _cap_outcome / _order_qty, the poll loop's
       outcome pages; text only, every order unchanged; tests/check_cap_page_outcome P1-P6). L6a's question is unchanged;
@@ -141,6 +145,7 @@ R211_EE = "02e51a07974ec179"   # r211 (ENTRY.13): a shot's cancel race decided w
 R218_EE = "a0670845c6e9ec75"   # r218 (PARK.8): the PARK mark cap in _oneshot_entry
 R219_EE = "ca1811c802ee723b"   # r219 (ENTRY.14): the MATRIX_FAIL re-entry
 R227_EE = "0d5bac24fd639126"   # r227 (HALF.2): the half-day per-setup order gate (_half_day_open)
+R240_EE = "77267982ce4370d1"   # r240 (FILL.6): a rapid shot keeps the walk's timing ledger entry (record only)
 R214_XE = "5df8fe16fb49216b"   # r214 (EXIT.21): exit_engine.py less its docstring and _paper_close_strict - replace + cap
 R216_XE = "d3b12b7257dca1dd"   # r216 (LEAD.5): + the led close (_exit_limit, _led_close_px) and the row-move replace
 R216B_XE = "d3c7d505d3997d1d"  # r216b (LEAD.6): + the index stop one tick under the bid (_stop_close_px, _snap_bid)
@@ -360,8 +365,8 @@ def l5():
     check("L5c entry_engine.py passes no post_n / kind to paper_fill and, but for its header docstring and r204's "
           "log-only LOG.8 notice, is byte-identical to r227's pin (every paper and live entry path; r204 ENTRY.9 "
           "re-pinned it from r201's, r205 ARMED from r204's)",
-          "post_n" not in src and "kind=\"exit\"" not in src and got == R227_EE,
-          f"digest {got} pinned {R227_EE} (r227; r219 was {R219_EE}, r218 was {R218_EE}, r211 was {R211_EE}, r209 was {R209_EE}, r208 {R208_EE}, r205 {R205_EE}, r204 {R204_EE}, r201 "
+          "post_n" not in src and "kind=\"exit\"" not in src and got == R240_EE,
+          f"digest {got} pinned {R240_EE} (r240; r227 was {R227_EE}, r219 was {R219_EE}, r218 was {R218_EE}, r211 was {R211_EE}, r209 was {R209_EE}, r208 {R208_EE}, r205 {R205_EE}, r204 {R204_EE}, r201 "
           f"{R201['execution/entry_engine.py']})")
     S.setup()
     m0 = S.last_id()

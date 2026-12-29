@@ -1,5 +1,8 @@
 """
-derived/plan_ledger.py  v5.0
+derived/plan_ledger.py  v5.1
+v5.1  2026-12-29  OTV5 r240 (FILL.6; REC-20261228-9; record only) — open_plan() takes an optional created_ts (epoch s): a row
+      written after the fact names the instant its plan decided (main._armed_plan_row: a Runaway ARMED fire's row is
+      written at its fill, created at the fire). Absent or unreadable -> now, as before; updated_ts is always now.
 v5.0  2026-10-25  OTV5 r7 (SPLIT.1) — HEADER RESET AT THE LINEAGE SPLIT. Every entry below this line is the predecessor's history (cited by its own prefix); from here each change to this file counts v5.1, v5.2, ...
 v4.3  2026-10-24  CD.2 — A PLAN DOES NOT OUTLIVE ITS SESSION. live_plans() and close_unfilled() read only rows created on
       or after TODAY's session start (ET midnight), except LEG1_FILLED (real money on; the broker reconcile decides
@@ -194,6 +197,7 @@ class PlanLedger:
             pass
         pid = uuid.uuid4().hex[:16]
         now = time.time()
+        created = _f(fields.get("created_ts")) or now           # v5.1 (r240): the instant the plan decided
         try:
             self._ensure()
             just = {
@@ -223,7 +227,7 @@ class PlanLedger:
                 " long_strike, short_put_strike, long_put_strike,"
                 " trigger_price, underlying_at_decision, expected_move,"
                 " justification) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (pid, self.symbol, strategy, state, now, now,
+                (pid, self.symbol, strategy, state, created, now,
                  fields.get("direction"), _f(fields.get("short_strike")),
                  _f(fields.get("long_strike")), _f(fields.get("short_put_strike")),
                  _f(fields.get("long_put_strike")), _f(fields.get("trigger_price")),

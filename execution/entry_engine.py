@@ -1,5 +1,14 @@
 """
-execution/entry_engine.py  v5.35
+execution/entry_engine.py  v5.36
+v5.36 2026-12-29  OTV5 r240 (FILL.6; REC-20261228-9; record only) — A RAPID-SHOT FILL BOOKS ITS ENTRY TIMING. Since 12-21
+      six Runaway rows carried NULL entry_fire_ts (and submit / fill / latency / steps): CVX 12-21, TSLA 12-21, CVX 12-23,
+      TSLA 12-28, QQQ 12-28, SPX 12-28 - every one filled on RAPID SHOT 2 or 3. _rapid_shot cancels the missed shot
+      through _cancel(gone "SHOT", defer_miss=True), whose last line _timing_end popped the walk's ledger entry, and then
+      posts the next shot through _oneshot_entry directly (no enter(), so no new fire): the next rung, its outcome and the
+      booking found no entry and wrote no timing. _cancel now ends the walk's timing only when no next shot follows
+      (defer_miss False); _rapid_shot ends it itself when it posts no next shot or the walk ends with nothing resting and
+      no fill. The booking then carries the fire's entry_fire_ts, the first shot's submit instant, the steps (one per
+      shot) and the filling shot's quote. Ledger only: no order, price, size, timing or decision changes.
 v5.35 2026-12-26  OTV5 r227 (HALF.2; study L-123) — the order choke point and the walk's re-offer let time_utils.HALF_DAY_ENTRY_SETUPS
       (RunawayContinuation) post an opening order on a 13:00 half day (its own window still applies, 10:30); every other
       setup is refused here as before. NEW _half_day_open(strategy), asked only after the module's entries_open() (the
@@ -1979,11 +1988,13 @@ def _rapid_shot(eng, r, tested=None):
         return out
     if r.rk in _SPENT or n_before >= ARMED_MAX_POSTS or not r.shots:
         _owed_miss(r)
+        eng._timing_end(r.signal)                               # r240 (FILL.6): no next shot - the walk's timing ends
         return None
     k = min(n_before, len(r.shots) - 1)
     st = copy.copy(getattr(r.signal, "staged", None))
     if st is None or r.shots[k] is None:
         _owed_miss(r)
+        eng._timing_end(r.signal)                               # r240 (FILL.6)
         return None
     pick = _keyed_shot(r, st, tested, n_before)                 # r205d: the tested quote's own matrix row (a lookup)
     if pick is not None:
@@ -2019,7 +2030,10 @@ def _rapid_shot(eng, r, tested=None):
                 pr = _settle_priors(eng, r, wait=True)
                 if pr is not None:                              # the older order filled first: that is the booking
                     got = pr
-    return got if got is not None and got[0] is not None else None
+    got = got if got is not None and got[0] is not None else None
+    if got is None and _RESTING.get(r.rk) is None:              # r240 (FILL.6): nothing rests, nothing filled
+        eng._timing_end(r.signal)
+    return got
 
 
 def _keyed_shot(r, st, tested, n_before):
@@ -2948,7 +2962,8 @@ def _cancel(eng, r, gone: str, defer_miss: bool = False):
             _paper_record(r, _paper_outcome(r, None, t_end), reason=tag)
         eng._timing_outcome(sig, _SN(filled=False, net_price=None, order_id=r.oid, quantity=0, detail=tag,
                                      working_order_id=None, fill_ids=None))
-    eng._timing_end(sig)
+    if not defer_miss:                                          # r240 (FILL.6): a rapid shot carries the walk's timing
+        eng._timing_end(sig)
     _fail = False
     _reent = bool(getattr(r, "reentry", False))                 # r219 (ENTRY.14): the one re-entry ended unfilled
     if gone in ("RAN", "SHOT") and str(r.pid[0]) == "RunawayContinuation" and not _reent:   # r205: outran the matrix

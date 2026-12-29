@@ -1,5 +1,15 @@
 """
-main.py  v5.68
+main.py  v5.69
+v5.69  2026-12-29  OTV5 r240 (FILL.6; REC-20261228-9; record only) — A RUNAWAY ARMED FIRE'S FILL GETS ITS OWN PLAN_LEDGER ROW
+      CARRYING ITS TRADE. The armed fire (r205 / r209, the minute-boundary post from the observer slice) never passes
+      Plan.take(), so no plan_ledger row existed for it and the fill's link_trade attached the trade to nothing (12-28 QQQ,
+      SPX, AMZN, GOOGL, NFLX: no row) or to a stale tick-path row of the same strategy. NEW _armed_plan_row, called from
+      _post_armed_row's post-fill path (the immediate fill and the resting / rapid-shot hook, before _post_entry_fill):
+      once per trade it closes the strategy's unfilled live rows (as Plan._ledger_open does), opens a TRIGGERED row
+      created at the fire (the record's entry_fire_ts; direction, the 50 as trigger_price and the fired row's S, all
+      read from the firing matrix when the order posted) and links the trade to it, so _post_entry_fill's link_trade
+      finds it. Written only after a fill: nothing is written on the order path; an unfilled armed fire still writes no
+      row. Never raises.
 v5.68  2026-12-27  OTV5 r233 (BLIND.4; REC-20261203-12, INCIDENT BLIND_20261203; alert only) — "SIGHT RESTORED" IS SENT ONLY
       WHEN A FRESH 1m BAR IS ACTUALLY READ. 12-03 NFLX / SPX were blind 09:37-15:45 and got "Sight restored" at 15:45:
       the hard-close branch reads no bars (or, flat, clears what its observation pass recorded: r197), so the next
@@ -2855,6 +2865,41 @@ def assemble_market_state(ctx: dict, trigger: str, state: BotState) -> MarketSta
 # accessors instead of importing modules.
 _contract_warned: set = set()
 _snapshot_warned: set = set()
+_ARMED_PLAN_DONE: set = set()      # r240 (FILL.6): trade ids whose armed-fire plan row is written (once per trade)
+
+
+def _armed_plan_row(record, fire) -> None:
+    """r240 (FILL.6; REC-20261228-9; record only) — the plan_ledger row of a Runaway ARMED fire, written at its fill: the
+    strategy's unfilled live rows closed (superseded), one TRIGGERED row created at the fire (the record's entry_fire_ts,
+    else now) with the firing matrix's direction, its 50 (trigger_price) and the fired row's S (underlying_at_decision),
+    and the trade linked to it. Once per trade id. Never raises, never touches an order."""
+    try:
+        tid = str((record or {}).get("trade_id") or "")
+        if not tid or tid in _ARMED_PLAN_DONE:
+            return
+        _ARMED_PLAN_DONE.add(tid)
+        from derived.registry import plan_ledger as _pl
+        led = _pl(INSTRUMENT)
+        if led is None:
+            return
+        name = str(record.get("strategy") or fire.get("name") or "RunawayContinuation")
+        created = None
+        try:
+            _ft = record.get("entry_fire_ts")
+            if _ft:
+                created = datetime.fromisoformat(str(_ft)).timestamp()
+        except Exception:                                      # noqa: BLE001
+            created = None
+        led.close_unfilled(name, "superseded — never filled")
+        pid = led.open_plan(name, "TRIGGERED", {"price": fire.get("S")}, direction=fire.get("direction"),
+                            trigger_price=fire.get("tp50"), underlying_at_decision=fire.get("S"),
+                            created_ts=created)
+        if pid:
+            led.transition(pid, "TRIGGERED", trade_id=tid)
+            logger.info("[plan] armed fire %s: plan %s written at its fill, created at the fire, trade linked",
+                        tid[:8], pid[:8])
+    except Exception as exc:                                   # noqa: BLE001
+        logger.debug("armed plan row skipped: %s", exc)
 
 
 def _capture_entry_contract(ctx: dict, record: dict, tl=None) -> bool:
@@ -7816,8 +7861,16 @@ def _post_armed_row(row, ctx, state, _sigj, entry_eng, _walled):
     if getattr(z, "box_note", ""):                             # r207 (BOXF.9): the note staged with the row, logged
         logger.info("%s (armed row, staged)", z.box_note)      # as is - nothing is computed at the fire
     _x1_arm(entry_eng)
-    entry_eng._post_fill_hook = (lambda rec, _s=sig, _c=ctx, _z=z, _j=_sigj, _w=_walled:
-                                 _post_entry_fill(rec, _s, _c, state, _z, _j, True, _w))
+    _fire = {}                                                 # r240 (FILL.6): the firing matrix, read once (no I/O)
+    try:
+        from strategy import runaway_plan as _RPf
+        _m = _RPf.ARMED.get(getattr(sig, "strategy_name", None) or "RunawayContinuation")
+        _fire = {"name": getattr(_m, "name", None), "direction": getattr(_m, "direction", None),
+                 "tp50": getattr(_m, "tp50", None), "S": getattr(row, "S", None)}
+    except Exception:                                          # noqa: BLE001
+        pass
+    entry_eng._post_fill_hook = (lambda rec, _s=sig, _c=ctx, _z=z, _j=_sigj, _w=_walled, _f=_fire:
+                                 (_armed_plan_row(rec, _f), _post_entry_fill(rec, _s, _c, state, _z, _j, True, _w)))
     try:
         record = entry_eng.enter(signal=sig, sizing=z)
     finally:
@@ -7825,6 +7878,7 @@ def _post_armed_row(row, ctx, state, _sigj, entry_eng, _walled):
     if not state.paper_trading and not _walled:
         _hand_booked_to_manager(state)
     if record:
+        _armed_plan_row(record, _fire)                         # r240 (FILL.6): record only
         _post_entry_fill(record, sig, ctx, state, z, _sigj, True, _walled)
     try:
         from analysis import commitment as _cm
