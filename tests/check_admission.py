@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_admission.py  v5.6
+tests/check_admission.py  v5.7
+v5.7  2026-12-30  OTV5 r245 (PARK.11 CONT) — RE-POINTED (WA section 38.4): PARK's window is 10:31-12:34 (the CONT read at
+      10:31, the last fill 12:33). SPEC's PARK row, A8 (PARK OUT at 10:30, IN at 10:31) and A9 (IN at 12:33, OUT at 12:34)
+      follow it; every one-per-session / cap check that uses PARK at 11:01 is unchanged (11:01 is inside the window).
 v5.6  2026-11-14  OTV5 (OGAP.1) — OGAP joins SPEC and ALL: 09:46-10:32, one open, one try per session, cap-exempt (the operator, 2026-11-14). Every other row unchanged.
 v5.5  2026-11-09  OTV5 r103 (RETIRE.5 step 2) — the GEX fly row is removed: SPEC/ALL lose it; A8/A9 pin PARK's 11:01-11:02 window where they pinned the fly's; B9, C, D2/D3, D6, F1-F3, G1-G3 and H1-H2 (which used the fly as their one-per-session, cap-1 example) are re-pointed to PARK, the other rule of that shape. Every other check unchanged.
 v5.4  2026-11-08  OTV5 r88 (RETIRE.3) — the TCS row is removed: SPEC/ALL lose it, A8 drops its window, and B9, D2/D3, D6 and F1-F3 (which used the TCS as their example) are re-pointed to the GEX fly beside Runaway / PARK / Breakout with the same assertions.
@@ -140,7 +143,7 @@ def main():
         # they are the only ones that move; the debit windows below still close
         # at 15:00 because a debit is flattened by the 15:40 ladder and an entry
         # inside its own flatten window is an entry with no hold time at all.
-        "PARK":  (((11, 1), (11, 3)), 1, 1),      # r288 (PARK.1): the ask 11:01-11:02, one per session
+        "PARK":  (((10, 31), (12, 34)), 1, 1),    # r245 (PARK.11 CONT): 10:31-12:33, one per session
         "OGAP":  (((9, 46), (10, 32)), 1, 1),     # OGAP.1 (2026-11-14): 09:46-10:31, one open, one try a session
     }
     # ⚠️ r76 — CAPS RESTATED FROM THE OPERATOR'S RULING, 2026-09-21: *"With
@@ -168,15 +171,15 @@ def main():
               f"{before}={bool(ok(s,before))} {at_start}={bool(ok(s,at_start))} "
               f"{before_end}={bool(ok(s,before_end))} {at_end}={bool(ok(s,at_end))}")
 
-    check("A8 r187: Runaway/Hunt/Breakout IN at 10:29 and OUT at 10:30, PARK OUT until 11:01 (r103: was the GEX fly at 13:00); at 15:40 every directional entry is OUT (r88: the TCS removed)",
+    check("A8 r187: Runaway/Hunt/Breakout IN at 10:29 and OUT at 10:30, PARK OUT until 10:31 (r245; r103: was the GEX fly at 13:00); at 15:40 every directional entry is OUT (r88: the TCS removed)",
           all(bool(ok(x, (10, 29))) and not ok(x, (10, 30)) for x in (RUNAWAY, HUNT, BREAKOUT))
-          and not ok(PARK, (11, 0)) and bool(ok(PARK, (11, 1)))
+          and not ok(PARK, (10, 30)) and bool(ok(PARK, (10, 31)))
           and not any(ok(x, (15, 40)) for x in (RUNAWAY, HUNT, BREAKOUT)),
           "directional debits stop at 10:29 (operator 2026-10-02)")
 
-    check("A9 PARK runs to 11:02 and is out at 11:03 (r103: re-pointed from the removed GEX fly)",
-          bool(ok(PARK, (11, 1))) and bool(ok(PARK, (11, 2))) and not ok(PARK, (11, 3)),
-          "11:01 and 11:02 in, 11:03 out")
+    check("A9 PARK runs to 12:33 and is out at 12:34 (r245 CONT; r103: re-pointed from the removed GEX fly)",
+          bool(ok(PARK, (11, 1))) and bool(ok(PARK, (12, 33))) and not ok(PARK, (12, 34)),
+          "11:01 and 12:33 in, 12:34 out")
 
     # ── B — concurrency caps. r76: None means UNLIMITED and MOST strategies
     #    are now None, so this tests BOTH contracts rather than assuming a cap.

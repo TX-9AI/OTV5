@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-tests/check_hunt_ogap_retired.py  v5.1
+tests/check_hunt_ogap_retired.py  v5.2
+v5.2  2026-12-30  OTV5 r245 (PARK.11 CONT) — RE-PINNED (WA section 38.4): T3's COUSIN_DIGEST 9260773992ebcca2 -> b81e53a2a0ea1980.
+      Two intended PARK changes move it, nothing else: PARK's window is 10:31-12:34 (its admission skips and asks over
+      09:30-11:10 change) and _attempt_park passes now_et as "%H:%M:%S" (the CONT late check). Measured: with only the
+      seconds reverted the digest is ea0e5ebab058765c (the window alone); neither change touches Runaway; every other
+      assertion are unchanged.
 v5.1  2026-11-25  OTV5 r160 (BOXF.5) — DEFAULT BOX FLAGS: deploy/box_flags/QQQ reads `park = off` (the
       operator 2026-11-25: QQQ is a cash box from Mon 2026-11-30, Runaway only), so this run pins utils/box_flags._EFFECTIVE
       to a missing file (DEFAULTS) at import, in T1's fresh interpreters and again after T2's BF.reset(), as
@@ -70,7 +75,7 @@ os.environ["OT_RISK_USD"] = "1050"
 ET = ZoneInfo("America/New_York")
 RETIRED = ("LiquidityHunt", "OGAP")
 COUSINS = ("RunawayContinuation", "PARK")
-COUSIN_DIGEST = "9260773992ebcca2"          # T3: Runaway / PARK asks + skips, paper and live, measured on r152 c0cfcbf
+COUSIN_DIGEST = "b81e53a2a0ea1980"   # r245 re-pin (was 9260773992ebcca2)          # T3: Runaway / PARK asks + skips, paper and live, measured on r152 c0cfcbf
 FAILED = []
 
 

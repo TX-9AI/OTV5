@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_paper_liquid.py  v5.15
+tests/check_paper_liquid.py  v5.16
+v5.16  2026-12-30  OTV5 r245 (PARK.11 CONT) — L6a RE-PINNED, NOT WEAKENED: exit_engine's only body change is _evaluate_park (the X1
+      stop, the lock and the delta floor removed; the 15:45 close and the EOD backstop kept) and _park_stop_read's docstring;
+      no live close path, place_exit_order or the 15:55 cross changes. The pin is now R245_XE 05add2c29b59d81d (R239_XE kept).
 v5.15  2026-12-29  OTV5 r240 (FILL.6) — L5c RE-PINNED, NOT WEAKENED: r240 changes entry_engine.py on purpose (record only: a
       rapid shot keeps the walk's timing ledger entry - _cancel ends it only when no next shot follows, _rapid_shot ends it
       when none is posted; tests/check_armed_fill_record A1-A7). L5c's question is unchanged; the pin is now R240_EE
@@ -153,6 +156,7 @@ R222_XE = "5dccf0d6ff28144e"   # r222 (LABEL.2): the handoff reason's new tail
 R227_XE = "f5546e38a37834a5"   # r227 (HALF.2): the 12:00 half-day flatten (label, policy, paper hold exception)
 R232_XE = "74c414f940bd94d2"   # r232 (EXIT.7 mirror): the trail's first activation never lowers a stored trail
 R239_XE = "3ebb91ce708798a0"   # r239 (PAGE.3): the HARD CAP page waits for the cancel's outcome (text only)
+R245_XE = "05add2c29b59d81d"   # r245 (PARK.11 CONT): _evaluate_park is the 15:45 close alone (no live close path changes)
 R201 = {   # sha256(source without its header docstring [and without _paper_close_strict])[:16] at r201 e6937dc
     "execution/entry_engine.py": "436f7645672c7b92",
     "execution/exit_engine.py": "bf98a496d8662477",
@@ -387,8 +391,8 @@ def l6():
     src = open(os.path.join(ROOT, "execution", "exit_engine.py")).read()
     got = digest(src, _DROP["execution/exit_engine.py"])
     check("L6a exit_engine.py, but for its header docstring and _paper_close_strict, is byte-identical to r214 (every "
-          "live close path, place_exit_order, the 15:55 cross)", got == R239_XE,
-          f"digest {got} pinned {R239_XE} (r239; r232 was {R232_XE}, r227 was {R227_XE}, r222 was {R222_XE}, r216b was {R216B_XE}, r216 was {R216_XE}, r214 {R214_XE}, r201 {R201['execution/exit_engine.py']})")
+          "live close path, place_exit_order, the 15:55 cross)", got == R245_XE,
+          f"digest {got} pinned {R245_XE} (r245; r239 was {R239_XE}, r232 was {R232_XE}, r227 was {R227_XE}, r222 was {R222_XE}, r216b was {R216B_XE}, r216 was {R216_XE}, r214 {R214_XE}, r201 {R201['execution/exit_engine.py']})")
     saved = (PF.rest, PF.record, PF.strict_fills, PF.forced)
 
     def boom(*a, **k):

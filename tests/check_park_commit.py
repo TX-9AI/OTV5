@@ -1,6 +1,20 @@
 #!/usr/bin/env python3
 """
-tests/check_park_commit.py  v5.3
+tests/check_park_commit.py  v5.4
+v5.4  2026-12-30  OTV5 r245 (PARK.11 CONT) — RE-POINTED (WA section 38.4): the commitment gate is RETIRED from PARK (plan-off:
+      read_name / leans / commitment_gate / commitment_read / tape_short / watch_tape stay in strategy/park_plan for the
+      purge; the CONT plan never calls them); the CONT partner is read instead (SPX <-> QQQ, an equity QQQ). U1-U5, L1,
+      R1, P1, T1 (the pure gate, the study replay, s3_push, tape_gaps) and T4-T6 / F1 / F3 / F4 / H1-H4 (the equity
+      box's refill, its QQQ route and pair row) are unchanged. Through the CONT plan at 10:35:05 on a rest-break overlay
+      (run_cont): C1 no QQQ in the store = NO PLAN (partner_bars), no signal, one WARNING naming partner QQQ "never
+      guessed"; C2 / C3 / C4 (QQQ's 10:59 bar missing, 2 prior sessions, the name's 10:00 hour short) no longer starve
+      PARK - CVX FIRES and commitment_read is never called; E1 a committed equity fires with partner_agrees met and none
+      of the gate's rows; E2 QQQ the other way is refused at partner_agrees; E3 two leans against FIRES (the gate decides
+      nothing); I1 QQQ and SPX (each with its partner) fire, the gate never called. F2: the QQQ and SPX boxes now add ONE
+      partner route each (QQQ -> SPX, SPX -> QQQ; data/candle_feed v5.17), so all three boxes hold the same count. T2:
+      prepare() at 10:15 pages nothing (the watch is retired from the plan; watch_tape called directly still pages ONCE
+      naming QQQ (pair) and writes no condition). T3: through 10:31-12:34 the CONT plan pages nothing on a short gate
+      tape, fires, and never pages FAILED CLOSED. H5: the QQQ box carries an SPX/1m pair row and the SPX box a QQQ/1m one.
 v5.3  2026-11-08  OTV5 r93 (C8.1) — I1 holds PARK's new C8 condition met (its index fixture ramps above its first hour);
       I1 is about the commitment gate. C8 itself, on indexes and equities, is tests/check_park_c8.py.
 v5.2  2026-11-03  OTV5 r72 (PARK.5) — THE TAPE IS WATCHED, PAGED AND RE-PULLED BEFORE 11:01, AND THE PAIR IS ON THE MANIFOLD.
@@ -12,6 +26,7 @@ v5.2  2026-11-03  OTV5 r72 (PARK.5) — THE TAPE IS WATCHED, PAGED AND RE-PULLED
       -> red at H2 H3; no pair row when the store holds none -> red at H3 H4.
   T1  tape_gaps judges only minutes that should have closed: complete -> none; 5 missing since 09:30 -> a gap; 2 missing
       -> none (PARK_TAPE_GAP_BARS 3); no 09:30 bar; the 10:30 bar demanded only once it has closed; 2 prior sessions
+  (r245 re-pointed C1-C4, E1-E3, I1, F2, T2, T3, H5: see v5.4.)
   T2  prepare() at 10:15 on CVX with QQQ 5 minutes short pages ONCE (a second tick does not), naming the pair; a clean
       tape and an index box page nothing; the watch writes no condition
   T3  at 11:01 a starved gate pages once ("too thin"), at 11:03 FAILED CLOSED pages once; a tape that recovers at 11:02
@@ -222,6 +237,34 @@ def run(P, sym, px):
     return prep, sig
 
 
+def cont_overlay(sd, direction="long"):
+    """r245: today's bars to 10:30, then the CONT rest-break from the 10:30 close (10:31 a new extreme, 10:32 / 10:33
+    rests, 10:34 the trigger); nothing after 10:34 (the plan runs at 10:35:05). Prior sessions kept."""
+    t = {k: v for k, v in sd["today"].items() if k <= "10:30"}
+    c, vol = t["10:30"][3], t["10:30"][4]
+    sg = 1.0 if direction == "long" else -1.0
+    for k, (a, b, cl) in (("10:31", (.6, .1, .55)), ("10:32", (.5, .2, .3)), ("10:33", (.5, .2, .35)),
+                          ("10:34", (1.2, .5, 1.0))):
+        x, y = c + sg * a, c + sg * b
+        t[k] = (c + sg * b, max(x, y), min(x, y), c + sg * cl, vol)
+    return sess_dict(t, sd["prior"])
+
+
+def run_cont(P, sym, sd_today=None):
+    px = None
+    try:
+        import sqlite3 as _sq
+        row = _sq.connect(FEED).execute("SELECT close FROM candles WHERE symbol=? AND interval='1m' AND ts_epoch_ms=?",
+                                        (sym, _ms(DAY, 10, 34))).fetchone()
+        px = float(row[0]) if row else 100.0
+    except Exception:                                           # noqa: BLE001
+        px = 100.0
+    prep = P.prepare(price_now=px, now_et="10:35:05", chain=Chain(sym, px), prior_close=None, day=DAY, symbol=sym)
+    sig = P.generate_signal(price_now=px, now_et="10:35:05", chain=Chain(sym, px), prior_close=None, day=DAY,
+                            symbol=sym)
+    return prep, sig
+
+
 NEW_CHECKS = ("is_index", "pair_move_pct", "lean_range", "lean_reject", "lean_part", "against",
               "pair_lean_range", "pair_lean_reject", "pair_lean_part", "pair_against")
 
@@ -308,55 +351,59 @@ def main():
     logging.getLogger("strategy.park_plan").setLevel(logging.INFO)
     P = Park()
 
-    write_store({"CVX": cvx_ok()})
-    prep, sig = run(P, "CVX", 235.33)
-    check("C1 FAILS CLOSED, no QQQ in the store: STARVED, no signal, a WARNING names it",
-          sig is None and not prep.ready and any(lv_ == "WARNING" and "STARVED" in m and "CVX" in m for lv_, m in lines),
-          f"ready={prep.ready} sig={sig is not None} notes={prep.tick.notes[-1:]}")
+    _gate = PP.commitment_read
+    gate_calls = []
+    PP.commitment_read = lambda *a, **k: (gate_calls.append(k.get("symbol")), True)[1]
+    try:
+        write_store({"CVX": cont_overlay(cvx_ok())})
+        prep, sig = run_cont(P, "CVX")
+        check("C1 (r245) no QQQ in the store: NO PLAN (partner_bars), no signal, a WARNING names partner QQQ",
+              sig is None and not prep.ready and not prep.unmet and "partner_bars" in prep.tick.checks
+              and any(lv_ == "WARNING" and "partner QQQ" in m and "never guessed" in m for lv_, m in lines),
+              f"ready={prep.ready} sig={sig is not None} notes={prep.tick.notes[-1:]}")
 
-    q = qqq_ok()
-    del q["today"]["10:59"]
-    write_store({"CVX": cvx_ok(), "QQQ": q})
-    prep, sig = run(P, "CVX", 235.33)
-    check("C2 FAILS CLOSED, QQQ's 10:59 bar missing: STARVED, no signal",
-          sig is None and not prep.ready and any("pair: no 10:59 bar" in n for n in prep.tick.notes),
-          f"{prep.tick.notes[-1:]}")
+        q = qqq_ok()
+        del q["today"]["10:59"]
+        write_store({"CVX": cont_overlay(cvx_ok()), "QQQ": q})
+        prep, sig = run_cont(P, "CVX")
+        check("C2 (r245) QQQ's 10:59 bar missing no longer starves PARK: CVX fires, the gate is never called",
+              sig is not None and prep.ready and not gate_calls, f"ready={prep.ready} unmet={prep.unmet} {gate_calls}")
 
-    c3n, c3q = cvx_ok(), qqq_ok()
-    c3q["prior"] = c3q["prior"][:2]
-    write_store({"CVX": c3n, "QQQ": c3q})
-    prep, sig = run(P, "CVX", 235.33)
-    check("C3 FAILS CLOSED, 2 prior sessions hold the first 90 minutes: STARVED, no signal",
-          sig is None and not prep.ready and any("2 prior sessions" in n for n in prep.tick.notes),
-          f"{prep.tick.notes[-1:]}")
+        c3n, c3q = cvx_ok(), qqq_ok()
+        c3q["prior"] = c3q["prior"][:2]
+        write_store({"CVX": cont_overlay(c3n), "QQQ": c3q})
+        prep, sig = run_cont(P, "CVX")
+        check("C3 (r245) 2 prior sessions no longer starve PARK: CVX fires",
+              sig is not None and prep.ready and not gate_calls, f"ready={prep.ready} unmet={prep.unmet}")
 
-    c4 = cvx_ok()
-    for i in range(20):
-        c4["today"].pop(hm(40 + i), None)                              # 10:10-10:29 gone: the hour from 40 bars
-    write_store({"CVX": c4, "QQQ": qqq_ok()})
-    prep, sig = run(P, "CVX", 235.33)
-    check("C4 FAILS CLOSED, the name's 10:00 hour from 40 bars: STARVED, no signal",
-          sig is None and not prep.ready and any("name: hour bar from 40" in n for n in prep.tick.notes),
-          f"{prep.tick.notes[-1:]}")
+        c4 = cvx_ok()
+        for i in range(20):
+            c4["today"].pop(hm(40 + i), None)                          # 10:10-10:29 gone
+        write_store({"CVX": cont_overlay(c4), "QQQ": qqq_ok()})
+        prep, sig = run_cont(P, "CVX")
+        check("C4 (r245) the name's 10:10-10:29 bars missing no longer starve PARK: CVX fires",
+              sig is not None and prep.ready and not gate_calls, f"ready={prep.ready} unmet={prep.unmet}")
 
-    write_store({"CVX": cvx_ok(), "QQQ": qqq_ok()})
-    prep, sig = run(P, "CVX", 235.33)
-    ck = prep.tick.checks
-    check("E1 a committed equity fires: signal built, pair_agrees + commitment met, every new check row written",
-          sig is not None and prep.ready and prep.conditions.get("pair_agrees", (0, 0, False))[2]
-          and prep.conditions.get("commitment", (0, 0, False))[2] and all(n in ck for n in NEW_CHECKS),
-          f"sig={sig is not None} conds={ {k: v[2] for k, v in prep.conditions.items()} } missing="
-          f"{[n for n in NEW_CHECKS if n not in ck]}")
+        write_store({"CVX": cont_overlay(cvx_ok()), "QQQ": qqq_ok()})
+        prep, sig = run_cont(P, "CVX")
+        ck = prep.tick.checks
+        check("E1 (r245) an equity fires on CONT: partner_agrees met, none of the gate's rows or conditions",
+              sig is not None and prep.ready and prep.conditions.get("partner_agrees", (0, 0, False))[2]
+              and "commitment" not in prep.conditions and "pair_agrees" not in prep.conditions
+              and not any(n in ck for n in NEW_CHECKS) and not gate_calls,
+              f"sig={sig is not None} conds={ {k: v[2] for k, v in prep.conditions.items()} }")
 
-    write_store({"CVX": cvx_ok(), "QQQ": qqq_ok(c1030=698.0)})
-    prep, sig = run(P, "CVX", 235.33)
-    check("E2 QQQ moved the other way: refused at pair_agrees, no signal",
-          sig is None and "pair_agrees" in prep.unmet, f"unmet={prep.unmet}")
+        write_store({"CVX": cont_overlay(cvx_ok()), "QQQ": qqq_ok(c1030=698.0)})
+        prep, sig = run_cont(P, "CVX")
+        check("E2 (r245) QQQ moved the other way: refused at partner_agrees, no signal",
+              sig is None and prep.unmet == ["partner_agrees"], f"unmet={prep.unmet}")
 
-    write_store({"CVX": cvx_ok(ph=234.5, hour=wick_hour), "QQQ": qqq_ok()})
-    prep, sig = run(P, "CVX", 235.33)
-    check("E3 two leans against on the name: refused at commitment, no signal",
-          sig is None and prep.unmet == ["commitment"], f"unmet={prep.unmet}")
+        write_store({"CVX": cont_overlay(cvx_ok(ph=234.5, hour=wick_hour)), "QQQ": qqq_ok()})
+        prep, sig = run_cont(P, "CVX")
+        check("E3 (r245) two leans against on the name: CONT FIRES (the commitment gate decides nothing)",
+              sig is not None and prep.ready and not gate_calls, f"unmet={prep.unmet}")
+    finally:
+        PP.commitment_read = _gate
 
     # I1 - an index never asks
     _real = PP.commitment_read
@@ -364,27 +411,24 @@ def main():
     def _boom(*a, **k):
         raise AssertionError("commitment_read called on an index")
     ok_i, det = True, []
-    for sym, o, c1030, c1100, pc in (("QQQ", 700.0, 702.1, 702.4, 699.0), ("SPX", 6000.0, 6015.0, 6018.0, 5990.0)):
-        write_store({sym: sess_dict(session(o, c1030, c1100), [flat(pc, pc + 1, pc - 5)] + [flat(pc, pc + 1, pc - 5)] * 5)})
+    qs = sess_dict(session(700.0, 702.1, 702.4), [flat(699.0, 700.0, 694.0)] * 6)
+    ss = sess_dict(session(6000.0, 6015.0, 6018.0), [flat(5990.0, 5991.0, 5985.0)] * 6)
+    for sym in ("QQQ", "SPX"):
+        write_store({"QQQ": cont_overlay(qs) if sym == "QQQ" else qs, "SPX": cont_overlay(ss) if sym == "SPX" else ss})
         PP.commitment_read = _boom
-        # r93 (C8.1): this fixture's ramp ends above its first hour, so C8 would skip it; I1 is about the commitment
-        # gate, so C8 is held met here (tests/check_park_c8.py owns C8, on indexes too)
-        _c8 = PP.c8_read
-        PP.c8_read = lambda t, cond, **k: cond("c8_first_hour_extended", None, True)
         try:
-            prep, sig = run(P, sym, c1100)
+            prep, sig = run_cont(P, sym)
         except AssertionError as exc:
             prep, sig = None, None
             det.append(str(exc))
         finally:
             PP.commitment_read = _real
-            PP.c8_read = _c8
         good = (prep is not None and sig is not None and not any(n in prep.tick.checks for n in NEW_CHECKS)
                 and "pair_agrees" not in prep.conditions and "commitment" not in prep.conditions)
         ok_i &= good
-        det.append(f"{sym}: sig={sig is not None}")
-    check("I1 AN INDEX IS UNTOUCHED: QQQ and SPX never call the gate, write no new row, and fire as v5.3",
-          ok_i, "; ".join(det))
+        det.append(f"{sym}: sig={sig is not None} unmet={prep and prep.unmet}")
+    check("I1 AN INDEX IS UNTOUCHED (r245: CONT with its partner): QQQ and SPX never call the gate, write no gate row, "
+          "and fire", ok_i, "; ".join(det))
 
     # ── F: the candle feed ──
     def feed_for(instr, dx=""):
@@ -405,9 +449,12 @@ def main():
         check("F1 an equity box routes ONE extra subscription (QQQ, 1m, RTH) to store symbol QQQ",
               len(extra) == 1 and extra[0][1] == "1m" and extra[0][3] is False
               and f_eq.symbol_map.get(("QQQ", "1m", False)) == "QQQ", f"{[(s[0], s[1], s[3]) for s in extra]}")
-        check("F2 the QQQ and SPX boxes add nothing (the pair route is absent; their subscription counts match)",
-              not [s for s in f_s.subs if s[0] == "QQQ"] and len(f_q.subs) == len(f_s.subs)
-              and len(f_eq.subs) == len(f_q.subs) + 1, f"eq {len(f_eq.subs)} qqq {len(f_q.subs)} spx {len(f_s.subs)}")
+        check("F2 (r245) the QQQ and SPX boxes add ONE partner route each (QQQ -> SPX 1m, SPX -> QQQ 1m); every box "
+              "holds the same count",
+              len([s for s in f_s.subs if s[0] == "QQQ"]) == 1 and len([s for s in f_q.subs if s[0] == "SPX"]) == 1
+              and f_s.symbol_map.get(("QQQ", "1m", False)) == "QQQ" and f_q.symbol_map.get(("SPX", "1m", False)) == "SPX"
+              and len(f_q.subs) == len(f_s.subs) == len(f_eq.subs),
+              f"eq {len(f_eq.subs)} qqq {len(f_q.subs)} spx {len(f_s.subs)}")
         check("F3 the route guard accepts the equity box's table (CandleFeed constructed)", f_eq is not None)
         CF.INSTRUMENT = "SPX"
         a = CF._park_pair_symbol()
@@ -523,49 +570,37 @@ def main():
     try:
         P = Park()
         PP._TAPE["day"] = None
-        write_store({"CVX": cvx_ok(), "QQQ": drop(qqq_ok(), ["10:%02d" % i for i in range(5, 10)])})
+        short_q = drop(qqq_ok(), ["10:%02d" % i for i in range(5, 10)])
+        write_store({"CVX": cvx_ok(), "QQQ": short_q})
         p1 = P.prepare(price_now=235.3, now_et="10:15", chain=None, prior_close=None, day=T_DAY, symbol="CVX")
-        PP._TAPE["watched_at"] = 0.0
         P.prepare(price_now=235.3, now_et="10:16", chain=None, prior_close=None, day=T_DAY, symbol="CVX")
+        via_plan = list(pages)
+        pages.clear()
+        PP._TAPE["day"] = None
+        g_a = PP.watch_tape("CVX", T_DAY, (10, 15))
+        PP._TAPE["watched_at"] = 0.0
+        PP.watch_tape("CVX", T_DAY, (10, 16))
         early = list(pages)
         pages.clear()
         PP._TAPE["day"] = None
         write_store({"CVX": cvx_ok(), "QQQ": qqq_ok()})
-        P.prepare(price_now=235.3, now_et="10:15", chain=None, prior_close=None, day=T_DAY, symbol="CVX")
+        PP.watch_tape("CVX", T_DAY, (10, 15))
         clean = list(pages)
-        pages.clear()
-        PP._TAPE["day"] = None
-        write_store({"QQQ": qqq_ok()})
-        P.prepare(price_now=702.0, now_et="10:15", chain=None, prior_close=None, day=T_DAY, symbol="QQQ")
-        idx = list(pages)
-        check("T2 from 10:00 an equity's two tapes are watched: ONE page at the first gap (it names QQQ's), none on a "
-              "clean tape, none on an index; the watch writes no condition",
-              len(early) == 1 and "QQQ (pair)" in early[0] and "5 of" in early[0] and not clean and not idx
-              and not p1.conditions, f"early={early} clean={clean} idx={idx} conds={p1.conditions}")
+        check("T2 (r245) prepare() at 10:15 pages nothing (the watch is retired from the plan) and writes no condition; "
+              "watch_tape called directly still pages ONCE naming QQQ (pair), none on a clean tape",
+              not via_plan and not p1.conditions and len(early) == 1 and "QQQ (pair)" in early[0] and "5 of" in early[0]
+              and g_a and not clean, f"plan={via_plan} early={early} clean={clean} conds={p1.conditions}")
 
         pages.clear()
         PP._TAPE["day"] = None
-        write_store({"CVX": cvx_ok(), "QQQ": drop(qqq_ok(), ["10:59"])})
-        a1, s1 = run(P, "CVX", 235.33)
-        P.prepare(price_now=235.3, now_et="11:02", chain=Chain("CVX", 235.33), prior_close=None, day=T_DAY,
-                  symbol="CVX")
-        P.prepare(price_now=235.3, now_et="11:03", chain=None, prior_close=None, day=T_DAY, symbol="CVX")
-        P.prepare(price_now=235.3, now_et="11:04", chain=None, prior_close=None, day=T_DAY, symbol="CVX")
-        starved = list(pages)
-        pages.clear()
-        PP._TAPE["day"] = None
-        write_store({"CVX": cvx_ok(), "QQQ": drop(qqq_ok(), ["10:59"])})
-        run(P, "CVX", 235.33)
-        write_store({"CVX": cvx_ok(), "QQQ": qqq_ok()})
-        a2 = P.prepare(price_now=235.33, now_et="11:02", chain=Chain("CVX", 235.33), prior_close=None, day=T_DAY,
-                       symbol="CVX")
-        P.prepare(price_now=235.3, now_et="11:03", chain=None, prior_close=None, day=T_DAY, symbol="CVX")
-        recovered = list(pages)
-        check("T3 FAILS CLOSED, AND SAYS SO: the first starved tick pages once (the window re-reads every tick), the "
-              "window's end pages FAILED CLOSED once; a tape that recovers at 11:02 fires and is not paged closed",
-              s1 is None and len(starved) == 2 and "cannot read" not in starved[0] and "too thin" in starved[0]
-              and "FAILED CLOSED" in starved[1] and len(recovered) == 1 and a2.ready,
-              f"starved={starved} recovered={recovered} ready={a2.ready}")
+        write_store({"CVX": cont_overlay(cvx_ok()), "QQQ": drop(qqq_ok(), ["10:59"])})
+        a1, s1 = run_cont(P, "CVX")
+        for t in ("10:40:00", "12:33:00", "12:34:00", "12:40:00"):
+            P.prepare(price_now=235.3, now_et=t, chain=None, prior_close=None, day=T_DAY, symbol="CVX")
+        quiet = list(pages)
+        check("T3 (r245) a short gate tape no longer fails PARK closed: the CONT plan fires at 10:35 and pages nothing "
+              "through the window's end (no 'too thin', no FAILED CLOSED)",
+              s1 is not None and a1.ready and not quiet, f"pages={quiet} ready={a1.ready} unmet={a1.unmet}")
     finally:
         PP._alert = saved_alert
 
@@ -688,14 +723,14 @@ def main():
         pr2 = [c for c in rep2["candles"] if c.get("pair")]
         check("H4 before 09:31 the pair row is GREY (not judged); at 09:31:10 yesterday's last bar is not yet stale",
               pr and pr[0]["bulb"] == MH.GREY and pr2 and pr2[0]["bulb"] == MH.GREEN, f"{pr} {pr2}")
-        for box in ("QQQ", "SPX"):
+        h5 = {}
+        for box, part in (("QQQ", "SPX"), ("SPX", "QQQ")):
             os.environ["OT_INSTRUMENT"] = box
-            hstore([(box, "1m", 20), ("QQQ", "1m", 600)])
+            hstore([(box, "1m", 20), (part, "1m", 20)])
             rep = MH.collect(hdb, os.path.join(_TD, "none.db"), True, None, now_et=ten)
-            if any(c.get("pair") for c in rep["candles"]):
-                break
-        check("H5 the QQQ box and the SPX box carry no pair row", not any(c.get("pair") for c in rep["candles"]),
-              f"{box}: {rep['candles']}")
+            h5[box] = [(c["label"], c["bulb"]) for c in rep["candles"] if c.get("pair")]
+        check("H5 (r245) the QQQ box carries an SPX/1m pair row and the SPX box a QQQ/1m one (the CONT partner), GREEN "
+              "when fresh", h5 == {"QQQ": [("SPX/1m", MH.GREEN)], "SPX": [("QQQ/1m", MH.GREEN)]}, f"{h5}")
     finally:
         if saved_env is None:
             os.environ.pop("OT_INSTRUMENT", None)

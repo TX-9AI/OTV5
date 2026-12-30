@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_ogap_all_boxes.py  v5.5
+tests/check_ogap_all_boxes.py  v5.6
+v5.6  2026-12-30  OTV5 r245 (PARK.11 CONT) — A4 RE-PINNED (WA section 38.4): REPLAY_DIGEST_EX_HUNT 28ffd453a0d9e360 -> 5c34901bd5cb92d8.
+      PARK's window (10:31-12:34) and its now_et with seconds move the cousins' dispatch; the three worlds still agree and
+      OGAP is still never asked.
 v5.5  2026-11-26  OTV5 r161 (LANE.1) — A2's "never walled" reads OGAP's own token: the Service line may now say
       "park=paper_only (walled on a live box)" (deploy/box_flags/QQQ, which this probe's fresh interpreters read), so A2
       refuses the r150 OGAP phrase "ogap=on (paper, walled" instead of any "walled" on the line. What A2 pins is unchanged.
@@ -94,7 +97,7 @@ ET = ZoneInfo("America/New_York")
 FLEET = ("SPX", "QQQ", "NVDA", "TSLA", "META", "AMZN", "GOOGL", "AMD", "AVGO", "NFLX", "CRM", "UNH", "CVX", "SMH")
 FIX = os.path.join(ROOT, "tests", "fixtures", "ogap", "replay5.json")
 REPLAY_DIGEST = "2fd5fb3e6e3c96bb"          # A4 to r152: Runaway / Hunt / PARK asks + skips, 09:35-11:05, identical in all three worlds
-REPLAY_DIGEST_EX_HUNT = "28ffd453a0d9e360"         # A4 v5.3 (r153): the same with the Hunt's events filtered, measured on r152 c0cfcbf
+REPLAY_DIGEST_EX_HUNT = "5c34901bd5cb92d8"   # r245 re-pin (was 28ffd453a0d9e360)         # A4 v5.3 (r153): the same with the Hunt's events filtered, measured on r152 c0cfcbf
 FAILED = []
 
 

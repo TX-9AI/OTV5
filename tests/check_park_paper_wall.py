@@ -1,6 +1,17 @@
 #!/usr/bin/env python3
 """
-tests/check_park_paper_wall.py  v5.6
+tests/check_park_paper_wall.py  v5.7
+v5.7  2026-12-30  OTV5 r245 (PARK.11 CONT) — RE-POINTED (WA section 38.4): PARK is the CONT plan and is LIVE on QQQ and SPX
+      (their real files carry no `park` line); the wall stays the lane of every `park = paper_only` box (the six
+      equities), so W1-W10 keep proving it on their fixture files. The fixture is a CONT day (_feed: SYM 09:30 open
+      700.00, the 09:30-09:44 range 4.00, 10:30 close 702.10 = +0.30%, the partner (park_plan.partner_of) +0.30%, a
+      rest-break triggering on the 10:34 bar, close 702.40 -> strike 702) and the fire is 10:35:05 (was 11:01). W2: the
+      former lock and delta-floor paths now HOLD through their ticks (still open after them, notes held = 1) and close at
+      the 15:45 close like the third day: park_close_15:45 at 1.90 / 1.20 / 1.75 (was park_lock 1.90 / park_delta_floor
+      1.20); everything else W2 asserts (paper on the wall, zero broker calls, PAPER alerts, the restart -> recover()) is
+      unchanged. W11: the real QQQ and SPX files read park = on, nothing refused, and route PARK LIVE on a live box.
+      W12: the SPX child's fixture is the real SPX file (its count lines) plus `park = paper_only` - the wall on an SPX
+      symbol with its exact count 1 - and its W1, W2, W7-W10 must pass. W3-W10 otherwise unchanged.
 v5.6  2026-12-17  OTV5 r207 (BOXF.9) — W7 RE-POINTED TO THE COUNT, NOT WEAKENED: the real deploy/box_flags/SPX holds
       `park_contracts = 1` and `runaway_contracts = 1` (r206's `park_max_contracts` replaced; the order is EXACTLY N).
       W7's `on` side is still the same file minus its park lane line (the count lines kept); when the file sets a PARK
@@ -146,18 +157,27 @@ def _ms(d, h, m):
     return int(datetime(d.year, d.month, d.day, h, m, tzinfo=ET).timestamp() * 1000)
 
 
-def _feed(o930=700.0, c1030=702.1, c1100=702.4, prev_close=699.0):
-    """check_park's candle fixture: +0.30% first hour on a gap up -> PARK fires a CALL at 11:01."""
+def _feed(o930=700.0, c1030=702.1, prev_close=699.0):
+    """v5.7 (r245) - a CONT day: SYM 09:30-10:30 (the 09:30 bar spans 698-702: W = 4.00, so the +1.00 gap is >= 0.25 W
+    and refuses only puts), 10:30 close 702.10 (+0.30%), the rest-break 10:31 (a new high: reset), 10:32 / 10:33 (rests),
+    10:34 (close 702.40 above the high 702.30: the trigger, ATM 702); the partner (park_plan.partner_of(SYM)) +0.30%."""
+    from strategy.park_plan import partner_of
     c = sqlite3.connect(FEED)
     c.execute("CREATE TABLE IF NOT EXISTS candles (symbol TEXT NOT NULL, interval TEXT NOT NULL, ts_epoch_ms INTEGER "
               "NOT NULL, open REAL, high REAL, low REAL, close REAL, volume REAL, PRIMARY KEY (symbol, interval, "
               "ts_epoch_ms))")
     c.execute("DELETE FROM candles")
-    c.executemany("INSERT INTO candles VALUES (?,?,?,?,?,?,?,?)", [
-        (SYM, "1m", _ms(DAY, 9, 30), o930, o930 + .1, o930 - .1, o930 + .05, 1),
-        (SYM, "1m", _ms(DAY, 10, 30), c1030, c1030 + .1, c1030 - .1, c1030, 1),
-        (SYM, "1m", _ms(DAY, 11, 0), c1100, c1100 + .1, c1100 - .1, c1100, 1),
-        (SYM, "1m", _ms(PREV, 15, 59), 1, 1, 1, prev_close, 1)])
+    rows = []
+    for sym in (SYM, partner_of(SYM)):
+        for i in range(61):
+            px = o930 + (c1030 - o930) * i / 60.0
+            hi, lo = (o930 + 2.0, o930 - 2.0) if i == 0 else (px + 0.05, px - 0.05)
+            rows.append((sym, "1m", _ms(DAY, 9 + (30 + i) // 60, (30 + i) % 60), px, hi, lo, px, 1))
+        rows.append((sym, "1m", _ms(PREV, 15, 59), 1, 1, 1, prev_close, 1))
+    for hm, (h, l, cl) in (("10:31", (702.30, 702.00, 702.20)), ("10:32", (702.25, 701.90, 702.00)),
+                           ("10:33", (702.20, 701.95, 702.10)), ("10:34", (702.50, 702.10, 702.40))):
+        rows.append((SYM, "1m", _ms(DAY, int(hm[:2]), int(hm[3:])), cl, h, l, cl, 1))
+    c.executemany("INSERT OR REPLACE INTO candles VALUES (?,?,?,?,?,?,?,?)", rows)
     c.commit()
     c.close()
 
@@ -405,12 +425,12 @@ def main():
     _feed()
     eng = get_orb_engine()
     eng.data.orb_high, eng.data.orb_low = 703.0, 701.0
-    fire_dt = datetime(2026, 11, 20, 11, 1, 5, tzinfo=ET)
+    fire_dt = datetime(2026, 11, 20, 10, 35, 5, tzinfo=ET)      # v5.7 (r245): the CONT fire, the minute after 10:34
 
     def park_signal():
         sw = pin(fire_dt)
         try:
-            return Park().generate_signal(price_now=702.4, now_et="11:01", chain=Chain(D, 700, 705, 1.58, 1.62),
+            return Park().generate_signal(price_now=702.4, now_et="10:35:05", chain=Chain(D, 700, 705, 1.58, 1.62),
                                           prior_close=699.0, day=DAY, symbol=SYM)
         finally:
             unpin(sw)
@@ -420,7 +440,8 @@ def main():
 
     PAPER_ONLY = "park = paper_only  # fixture\n"
     if SYM != "QQQ":                     # v5.1 (W12 child): the fixture IS the real box file of this symbol
-        PAPER_ONLY = open(BF.path_for(SYM), encoding="utf-8").read()
+        # v5.7 (r245): the real SPX file has no park line (LIVE); the wall is proven on it with `park = paper_only` added
+        PAPER_ONLY = open(BF.path_for(SYM), encoding="utf-8").read() + "park = paper_only  # fixture (r245 W12)\n"
     flags(PAPER_ONLY)
 
     # ── W1 the lane ─────────────────────────────────────────────────────────
@@ -496,12 +517,18 @@ def main():
         p = TL._trade_logger.db_path
         enter(st)
         notes = {}
-        if kind == "lock":
+        if kind == "lock":                       # v5.7 (r245): no lock - it holds, then the 15:45 close
             manage_at(st, 11, 10, mchain(2.70))
             manage_at(st, 11, 20, mchain(1.90))
-        elif kind == "delta":
+            notes["held"] = len(rows(p, "status='open'"))
+            close_at(st, 15, 41, mchain(1.90))
+            close_at(st, 15, 45, mchain(1.90))
+        elif kind == "delta":                    # v5.7 (r245): no delta floor - it holds, then the 15:45 close
             manage_at(st, 11, 10, mchain(1.70))
             manage_at(st, 11, 30, mchain(1.20, delta=0.25))
+            notes["held"] = len(rows(p, "status='open'"))
+            close_at(st, 15, 41, mchain(1.20, delta=0.25))
+            close_at(st, 15, 45, mchain(1.20, delta=0.25))
         else:
             manage_at(st, 11, 10, mchain(1.70))
             if restart:
@@ -550,7 +577,8 @@ def main():
                             "alerts": [a for a in ALERTS if a[0] in ("entry", "exit")]}
         finally:
             MN._freeze_contract, MN._hand_booked_to_manager = s_fz, s_hb
-        want = {"lock": ("park_lock", 1.90), "delta": ("park_delta_floor", 1.20), "close": ("park_close_15:45", 1.75)}
+        want = {"lock": ("park_close_15:45", 1.90), "delta": ("park_close_15:45", 1.20),     # v5.7 (r245)
+                "close": ("park_close_15:45", 1.75)}
         good = {}
         for kind, w in W2.items():
             r = w["row"]
@@ -564,13 +592,14 @@ def main():
                           and w["cf_park"] == [] and ("entry", "PAPER", "PARK") in w["alerts"]
                           and any(a[0] == "exit" and str(a[1]).startswith("PAPER ") for a in w["alerts"]))
         ok2 = (all(good.values()) and len(good) == 3 and frz == [True, True, True] and not hand
-               and W2["close"]["notes"].get("resumed") == 1 and W2["close"]["notes"].get("open_1541") == 1)
+               and W2["close"]["notes"].get("resumed") == 1 and W2["close"]["notes"].get("open_1541") == 1
+               and W2["lock"]["notes"].get("held") == 1 and W2["delta"]["notes"].get("held") == 1)   # v5.7 (r245)
         d2 = f"good={good} freeze={frz} hand={hand} days={W2}"
     except Exception as exc:                                    # noqa: BLE001
         import traceback
         d2 = f"{type(exc).__name__}: {exc} {traceback.format_exc()[-900:]}"
-    check("W2 a full PARK day on a LIVE box books paper on the wall (11:01 entry at the mark; park_lock, the delta floor, "
-          "a restart -> recover() -> the 15:45 close) with ZERO broker calls, no order guard, no buying power, no cash "
+    check("W2 a full PARK day on a LIVE box books paper on the wall (the 10:35 CONT entry at the mark; r245: the old lock "
+          "and delta-floor paths hold to the 15:45 close; a restart -> recover() -> the 15:45 close) with ZERO broker calls, no order guard, no buying power, no cash "
           "tally, no cap counterfactual, PAPER alerts", ok2, d2)
 
     def open_walled(tid="park-open", expiry=D, paper=1):
@@ -1085,14 +1114,15 @@ def main():
     check("W10 nothing reachable from the wall's book or entry engine is a broker object; paper_wall / order_router "
           "import no broker client; main_loop and main() wire the wall's passes and recover()", ok10, d10)
 
-    # ── W11 the real QQQ and SPX files (v5.4: both paper_only) ───────────────
+    # ── W11 the real QQQ and SPX files (v5.7, r245: both LIVE, no park line) ──
     real_q = BF.load("QQQ")
     real_s = BF.load("SPX")
-    check("W11 the real QQQ and SPX box files read park = paper_only (v5.4, r195 BOXF.7: PARK paper only on every box; "
-          "PARK routes PAPER on a live QQQ box), nothing refused",
-          real_q.values.get("park") == "paper_only" and not real_q.problems and real_q.status == "ok"
-          and RT is not None and RT.route("PARK", False, real_q.values.get("park")) == RT.PAPER
-          and real_s.values.get("park") == "paper_only" and not real_s.problems and real_s.status == "ok",
+    check("W11 the real QQQ and SPX box files read park = on (v5.7, r245 PARK.11: PARK LIVE on both; no park line), "
+          "nothing refused, and route PARK LIVE on a live box",
+          real_q.values.get("park") == "on" and not real_q.problems and real_q.status == "ok"
+          and RT is not None and RT.route("PARK", False, real_q.values.get("park")) == RT.LIVE
+          and real_s.values.get("park") == "on" and not real_s.problems and real_s.status == "ok"
+          and RT.route("PARK", False, real_s.values.get("park")) == RT.LIVE,
           f"QQQ={real_q.values} {real_q.problems} SPX={real_s.status} {real_s.values}")
 
     # ── W12 (v5.1) SPX: the same checker as a child, OT_INSTRUMENT=SPX, the real SPX file as the fixture ──
@@ -1105,7 +1135,8 @@ def main():
         got = {ln.split()[1]: ln.split()[0] for ln in ch.stdout.splitlines()
                if ln.strip().startswith(("PASS", "FAIL")) and len(ln.split()) > 1}
         miss = [w for w in need if got.get(w) != "PASS"]
-        check("W12 SPX (a child with OT_INSTRUMENT=SPX, the real SPX box file as its flags): PARK routes to the "
+        check("W12 SPX (a child with OT_INSTRUMENT=SPX, the real SPX box file plus park = paper_only as its flags, r245): "
+              "PARK routes to the "
               "paper wall on a LIVE box with zero broker calls (W1, W2) and a PAPER box books byte for byte what "
               "park = on books (W7); W8-W10 hold", not miss and "check_park_paper_wall" in ch.stdout,
               f"not PASS: {miss} rc={ch.returncode} {ch.stdout[-600:]} {ch.stderr[-300:]}")

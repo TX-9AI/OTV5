@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_box_flag_park_cap.py  v5.1
+tests/check_box_flag_park_cap.py  v5.2
+v5.2  2026-12-30  OTV5 r245 (PARK.11 CONT; the operator 2026-12-30: "make it live on SPX") — RE-POINTED (WA section 38.4):
+      deploy/box_flags/SPX has no `park` line (PARK on: LIVE on the live box). P1 pins values {park: on, runaway: on}, no
+      park(...) in differs and the start line's "park=on runaway=on"; P2's live drive reaches the BOX's engine (not the
+      wall) at 1 contract with the one box-count line. The count, its parse and every other assertion are unchanged.
 v5.1  2026-12-17  OTV5 r207 (BOXF.9; REC-20261217-7; the operator 2026-12-17: "SPX will be number of contracts. Make sure the
       cash risk limit doesn't conflict with or override it.") — RE-POINTED TO THE EXACT COUNT, NO ASSERTION DROPPED: the
       key is `park_contracts` (r206's `park_max_contracts` is gone - an unknown key, P6), the order is N whatever the
@@ -192,9 +196,9 @@ def main():
         shown = {b["symbol"]: b.get("counts") for b in doc["boxes"]}
         want = {"park_contracts": 1, "runaway_contracts": 1}
         ok = (spx.status == "ok" and not spx.problems and spx.counts == want
-              and spx.values == {"park": "paper_only", "runaway": "on"}
-              and "park_contracts(1, default none)" in spx.differs and "park(paper_only, default on)" in spx.differs
-              and LINE_RX.match(line) is not None and " · park=paper_only runaway=on · differs: " in line
+              and spx.values == {"park": "on", "runaway": "on"}
+              and "park_contracts(1, default none)" in spx.differs and not any(d.startswith("park(") for d in spx.differs)
+              and LINE_RX.match(line) is not None and " · park=on runaway=on · differs: " in line
               and c == 1 and shown == {"SPX": want}
               and "park_contracts" in doc.get("counts_schema", {}))
         return ok, f"spx={spx} line={line!r} count_for={c} shown={shown} rc={r.returncode} {r.stderr[-200:]}"
@@ -220,7 +224,7 @@ def main():
         seen_2r, _ = drive("PARK", two, paper=True, prem=55.0)
         ok = (pure and seen_p == [("box", "PARK", 1, 1)] and len(logs_p) == 1 and "would have sized 3" in logs_p[0]
               and logs_p[0].startswith("[size] box count: SPX PARK 1 contract(s)") and "risk sizer bypassed" in logs_p[0]
-              and seen_l == [("wall", "PARK", 1, 1)] and len(logs_l) == 1
+              and seen_l == [("box", "PARK", 1, 1)] and len(logs_l) == 1
               and not zr.allowed and seen_r == [("box", "PARK", 1, 1)] and len(logs_r) == 1
               and "would have sized 0" in logs_r[0]
               and seen_2 == [("box", "PARK", 2, 2)] and seen_2r == [("box", "PARK", 2, 2)])

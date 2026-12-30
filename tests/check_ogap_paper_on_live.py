@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_ogap_paper_on_live.py  v5.4
+tests/check_ogap_paper_on_live.py  v5.5
+v5.5  2026-12-30  OTV5 r245 (PARK.11 CONT) — P6 RE-PINNED (WA section 38.4): CASH_DIGEST_EX_HUNT 62fc7511780b319e -> 166cba5f5872e13a.
+      The cash PARK entry / exit, the cap and the broker log read the same as before (sized 3 @ 1.45, closed +$105); the
+      dispatch part moved with PARK's window (10:31-12:34) and its now_et with seconds. dispatch_equal stays True.
 v5.4  2026-12-04  OTV5 r181 (PAPER.1) — this check's paper fixtures pin the pre-r181 INSTANT paper fill
       (execution/paper_fill.INSTANT = True, set right after the sys.path insert): since r181 a paper order fills only
       when the market reaches its price (tests/check_paper_strict.py). Every assertion is unchanged.
@@ -103,7 +106,7 @@ os.environ["OT_RISK_USD"] = "500"
 ET = ZoneInfo("America/New_York")
 FIX = os.path.join(ROOT, "tests", "fixtures", "ogap", "replay5.json")
 CASH_DIGEST = "bc4b0f6ce93d8f6a"        # P6: the same on r149 (eacf810 = 18261a5 in code) and r150 (to r152)
-CASH_DIGEST_EX_HUNT = "62fc7511780b319e"      # P6 v5.2 (r153): the same filter measured on r152 c0cfcbf
+CASH_DIGEST_EX_HUNT = "166cba5f5872e13a"   # r245 re-pin (was 62fc7511780b319e)      # P6 v5.2 (r153): the same filter measured on r152 c0cfcbf
 PAPER_DAY_DIGEST = "e567e6bf5c3a7577"   # P8: the same on r149 (eacf810 = 18261a5 in code) and r150
 FAILED = []
 

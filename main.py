@@ -1,5 +1,11 @@
 """
-main.py  v5.71
+main.py  v5.72
+v5.72  2026-12-30  OTV5 r245 (PARK.11 CONT; the operator 2026-12-30: "make it live on SPX ... stick with the one contract
+      maximum on SPX") — NEW _apply_park_cont_size, called in _execute_entry_signal after _apply_box_count: a PARK signal
+      books exactly the plan's count (signal.park_contracts: round(OT_RISK_USD / (ask x 100)) on QQQ / equities) and SPX
+      (config.PARK_ONE_CONTRACT) books exactly 1 whatever the sizer, the signal or the box flag said (hard cap); one
+      "[size] PARK CONT: ..." INFO line; a size it cannot prove refuses the entry. _attempt_park passes now_et with
+      seconds (the plan's 180 s late check) and its no-chain fallback reads ENTRY_WINDOWS["PARK"] (10:31-12:34).
 v5.71  2026-12-29  OTV5 r244 (CHAIN.1; REC-20261229-1) — the "no chain this tick" line is quiet while data/options_chain
       holds the session's chain (before 09:32:30 ET on a trading day, chain_held): one INFO line per day instead of a
       WARNING every tick; the plan rows still record every tick (gate no_chain). Every other miss is said as before.
@@ -5283,7 +5289,7 @@ def _release_unfilled_hunt(sig, state) -> None:
 
 
 def _attempt_park(ctx, ms, state, chain=None) -> None:
-    """r288 (PARK.1) — ask PARK (its plan is dormant outside 11:01-11:03) and, on a fire, execute it ADDITIVE.
+    """r288 (PARK.1) — ask PARK (r245 PARK.11 CONT: its plan is dormant outside 10:31-12:34) and, on a fire, execute it ADDITIVE.
     Called from the normal dispatch (r137 CAP.10: a cash PARK is under the daily catastrophic cap; the capped branch
     asks nothing) and, r161 (LANE.1), from _ask_walled_past_cap when PARK is walled on a live box (box flag paper_only:
     the cash cap is for live trades only). One per session on this box, DB-backed (fails closed; counts every row).
@@ -5297,8 +5303,10 @@ def _attempt_park(ctx, ms, state, chain=None) -> None:
     _ch, _hhmm = chain, ""
     try:
         _t = now_et()
-        _hhmm = _t.strftime("%H:%M")
-        if _ch is None and (11, 0) <= (_t.hour, _t.minute) < (11, 5):   # a caller without a chain (r137: no production caller)
+        _hhmm = _t.strftime("%H:%M:%S")                 # r245 (PARK.11): seconds - the plan's 180 s late check reads them
+        from config import ENTRY_WINDOWS as _EWp
+        _pw = _EWp.get("PARK") or ((10, 31), (12, 34))
+        if _ch is None and tuple(_pw[0]) <= (_t.hour, _t.minute) < tuple(_pw[1]):   # a caller without a chain (r137: no production caller)
             _ch = ctx.get("chain") or get_chain_fetcher().fetch_chain()
     except Exception:                                   # noqa: BLE001
         _ch = chain
@@ -6324,6 +6332,9 @@ def _execute_entry_signal(signal, ctx, ms, state, _sigj=None, *, additive: bool 
     # contracts. Make sure the cash risk limit doesn't conflict with or override it."). No line = the sizer's answer
     # and its refusal, unchanged. Paper, live and the wall book the same `sizing`. One INFO line per entry.
     sizing = _apply_box_count(signal, sizing)
+    # r245 (PARK.11 CONT) — PARK's size is the plan's: round(OT_RISK_USD / (ask x 100)) on QQQ / equities, EXACTLY 1 on SPX (a
+    # hard cap the box flag count cannot raise). Applied after the box count, so it is the last word for PARK.
+    sizing = _apply_park_cont_size(signal, sizing)
 
     if not sizing.allowed:
         logger.info(f"Sizing rejected: {sizing.reject_reason}")
@@ -7914,6 +7925,43 @@ def _apply_box_count(signal, sizing, log=True):
     except Exception as exc:                                   # noqa: BLE001
         logger.warning("[size] box count NOT applied (%s: %s) - the sizer's answer stands", type(exc).__name__, exc)
         return sizing
+
+
+def _apply_park_cont_size(signal, sizing, log=True):
+    """r245 (PARK.11 CONT) — a PARK signal's exact contract count (strategy/park_plan.cont_contracts, carried as
+    signal.park_contracts): SPX (config.PARK_ONE_CONTRACT) is 1 whatever the signal, the sizer or the box flag said;
+    any other symbol books the plan's round(OT_RISK_USD / (ask x 100)). Priced through risk_manager.box_count_sizing on the
+    entry premium (the risk sizer neither resizes nor refuses it). Not PARK, or no count on a non-SPX signal: `sizing`
+    unchanged. With log, one "[size] PARK CONT: ..." INFO line. Never raises (an error REFUSES the PARK entry - a
+    size that cannot be proven is not sent)."""
+    if (getattr(signal, "strategy_name", "") or "") != "PARK":
+        return sizing
+    try:
+        from risk.risk_manager import box_count_sizing as _bcs
+        from strategy import park_plan as _pp
+        sym = str(getattr(getattr(signal, "contract", None), "underlying", "") or INSTRUMENT or "").upper()
+        if _pp.one_contract(INSTRUMENT) or _pp.one_contract(sym):
+            n, why = 1, "exactly 1 contract on %s (hard cap)" % (INSTRUMENT or sym)
+        else:
+            n = getattr(signal, "park_contracts", None)
+            import config as _cfgp
+            why = "round(%.0f / (ask x 100)) = %s" % (float(_cfgp.RISK_PER_TRADE_USD), n)
+            if n is None:
+                return sizing
+        out, _would = _bcs(sizing, int(n), _sig_num(signal, "entry_premium"), "%s PARK" % (INSTRUMENT or "?"))
+        if getattr(out, "box_note", ""):
+            out.box_note = out.box_note.replace("[size] box count:", "[size] PARK CONT:") + " - " + why
+            if log:
+                logger.info(out.box_note)
+        return out
+    except Exception as exc:                                   # noqa: BLE001
+        logger.warning("[size] PARK CONT size NOT proven (%s: %s) - PARK entry refused", type(exc).__name__, exc)
+        try:
+            from risk.risk_manager import SizingResult as _SR2
+            return _SR2(contracts=0, grade="UNGRADED", allowed=False, reject_reason="park_cont_size_unproven",
+                        rule="park_cont")
+        except Exception:                                      # noqa: BLE001
+            return sizing
 
 
 def _post_armed_row(row, ctx, state, _sigj, entry_eng, _walled):

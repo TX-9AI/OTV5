@@ -1,3 +1,5 @@
-# PARK on paper only on every box (the operator, 2026-12-13: "All boxes run the PARK setup, paper only until the edge is reconfirmed. It will likely stay index-only, but since we're on paper there's no reason to stop collecting data"; and "PARK stays on paper until we see it start winning trades again").
-# On a paper box paper_only trades exactly as on; on a live box PARK paper-trades behind the wall (zero broker calls, outside the cash cap). Replaces r165 (PARK-LIVE.1), which put QQQ's PARK on the cash account. OTV5 r195 (BOXF.7); docs/ROUTING.md.
-park = paper_only  # QQQ: PARK paper on every account mode until the operator re-enables it on the cash side
+# OTV5 r245 (PARK.11 CONT): PARK IS LIVE ON QQQ - no `park` line (the default, on: the QQQ box's own account, cash on the
+# live box, under the daily catastrophic cap), sized round(OT_RISK_USD / (ask x 100)) inside the $0.50-$5.00 band. The
+# operator, 2026-12-30 (relayed by CONTROL): "QQQ PARK goes LIVE (lift the QQQ PARK paper wall)". It was paper_only
+# (r195 BOXF.7, the operator 2026-12-13: "PARK stays on paper until we see it start winning trades again"). Runaway is
+# unchanged (no `runaway` line: on). docs/ROUTING.md.

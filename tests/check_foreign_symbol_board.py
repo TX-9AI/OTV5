@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_foreign_symbol_board.py  v5.1
+tests/check_foreign_symbol_board.py  v5.2
+v5.2  2026-12-30  OTV5 r245 (PARK.11 CONT) — RE-POINTED (WA section 38.4): the SPX box now subscribes the CONT partner's (QQQ)
+      1m bars and tools/manifold_health v5.2 reports them as its PAIR row, so the "fresh box" fixture also holds a current
+      QQQ 1m bar (as a real SPX box does from r245). Every assertion unchanged.
 v5.1  2026-11-15  OTV5 r123 (HYG.27) — FIXTURES RE-POINTED (the Saturday brief 11-14 section 5 item 10): F7's stale SPX VOLT heartbeat -> PARK; what each check proves is unchanged.
 v5.0  2026-10-25  OTV5 r7 (SPLIT.1) — HEADER RESET AT THE LINEAGE SPLIT. Every entry below this line is the predecessor's history (cited by its own prefix); from here each change to this file counts v5.1, v5.2, ...
 v1.1  2026-10-20  OTV4TEST r307 (GATE.4) - F7 PINS ITS OWN PLAN STATES FILE. Since r303 the plans panel skips every plan
@@ -54,7 +57,7 @@ def _feed(path, now, spx_age=5):
     fs = FeedStore(path)
     c = fs.conn
     ms = lambda age: int((now - age) * 1000)                      # noqa: E731
-    rows = [("SPX", "1m", ms(spx_age)), ("VIX", "1m", ms(5)),
+    rows = [("SPX", "1m", ms(spx_age)), ("VIX", "1m", ms(5)), ("QQQ", "1m", ms(5)),   # r245: the CONT partner
             ("SPX", "5m", ms(60)), ("VIX", "5m", ms(60)),
             ("AAL", "1m", ms(236275)), ("AAL", "5m", ms(236515)), ("AAL", "15m", ms(237115)),
             ("AAL_EXT", "1m", ms(219935))]

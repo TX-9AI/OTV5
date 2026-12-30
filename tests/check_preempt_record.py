@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """
-tests/check_preempt_record.py  v5.3
+tests/check_preempt_record.py  v5.4
+v5.4  2026-12-30  OTV5 r245 (PARK.11 CONT) — R10 RE-PINNED, NOT WEAKENED: PARK's window is now 10:31-12:34, inside this
+      replay's 09:30-11:05, so the CONT plan writes its rows from 10:31 (plan_tick 86, plan_check 539 rows; the "park_rules"
+      check, the first hour and the partner's NO PLAN on the replay's tape - no partner bars) and the digest moves
+      1aa718000ae35d34 -> 5d720127fe2a360a, the floor-back replay the same. The record on / off / raising / base still
+      write byte-identical tables (the check's point). The replay's 11:01 PARK fill is gone (the replay tape holds no partner
+      bars, so CONT is NO PLAN), so the row floor is trades >= 1 (Runaway's, at 1.01; was >= 2 with the 11:01 PARK).
 v5.3  2026-12-29  OTV5 r243 (HYG.15 #4) — R10 RE-PINNED, NOT WEAKENED: r243 renames Runaway's record-only anchor stamp
       anchor_fork15 (fork_dir("15m"), a frame never built: None on every row) to anchor_fork1h (the 1h fork), so the
       replay's plan_check table digest moves (438 rows either way; 08c75459 -> 7768acc7) while plan_tick (bbe80981),
@@ -107,8 +113,9 @@ os.environ.pop("OT_DAILY_LOSS_LIMIT", None)
 ET = ZoneInfo("America/New_York")
 DAY = (2026, 12, 3)
 FAILED = []
-REPLAY_DIGEST = "1aa718000ae35d34"     # R10 (r243: anchor_fork1h in plan_check; r205c a6c3db6eebd727cb): the floor kept = r181 f0e5b47 / r190 6bb80b8 / r204 (r205b: 871187a0b0e0f099)
-REPLAY_DIGEST_FLOOR = "1aa718000ae35d34"   # R10 (r243; was a6c3db6eebd727cb): the same with the floor put back = r181 f0e5b47 / r190 6bb80b8 / r204
+REPLAY_DIGEST = "5d720127fe2a360a"     # r245 (was 1aa718000ae35d34: PARK CONT rows from 10:31)
+_R243_DIGEST = "1aa718000ae35d34"     # R10 (r243: anchor_fork1h in plan_check; r205c a6c3db6eebd727cb): the floor kept = r181 f0e5b47 / r190 6bb80b8 / r204 (r205b: 871187a0b0e0f099)
+REPLAY_DIGEST_FLOOR = "5d720127fe2a360a"   # r245 (was 1aa718000ae35d34)   # R10 (r243; was a6c3db6eebd727cb): the same with the floor put back = r181 f0e5b47 / r190 6bb80b8 / r204
 
 # contract v1.1b's columns (s2.0-s2.7, s3, s5.1, s5.2), transcribed: (name, type, not null)
 _PPT = ("system T1 symbol T1 strategy T1 direction T1 plan_ts_epoch R1 tick_id I1 boot_epoch R1 tick_start_epoch R1 "
@@ -1189,7 +1196,7 @@ def main():
         _fl = dg.pop("floor")
         ok10 = (len(set(dg.values())) == 1 and dg["on"] == REPLAY_DIGEST and _fl == REPLAY_DIGEST_FLOOR
                 and on2[1]["plan_tick"] >= 60
-                and on2[1]["plan_check"] >= 300 and on2[1]["trades"] >= 2 and on2[1]["chain_marks"] == 2 * len(STRIKES)
+                and on2[1]["plan_check"] >= 300 and on2[1]["trades"] >= 1 and on2[1]["chain_marks"] == 2 * len(STRIKES)
                 and (ABSENT or all(v > 0 for k, v in on2[2].items() if k in ("prepared_plan_tick", "bar_outcome")))
                 and not any(off[2].values()) and not any(rs[2].values()) and not any(base[2].values()))
         d10 = f"digests={dg} want={REPLAY_DIGEST} floor-back={_fl} want={REPLAY_DIGEST_FLOOR} rows={on2[1]} off={off[1]} raising={rs[1]} new_on={on2[2]} new_off={off[2]} booked={[b if isinstance(b, tuple) else (b.get('strategy'), b.get('entry_premium')) for b in on2[4]]}"

@@ -1,6 +1,21 @@
 #!/usr/bin/env python3
 """
-tests/check_park_x1_stop.py  v5.4
+tests/check_park_x1_stop.py  v5.5
+v5.5  2026-12-30  OTV5 r245 (PARK.11 CONT) — RE-POINTED (WA section 38.4): the X1 stop is RETIRED from PARK (CONT: "no stop, no
+      profit target, no trailing exit"); park_plan.stop_fire_read / stop_close_read / atr5_from_bars and
+      ExitEngine._park_stop_read stay, uncalled, for the purge. X1-X3: the kept arithmetic is byte for byte the study's
+      (ATR5 / stop_level repr equal; _park_stop_read names the study's exit tick and bar, one cent inside holds, the
+      completed bar only, the prior session never read) - and evaluate() NEVER exits a PARK row on any of those ticks,
+      level crossed or not. X4, X9 unchanged. X5: _park_stop_read still produces the park_stop reason, and a park_stop
+      reason is still priced as a floor exit (LIVE: LIMIT 1.00 x3, MARKET; the hard stop's calls) - no CONT exit now
+      produces one; park_lock / delta / close keep the walk policy. X6 / X7: the paper SPX path is CONT (10:34
+      rest-break trigger, partner QQQ in the store): the fire carries no park_stop_level (the row's column NULL, no
+      "[park] stop_level" line), a close far through the old level at 11:10 and a restart (new logger + manager, SELECT
+      *) hold, and 15:45 books park_close_15:45_ET at the mark. X8: Runaway's r190 digests unchanged; a PARK row
+      without a level no longer runs the lock / delta floor (both paths HOLD) and closes at 15:45, asserted tick by tick
+      (and its digest is no longer r162's PARK_NOLEVEL_DIGEST 2a799f10a8bcf1be). X10 / WALL (a LIVE QQQ box, park = paper_only): the CONT
+      PARK books paper on the wall with no level, holds through the old stop's bar and a restart + recover, closes
+      park_close_15:45_ET at the mark, ZERO broker calls.
 v5.4  2026-12-11  OTV5 r190 (STRUCTURE.1) — X8 RE-POINTED (not dropped): the Runaway's decisions changed BY DESIGN at r190
       (the -20% stop became the -35% floor; the premium profit lock), so its digest is r190's, measured with this harness
       for EACH winner-side setting CONTROL may choose before the land (execution/runaway_structure RATCHET_ENABLED x
@@ -94,7 +109,7 @@ RUNAWAY_DIGEST = "3d2afa8219b6494c"         # X8: measured on r162 9f2cdeb with 
 # exactly (the engine's FVG trail exits at 1.70); with it the lock (1.90 off the 2.40 peak) takes the same tick first.
 RUNAWAY_DIGESTS_R190 = {(True, "both"): "6d3655088f75a03e", (True, "profit_lock"): "6d3655088f75a03e",
                         (True, "swing5"): RUNAWAY_DIGEST, (False, "both"): RUNAWAY_DIGEST}
-PARK_NOLEVEL_DIGEST = "2a799f10a8bcf1be"     # X8: measured on r162 9f2cdeb with this harness
+PARK_NOLEVEL_DIGEST = "2a799f10a8bcf1be"     # X8: r162 9f2cdeb's; r245 asserts the CONT paths explicitly and that it moved
 
 if not WALL:
     _TD = tempfile.mkdtemp(prefix="check_park_x1_stop_")
@@ -155,6 +170,24 @@ def synth_morning(base, step, spread_hi, spread_lo, c1030, c1100):
         out.append((k, o, round(o + spread_hi, 2), round(o - spread_lo, 2), round(o + step / 10, 2)))
     out[60] = ("10:30", round(c1030 - step / 2, 2), round(c1030 + step, 2), round(c1030 - step, 2), c1030)
     out.append(("11:00", round(c1100 - step, 2), round(c1100 + step, 2), round(c1100 - 2 * step, 2), c1100))
+    return out
+
+
+def cont_morning(sym, o, move_pct=0.40, direction="long"):
+    """r245: [("HH:MM", o, h, l, c)] 09:30-10:34 of a CONT day: the 10:30 close o x (1 + move), then 10:31 a new extreme,
+    10:32 / 10:33 rests, 10:34 THE TRIGGER (as tests/check_park_cont.py)."""
+    w = o * 0.004
+    c = round(o * (1 + move_pct / 100.0), 4)
+    out = [("09:30", o, o + w / 2, o - w / 2, o)]
+    for i in range(1, 60):
+        p = o + (c - o) * i / 60.0
+        out.append((_hm(570 + i), p, p + .01, p - .01, p))
+    out.append(("10:30", c, c + .05, c - .05, c))
+    sg = 1.0 if direction == "long" else -1.0
+    for k, (a, b, cl) in (("10:31", (.6, .1, .55)), ("10:32", (.5, .2, .3)), ("10:33", (.5, .2, .35)),
+                          ("10:34", (1.2, .5, 1.0))):
+        x, y = c + sg * a, c + sg * b
+        out.append((k, c + sg * b, max(x, y), min(x, y), c + sg * cl))
     return out
 
 
@@ -466,13 +499,17 @@ def main():
             seq = []
             last = int(R["trigger_bar"][:2]) * 60 + int(R["trigger_bar"][3:])
             rec = prec("x1-" + R["day"] + R["sym"], R["sym"], R["side"], st["level"])
+            evx = []
             for m in range(11 * 60 + 1, last + 2):
                 feed_write(FEED, R["sym"], dd, [b for b in R["bars"] if b[0] == _hm(m - 1)], clear=False)
-                d = ev(rec, 2.0, datetime(dd.year, dd.month, dd.day, m // 60, m % 60, 3, tzinfo=ET))
-                seq.append((_hm(m), bool(d.should_exit), str(d.exit_reason or "")[:24]))
+                now_ = datetime(dd.year, dd.month, dd.day, m // 60, m % 60, 3, tzinfo=ET)
+                d = ev(rec, 2.0, now_)                          # r245: evaluate() never exits on the old stop
+                evx.append(bool(d.should_exit))
+                why = paper._park_stop_read(rec, now_)          # the kept arithmetic, uncalled by _evaluate_park
+                seq.append((_hm(m), bool(why), str(why or "")[:24]))
             fired = [s for s in seq if s[1]]
             good = (num and len(fired) == 1 and fired[0][0] == R["exit_tick"]
-                    and fired[0][2].startswith("park_stop: " + R["trigger_bar"]) and seq[-1][1])
+                    and fired[0][2].startswith("park_stop: " + R["trigger_bar"]) and seq[-1][1] and not any(evx))
             res.append((R["day"], R["sym"], good, st.get("atr5"), st.get("level"), fired[:1]))
         study_note = "study folder absent: the embedded numbers stand"
         if os.path.isdir(os.path.join(STUDY, "code")):
@@ -497,7 +534,8 @@ def main():
         import traceback
         d1 = f"{type(exc).__name__}: {exc} {traceback.format_exc()[-600:]}"
     check("X1 ATR5 and stop_level from the 1m bars are the study's (repr equal) on QQQ 11-04, SPX 10-02, QQQ 11-25; the "
-          "stop holds to and fires on the study's X1 exit tick, on its bar", ok1, d1)
+          "kept _park_stop_read names the study's X1 exit tick and bar; (r245) evaluate() never exits on any of them",
+          ok1, d1)
 
     # ── X2 / X3 / X4 on a synthetic QQQ day ────────────────────────────────────────────────────────────────────
     DQ = date(2026, 11, 20)
@@ -515,19 +553,22 @@ def main():
         for side, inside, at_lvl in (("call", round(L + 0.01, 2), L), ("put", round(L - 0.01, 2), L)):
             feed_write(FEED, "QQQ", DQ, [bar("11:00", 702.4), bar("11:14", inside)])
             r = prec("x2-" + side, "QQQ", side, L)
-            a = ev(r, 1.5, at(11, 15))
+            a = paper._park_stop_read(r, at(11, 15))
+            ea = ev(r, 1.5, at(11, 15)).should_exit
             feed_write(FEED, "QQQ", DQ, [bar("11:15", at_lvl)], clear=False)
-            b = ev(r, 1.5, at(11, 16))
-            out.append((side, a.should_exit, b.should_exit, b.exit_reason))
+            b = paper._park_stop_read(r, at(11, 16))
+            eb = ev(r, 1.5, at(11, 16)).should_exit
+            out.append((side, bool(a), bool(b), b, ea, eb))
         ok2 = (out[0][1] is False and out[0][2] is True
                and out[0][3] == "park_stop: 11:15 1m close 700.10 <= stop_level 700.10"
                and out[1][1] is False and out[1][2] is True
-               and out[1][3] == "park_stop: 11:15 1m close 700.10 >= stop_level 700.10")
+               and out[1][3] == "park_stop: 11:15 1m close 700.10 >= stop_level 700.10"
+               and not any(o[4] or o[5] for o in out))
         d2 = str(out)
     except Exception as exc:                                    # noqa: BLE001
         d2 = f"{type(exc).__name__}: {exc}"
-    check("X2 a call one cent inside the level holds, at the level exits park_stop; a put likewise; the reason names "
-          "the bar, the close and the level", ok2, d2)
+    check("X2 the kept read: a call one cent inside the level reads nothing, at the level reads park_stop; a put likewise; "
+          "the reason names the bar, the close and the level; (r245) evaluate() exits on neither", ok2, d2)
 
     ok3, d3 = False, ""
     try:
@@ -535,21 +576,21 @@ def main():
         feed_write(FEED, "QQQ", DQ, [bar("11:00", 702.4), bar("11:19", 700.30), bar("11:20", 699.00)],
                    prev=(date(2026, 11, 19), 650.0))
         r = prec("x3", "QQQ", "call", L)
-        holds = [ev(r, 1.5, at(11, 20, s)).should_exit for s in (3, 30, 59)]
-        nxt = ev(r, 1.5, at(11, 21, 3))
+        holds = [bool(paper._park_stop_read(r, at(11, 20, s))) for s in (3, 30, 59)]
+        nxt = paper._park_stop_read(r, at(11, 21, 3))
+        ev_any = ev(r, 1.5, at(11, 21, 3)).should_exit                 # r245: evaluate() never exits on it
         # the prior session's bar (650.00, far below) is never read; no completed bar today holds
         feed_write(FEED, "QQQ", DQ, [], prev=(date(2026, 11, 19), 650.0))
         r2 = prec("x3-empty", "QQQ", "call", L)
-        empty = ev(r2, 1.5, at(11, 2, 3)).should_exit
+        empty = bool(paper._park_stop_read(r2, at(11, 2, 3)))
         rd = PP.stop_close_read("QQQ", at(11, 2, 3))
-        ok3 = (holds == [False, False, False] and nxt.should_exit
-               and str(nxt.exit_reason).startswith("park_stop: 11:20 1m close 699.00") and empty is False
-               and rd == "no completed 1m bar today")
-        d3 = f"holds={holds} next={nxt.exit_reason!r} empty={empty} read={rd!r}"
+        ok3 = (holds == [False, False, False] and str(nxt).startswith("park_stop: 11:20 1m close 699.00")
+               and empty is False and rd == "no completed 1m bar today" and ev_any is False)
+        d3 = f"holds={holds} next={nxt!r} empty={empty} read={rd!r} ev={ev_any}"
     except Exception as exc:                                    # noqa: BLE001
         d3 = f"{type(exc).__name__}: {exc}"
-    check("X3 the completed bar only: the forming bar beyond the level holds at :03, :30 and :59; the next minute's first "
-          "tick exits on it; the prior session is never read", ok3, d3)
+    check("X3 the kept read, the completed bar only: the forming bar beyond the level reads nothing at :03, :30 and :59; "
+          "the next minute's first tick reads it; the prior session is never read; (r245) evaluate() never exits", ok3, d3)
 
     ok4, d4 = False, ""
     try:
@@ -584,7 +625,8 @@ def main():
     try:
         feed_write(FEED, "QQQ", DQ, [bar("11:00", 702.4), bar("11:30", 700.0)])
         rr = prec("x5-reason", "QQQ", "call", 700.10)
-        reason = ev(rr, 1.5, at(11, 31)).exit_reason or ""
+        reason = paper._park_stop_read(rr, at(11, 31)) or ""         # r245: the kept read; no CONT exit produces it
+        ev5 = ev(rr, 1.5, at(11, 31)).should_exit
         pol = EE.ExitEngine._exit_policy
         rec0 = {"strategy": "PARK", "option_symbol": "QQQ   261120C00702000"}
         walks = ["park_lock: mark 1.01 <= 1.68 after +60%", "park_delta_floor: |delta| 0.280 <= 0.30",
@@ -646,7 +688,7 @@ def main():
             unpin(pp)
             EE.get_session, EE.get_account, EE.now_et = s_gs, s_ga, s_now
             config.LIVE_FILL_POLL_SECONDS, config.LIVE_FILL_DEADLINE_SECONDS = _cfg_poll, _cfg_dl
-        ok5 = (reason.startswith("park_stop: ") and pols == ("floor", ["walk", "walk", "walk"]) and not keyhits
+        ok5 = (reason.startswith("park_stop: ") and ev5 is False and pols == ("floor", ["walk", "walk", "walk"]) and not keyhits
                and "park_stop" in EE.ExitEngine._FLOOR_REASONS
                and len(g_stop) == 4 and g_stop[:3] == [("Limit", 1.00), ("Limit", 1.00), ("Limit", 1.00)]
                and g_stop[3][0] == "Market" and c_stop == c_hard
@@ -656,8 +698,9 @@ def main():
     except Exception as exc:                                    # noqa: BLE001
         import traceback
         d5 = f"{type(exc).__name__}: {exc} {traceback.format_exc()[-600:]}"
-    check("X5 park_stop is a stop: policy floor (lock / delta floor / close walk); LIVE on 1.00/1.01 it posts LIMIT 1.00, "
-          "LIMIT 1.00, LIMIT AT THE BID 1.00, MARKET with the hard stop's broker calls; park_lock still walks", ok5, d5)
+    check("X5 a park_stop reason is still priced as a stop (kept; r245: no CONT exit produces one, evaluate() holds): "
+          "policy floor (lock / delta floor / close walk); LIVE on 1.00/1.01 it posts LIMIT 1.00, LIMIT 1.00, LIMIT AT THE "
+          "BID 1.00, MARKET with the hard stop's broker calls; park_lock still walks", ok5, d5)
 
     # ── X6 / X7 the paper SPX path, and a restart ──────────────────────────────────────────────────────────────
     DS, PS_ = date(2026, 11, 20), date(2026, 11, 19)
@@ -695,15 +738,16 @@ def main():
         tdb = os.path.join(_TD, "trades_x6.db")
         TL._trade_logger = TL.TradeLogger(db_path=tdb, paper_trading=True)
         RM._risk_manager = None
-        morning = synth_morning(7000.0, 1.0, 3.0, 2.0, 7021.0, 7024.0)
-        feed_write(FEED, "SPX", DS, morning, prev=(PS_, 6990.0))
-        a5 = oracle_atr5(morning)
-        want = 7024.0 - a5
+        morning = cont_morning("SPX", 7000.0)                  # r245: the CONT day; 10:34 triggers at 7029.00
+        feed_write(FEED, "SPX", DS, morning, prev=(PS_, 7000.0))
+        feed_write(FEED, "QQQ", DS, cont_morning("QQQ", 700.0), prev=(PS_, 700.0))    # the partner
+        want = None
+        old_level = 7029.0 - 10.0                               # a close far through where an 11:00 X1 level would sit
         CAPS.clear()
-        p = pin(datetime(2026, 11, 20, 11, 1, 5, tzinfo=ET))
+        p = pin(datetime(2026, 11, 20, 10, 35, 5, tzinfo=ET))
         try:
-            sig = Park().generate_signal(price_now=7024.0, now_et="11:01", chain=SChain(19.9, 20.1), prior_close=6990.0,
-                                         day=DS, symbol="SPX")
+            sig = Park().generate_signal(price_now=7029.0, now_et="10:35:05", chain=SChain(19.9, 20.1),
+                                         prior_close=7000.0, day=DS, symbol="SPX")
             sz = RM.get_risk_manager().size_for("long_debit", premium=float(sig.entry_premium), grade="UNGRADED")
             rec = ENE.EntryEngine(paper_trading=True).enter(sig, sz)
         finally:
@@ -718,8 +762,7 @@ def main():
         pm = PMM.PositionManager(paper_trading=True)
         pm.set_open_positions([rec])
         lvl = rec.get("park_stop_level")
-        inside = round(want + 0.01, 2) if want else 0.0
-        feed_write(FEED, "SPX", DS, [bar("11:09", inside)], clear=False)
+        feed_write(FEED, "SPX", DS, [bar("11:09", old_level)], clear=False)
         p = pin(datetime(2026, 11, 20, 11, 10, 3, tzinfo=ET))
         try:
             pm.manage_open_position(chain=SChain(17.9, 18.1))
@@ -730,9 +773,15 @@ def main():
         TL._trade_logger = TL.TradeLogger(db_path=tdb, paper_trading=True)
         pm2 = PMM.PositionManager(paper_trading=True)
         loaded = TL._trade_logger.get_open_trades()
-        lvl_loaded = loaded[0].get("park_stop_level") if loaded else None
-        feed_write(FEED, "SPX", DS, [bar("11:10", want)], clear=False)
-        p = pin(datetime(2026, 11, 20, 11, 11, 3, tzinfo=ET))
+        lvl_loaded = loaded[0].get("park_stop_level") if loaded else "none-loaded"
+        feed_write(FEED, "SPX", DS, [bar("13:59", old_level - 20.0)], clear=False)
+        p = pin(datetime(2026, 11, 20, 14, 0, 3, tzinfo=ET))
+        try:
+            pm2.manage_open_position(chain=SChain(9.9, 10.1))
+        finally:
+            unpin(p)
+        open_after_restart = len(pm2.get_open_records())
+        p = pin(datetime(2026, 11, 20, 15, 45, 3, tzinfo=ET))
         try:
             pm2.manage_open_position(chain=SChain(14.9, 15.1))
         finally:
@@ -742,25 +791,23 @@ def main():
         fin = dict(c.execute("SELECT status, exit_reason, exit_premium, pnl_usd, park_stop_level, paper_trade "
                              "FROM trades").fetchone())
         c.close()
-        ok6 = (HAS and sig is not None and float(sig.strike) == 7025.0 and getattr(sig, "park_stop_level", None) == want
-               and len(fire_lines) == 1 and fire_lines[0].startswith("[park] stop_level %.4f (11:00 close 7024.00, ATR5 %.4f"
-                                                                       % (want, a5))
-               and row.get("park_stop_level") == want and lvl == want and open_after_inside == 1
-               and fin["status"] == "closed" and str(fin["exit_reason"]).startswith("park_stop: 11:10 1m close")
+        ok6 = (sig is not None and float(sig.strike) == 7030.0 and getattr(sig, "park_stop_level", None) is None
+               and not fire_lines and row.get("park_stop_level") is None and lvl is None and open_after_inside == 1
+               and fin["status"] == "closed" and fin["exit_reason"] == "park_close_15:45_ET"
                and fin["exit_premium"] == 15.0 and round(fin["pnl_usd"], 2) == round((15.0 - 20.0) * 100 * n, 2)
                and fin["paper_trade"] == 1)
-        d6 = f"sig={sig and (sig.strike, getattr(sig, 'park_stop_level', None))} want={want} lines={fire_lines} " \
+        d6 = f"sig={sig and (sig.strike, getattr(sig, 'park_stop_level', None))} lines={fire_lines} " \
              f"row={row.get('park_stop_level')} open_after_inside={open_after_inside} fin={fin}"
-        ok7 = (HAS and lvl_loaded == want and len(loaded) == 1 and fin["status"] == "closed"
-               and str(fin["exit_reason"]).startswith("park_stop: 11:10"))
-        d7 = f"loaded={lvl_loaded} want={want} fin={fin}"
+        ok7 = (lvl_loaded is None and len(loaded) == 1 and open_after_restart == 1 and fin["status"] == "closed"
+               and fin["exit_reason"] == "park_close_15:45_ET")
+        d7 = f"loaded={lvl_loaded} open_after_restart={open_after_restart} fin={fin}"
     except Exception as exc:                                    # noqa: BLE001
         import traceback
         d6 = d7 = f"{type(exc).__name__}: {exc} {traceback.format_exc()[-700:]}"
-    check("X6 the paper SPX path: the plan fires a CALL with the stop_level line, the row carries park_stop_level, a "
-          "one-cent-inside close holds, the close at the level books park_stop at the mark", ok6, d6)
-    check("X7 a restart mid-position keeps stop_level: a new logger and manager load the row (SELECT *) with the same "
-          "level and the stop fires on the same bar", ok7, d7)
+    check("X6 (r245) the paper SPX path: the CONT plan fires a CALL with NO stop_level (no line, the row's column NULL); "
+          "a close far through the old level holds; 15:45 books park_close_15:45_ET at the mark", ok6, d6)
+    check("X7 (r245) a restart mid-position: a new logger and manager load the row (SELECT *) with no level, it holds at "
+          "14:00, and closes at 15:45", ok7, d7)
 
     # ── X8 Runaway byte-identical; PARK without a level is r162's ──────────────────────────────────────────────
     ok8, d8 = False, ""
@@ -799,14 +846,17 @@ def main():
                 d = ev(r, px, at(h, m))
                 pk.append((tag, h, m, px, bool(d.should_exit), d.exit_reason))
         got_p = dg(pk)
-        ok8 = got_rs == RUNAWAY_DIGESTS_R190 and got_p == PARK_NOLEVEL_DIGEST
-        d8 = (f"runaway={got_rs} (want {RUNAWAY_DIGESTS_R190}) park={got_p} (want {PARK_NOLEVEL_DIGEST}) "
+        # r245: the lock and delta paths HOLD on every tick; the close path holds at 15:44 and exits at 15:45
+        park_ok = ([x[4] for x in pk if x[0] in ("lock", "delta")] == [False] * 5
+                   and [(x[4], x[5]) for x in pk if x[0] == "close"] == [(False, ""), (True, "park_close_15:45_ET")])
+        ok8 = got_rs == RUNAWAY_DIGESTS_R190 and park_ok and got_p != PARK_NOLEVEL_DIGEST
+        d8 = (f"runaway={got_rs} (want {RUNAWAY_DIGESTS_R190}) park={got_p} (r162 was {PARK_NOLEVEL_DIGEST}) "
               f"seq={seqs} pk={pk}")
         print(f"        X8 digests: runaway {got_rs}  park_nolevel {got_p}")
     except Exception as exc:                                    # noqa: BLE001
         d8 = f"{type(exc).__name__}: {exc}"
-    check("X8 Runaway's exit decisions are its own code's byte for byte (r190 digest per winner-side setting), and a "
-          "PARK row without a level runs r162's lock / delta floor / close", ok8, d8)
+    check("X8 Runaway's exit decisions are its own code's byte for byte (r190 digest per winner-side setting), and (r245) "
+          "a PARK row without a level holds the old lock / delta paths and closes only at 15:45", ok8, d8)
 
     # ── X9 the column ───────────────────────────────────────────────────────────────────────────────────────────
     ok9, d9 = False, ""
@@ -836,16 +886,15 @@ def main():
     lines = [ln for ln in p.stdout.splitlines() if ln.strip().startswith(("PASS", "FAIL", "WALL"))]
     for ln in lines:
         print("  " + ln.strip())
-    check("X10 the wall (child: a LIVE QQQ box, park = paper_only): entry with park_stop_level, inside holds, forming "
-          "holds, restart + recover keeps the level, park_stop at the mark, ZERO broker calls", p.returncode == 0,
+    check("X10 (r245) the wall (child: a LIVE QQQ box, park = paper_only): the CONT entry with no level, the old stop's "
+          "bar holds, restart + recover resumes it, park_close_15:45_ET at the mark, ZERO broker calls", p.returncode == 0,
           f"rc={p.returncode} {p.stdout[-600:]} {p.stderr[-600:]}")
 
     if FAILED:
         print(f"RED — {len(FAILED)} failed: {' '.join(FAILED)}")
         return 1
-    print("GREEN — PARK's X1 underlying stop is the study's frozen rule (ATR5 byte for byte, the completed bar only, at "
-          "the level), index only, priced as a stop, persisted across a restart on the box and on the wall with zero "
-          "broker calls; Runaway is byte-identical (X1-X10)")
+    print("GREEN — r245: PARK's X1 stop is retired (CONT never exits on it, on the box or the wall, across a restart); "
+          "its kept arithmetic is still the study's frozen rule; Runaway is byte-identical (X1-X10)")
     return 0
 
 
@@ -915,10 +964,10 @@ def wall_main():
     MN._observe.clear()
     MN._set_admission(None)
     DAY, PREV, D = W.DAY, W.PREV, W.D
-    morning = synth_morning(700.0, 0.1, 0.3, 0.2, 702.1, 702.4)
-    feed_write(W.FEED, "QQQ", DAY, morning, prev=(PREV, 699.0))
-    a5 = oracle_atr5(morning)
-    want = 702.4 - a5
+    morning = cont_morning("QQQ", 700.0)                       # r245: the CONT day; 10:34 triggers at 703.80
+    feed_write(W.FEED, "QQQ", DAY, morning, prev=(PREV, 700.0))
+    feed_write(W.FEED, "SPX", DAY, cont_morning("SPX", 7000.0), prev=(PREV, 7000.0))   # the partner
+    old_level = 701.0
     eng = get_orb_engine()
     eng.data.orb_high, eng.data.orb_low = 703.0, 701.0
     st = MN.BotState()
@@ -949,19 +998,19 @@ def wall_main():
     ok, det = False, ""
     try:
         W.CALLS.clear()
-        fire = datetime(DAY.year, DAY.month, DAY.day, 11, 1, 5, tzinfo=ET)
+        fire = datetime(DAY.year, DAY.month, DAY.day, 10, 35, 5, tzinfo=ET)
         p = pin(fire)
         try:
-            sig = Park().generate_signal(price_now=702.4, now_et="11:01", chain=W.Chain(D, 700, 705, 1.58, 1.62),
-                                         prior_close=699.0, day=DAY, symbol="QQQ")
-            MN._execute_entry_signal(sig, {"price": 702.4, "macro": {}, "chain": W.Chain(D, 700, 705, 1.58, 1.62)},
+            sig = Park().generate_signal(price_now=703.8, now_et="10:35:05", chain=W.Chain(D, 700, 705, 1.58, 1.62),
+                                         prior_close=700.0, day=DAY, symbol="QQQ")
+            MN._execute_entry_signal(sig, {"price": 703.8, "macro": {}, "chain": W.Chain(D, 700, 705, 1.58, 1.62)},
                                      None, st, None, additive=True)
         finally:
             unpin(p)
         r0 = rows()
-        feed_write(W.FEED, "QQQ", DAY, [bar("11:01", round(want + 0.01, 2))], clear=False)
+        feed_write(W.FEED, "QQQ", DAY, [bar("11:01", old_level)], clear=False)
         manage_at(11, 2, 5, mchain(1.40))
-        feed_write(W.FEED, "QQQ", DAY, [bar("11:02", want)], clear=False)
+        feed_write(W.FEED, "QQQ", DAY, [bar("11:02", old_level - 2.0)], clear=False)
         manage_at(11, 2, 40, mchain(1.30))
         open_mid = [r["status"] for r in rows()]
         PW.reset()                                               # the process restarts
@@ -971,26 +1020,28 @@ def wall_main():
         finally:
             unpin(p)
         held = [r.get("park_stop_level") for r in PW.book().get_open_records()]
-        manage_at(11, 3, 5, mchain(1.10))
+        manage_at(11, 3, 5, mchain(1.20))
+        mid2 = [r["status"] for r in rows()]
+        manage_at(15, 45, 5, mchain(1.10))
         fin = rows()
         live_pm = PMM.get_position_manager(False)
         n = int(fin[0]["contracts"]) if fin else 0
         f0 = fin[0] if fin else {}
-        ok = (want is not None and len(r0) == 1 and r0[0]["paper_trade"] == 1 and r0[0]["park_stop_level"] == want
-              and open_mid == ["open"] and resumed == 1 and held == [want] and len(fin) == 1
-              and f0["status"] == "closed" and str(f0["exit_reason"]).startswith("park_stop: 11:02 1m close")
+        ok = (len(r0) == 1 and r0[0]["paper_trade"] == 1 and r0[0]["park_stop_level"] is None
+              and open_mid == ["open"] and resumed == 1 and held == [None] and mid2 == ["open"] and len(fin) == 1
+              and f0["status"] == "closed" and f0["exit_reason"] == "park_close_15:45_ET"
               and f0["exit_premium"] == 1.10 and round(f0["pnl_usd"], 2) == round((1.10 - 1.60) * 100 * n, 2)
               and W.CALLS == [] and len(live_pm.get_open_records()) == 0
               and ("entry", "PAPER", "PARK") in ALERTS)
-        det = (f"want={want} r0={[(r['paper_trade'], r['park_stop_level']) for r in r0]} mid={open_mid} "
-               f"resumed={resumed} held={held} fin={[(r['status'], r['exit_reason'], r['exit_premium']) for r in fin]} "
-               f"calls={W.CALLS[:6]}")
+        det = (f"r0={[(r['paper_trade'], r['park_stop_level']) for r in r0]} mid={open_mid} "
+               f"resumed={resumed} held={held} mid2={mid2} "
+               f"fin={[(r['status'], r['exit_reason'], r['exit_premium']) for r in fin]} calls={W.CALLS[:6]}")
     except Exception as exc:                                    # noqa: BLE001
         import traceback
         det = f"{type(exc).__name__}: {exc} {traceback.format_exc()[-800:]}"
     finally:
         MN._freeze_contract, MN._hand_booked_to_manager = s_fz, s_hb
-    print(f"  {'PASS' if ok else 'FAIL'}  WALL park_stop on the wall, zero broker calls" + ("" if ok else f"  — {det}"))
+    print(f"  {'PASS' if ok else 'FAIL'}  WALL (r245) the CONT PARK on the wall: no stop, the 15:45 close, zero broker calls" + ("" if ok else f"  — {det}"))
     return 0 if ok else 1
 
 

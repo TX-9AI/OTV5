@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """
-tests/check_shadow_rules.py  v5.4
+tests/check_shadow_rules.py  v5.5
+v5.5  2026-12-30  OTV5 r245 (PARK.11 CONT) — RE-POINTED (WA section 38.4): the r90 PARK_SMA50 shadow is RETIRED from PARK (the
+      CONT plan never calls shadow_rules.record_park; park_sma50 / record_park stay for the purge, U4 / U5 still pin the
+      math). N2 drives the REAL generate_signal on a CONT fixture (SPX, partner QQQ, the rest-break trigger, 10:35:05):
+      the TAKE and a partner_agrees refusal write NO shadow_park_sma50 row, and the signal / verdict / reason are
+      identical with record_park live, raising and removed; L1: two ticks log NO [shadow-rule] PARK_SMA50 line. N1 (the
+      Hunt's rule), U1-U5, S1, S2, G1 and C1 unchanged.
 v5.4  2026-11-23  OTV5 r153 (TRIM.2) — the Hunt is retired (DORMANT from r153: never asked, so HUNT_OR_EM records nothing
       live); its code, the rule included, is kept until the purge, and N1 drives that code directly, reading the Hunt's
       own plan_tick / plan_check rows, so N1 lifts LiquidityHunt's plan state to ACTIVE inside this process only.
@@ -25,6 +31,7 @@ v5.0  2026-11-08  OTV5 r90 (SHADOW.1) - THE TWO LOG-ONLY RULES RECORD ON EVERY D
   N1  Hunt, the REAL generate_signal on check_liquidity_hunt's H2 fixture: the fire writes exactly ONE
       shadow_hunt_or_em plan_check row on the TAKE tick and one [shadow-rule] line; the signal, the plan_tick
       verdict and its reason are IDENTICAL with the shadow on, with it raising inside, and with it removed
+  (r245: N2 / L1 re-pointed - the CONT plan records no PARK_SMA50 shadow, see v5.5.)
   N2  PARK, the REAL generate_signal on check_park's K1 fixture plus 1d closes: TAKE carries one shadow_park_sma50
       row; a first hour refused at gate_g still carries it; signal / verdict / reason identical on, raising, removed
   L1  PARK logs one line per day and direction (a repeated tick writes its row but no second line)
@@ -260,11 +267,34 @@ def main():
     SYM = "SPX"
     config.INSTRUMENT = SYM
 
-    def park_feed(o930, c1030, c1100, prev_close):
-        rows = [(SYM, "1m", _ms(DAY, 9, 30), o930, o930 + .1, o930 - .1, o930 + .05, 1),
-                (SYM, "1m", _ms(DAY, 10, 30), c1030, c1030 + .1, c1030 - .1, c1030, 1),
-                (SYM, "1m", _ms(DAY, 11, 0), c1100, c1100 + .1, c1100 - .1, c1100, 1),
-                (SYM, "1m", _ms(PREV, 15, 59), 1, 1, 1, prev_close, 1)]
+    # ── r245 (PARK.11 CONT): a CONT-firing fixture (as tests/check_park_cont.py) ──
+    def cont_day(o, move_pct, direction="long", w=None, gap=0.0):
+        """{"HH:MM": (o, h, l, c, v)} 09:30-10:34 for one name: W (09:30 bar range) = w or 0.4% of o, the 10:30 close
+        o x (1 + move), then the rest-break: 10:31 a new extreme (reset), 10:32 / 10:33 rests, 10:34 THE TRIGGER."""
+        w = w if w is not None else o * 0.004
+        c = round(o * (1 + move_pct / 100.0), 4)
+        d = {"09:30": (o, o + w / 2, o - w / 2, o, 1.0)}
+        for i in range(1, 60):
+            hh, mm = 9 + (30 + i) // 60, (30 + i) % 60
+            p = o + (c - o) * i / 60.0
+            d["%02d:%02d" % (hh, mm)] = (p, p + .01, p - .01, p, 1.0)
+        d["10:30"] = (c, c + .05, c - .05, c, 1.0)
+        s = 1.0 if direction == "long" else -1.0
+        for k, (a, b, cl) in (("10:31", (.6, .1, .55)), ("10:32", (.5, .2, .3)), ("10:33", (.5, .2, .35)),
+                              ("10:34", (1.2, .5, 1.0))):
+            hi, lo = (c + s * a, c + s * b) if s > 0 else (c + s * b, c + s * a)
+            d[k] = (c + s * b, max(hi, lo), min(hi, lo), c + s * cl, 1.0)
+        return d, o - gap
+
+    def park_feed(o930, c1030, c1100, prev_close, pdir="long"):
+        """r245: SPX's CONT morning (the move from o930 to c1030, the rest-break to 10:34) and QQQ, its partner,
+        moving +0.40% `pdir`; the prior closes; the 1d closes as before."""
+        rows = []
+        for sym, o, mv, dr in ((SYM, o930, (c1030 / o930 - 1) * 100, "long" if c1030 > o930 else "short"),
+                               ("QQQ", 700.0, 0.40 if pdir == "long" else -0.40, pdir)):
+            d, _pc = cont_day(o, mv, dr)
+            rows += [(sym, "1m", _ms(DAY, int(k[:2]), int(k[3:])), *v) for k, v in d.items()]
+        rows += [(SYM, "1m", _ms(PREV, 15, 59), 1, 1, 1, prev_close, 1), ("QQQ", "1m", _ms(PREV, 15, 59), 1, 1, 1, 700.0, 1)]
         rows += [(sym, "1d", ts, c, c, c, c, 1) for sym, bars in S4["daily"].items() for ts, c in bars]
         _new_feed(rows)
 
@@ -276,11 +306,11 @@ def main():
                                   puts=[_K(5000, 1.5, 1.54, -.5)])
     real_park = SR.record_park
 
-    def park_run(mode, o930, c1030, c1100, prev, hm="11:01"):
+    def park_run(mode, o930, c1030, c1100, prev, hm="10:35:05", pdir="long"):
         st = St()
         P.ensure_tables(st)
         P.bind_store(st)
-        park_feed(o930, c1030, c1100, prev)
+        park_feed(o930, c1030, c1100, prev, pdir)
         SR._PARK_CACHE.clear()
         SR._LOGGED.clear()
         spec = Park()
@@ -309,16 +339,18 @@ def main():
     # K1: first hour +0.30% on a gap up -> a CALL
     args = (5000.0, 5015.0, 5001.0, 4990.0)
     p_on, p_raise, p_off = park_run("on", *args), park_run("raise", *args), park_run("off", *args)
-    # gate_g: an up first hour on a gap DOWN is refused
-    g_on, g_off = park_run("on", 5000.0, 5015.0, 5001.0, 5010.0), park_run("off", 5000.0, 5015.0, 5001.0, 5010.0)
-    check("N2 PARK: TAKE and a gate_g refusal each carry the shadow row; signal / verdict / reason identical on, raising, off",
-          p_on[0] is not None and p_on[1][0] == "TAKE" and len(p_on[2]) == 2 and p_on[2][0].startswith(("keep", "would_skip"))
-          and "index" in p_on[2][0] and p_on[0] == p_raise[0] == p_off[0] and p_on[1] == p_raise[1] == p_off[1]
-          and p_raise[2] and p_raise[2][0].startswith("unknown") and not p_off[2]
-          and g_on[0] is None and g_on[1][0] == "DECLINE" and len(g_on[2]) == 2 and g_on[1] == g_off[1],
+    # r245: the partner the other way -> refused at partner_agrees
+    g_on = park_run("on", 5000.0, 5015.0, 5001.0, 4990.0, pdir="short")
+    g_off = park_run("off", 5000.0, 5015.0, 5001.0, 4990.0, pdir="short")
+    check("N2 (r245) PARK (CONT): the TAKE and a partner_agrees refusal write NO shadow_park_sma50 row; signal / verdict / "
+          "reason identical with record_park on, raising, off",
+          p_on[0] is not None and p_on[1][0] == "TAKE" and not p_on[2] and not p_raise[2] and not p_off[2]
+          and p_on[0] == p_raise[0] == p_off[0] and p_on[1] == p_raise[1] == p_off[1]
+          and g_on[0] is None and g_on[1][0] == "DECLINE" and "partner_agrees" in g_on[1][1] and not g_on[2]
+          and g_on[1] == g_off[1],
           f"on={p_on} raise={p_raise[1:3]} off={p_off[1:3]} g={g_on[1:3]} {g_off[1]}")
-    check("L1 PARK logs one line per day and direction: two ticks, two rows, one [shadow-rule] line",
-          len(p_on[2]) == 2 and len(p_on[3]) == 1, f"{p_on[2]} {p_on[3]}")
+    check("L1 (r245) PARK (CONT) logs no [shadow-rule] PARK_SMA50 line over two ticks (the shadow is retired)",
+          not p_on[2] and not p_on[3] and not g_on[3], f"{p_on[2]} {p_on[3]} {g_on[3]}")
 
     # ── S1 : the status tool ──────────────────────────────────────────────────────────────────────────────────────
     sd = os.path.join(_TD, "status_derived.db")

@@ -1,5 +1,7 @@
 # ROUTING.md — which engine takes every order: paper or live
 
+**`ROUTING.md` v5.3 · 2026-12-30 · r245 (PARK.11 CONT) — PARK is LIVE on SPX and QQQ: deploy/box_flags/SPX drops `park = paper_only` (the default `on`: the SPX box's own account, cash on the live box, exactly 1 contract); deploy/box_flags/QQQ drops it too (the operator 2026-12-30: QQQ PARK goes live; sized round(OT_RISK_USD / (ask x 100))); the equity boxes are paper. PARK's exits are its 15:45 close alone: `park_stop`, `park_lock` and `park_delta_floor` no longer fire (rows below marked). No route changes.**
+
 **`ROUTING.md` v5.2 · 2026-12-17 · r207 (BOXF.9) — Runaway gets its own lane key, `runaway` (RunawayContinuation; on | off | paper_only, default on): `runaway = paper_only` walls Runaway on a live box exactly as `park = paper_only` walls PARK (no box file sets it yet). Contract COUNTS (`park_contracts`, `runaway_contracts`) are order sizes, never lanes: no route changes.**
 
 **`ROUTING.md` v5.1 · 2026-11-26 · r166 (PARK.6) — the order table's floor row names PARK's X1 underlying stop (`park_stop`): a stop, so the r139 escalation on a cash box, the mark on a paper box and on the wall. No route changes.**
@@ -43,8 +45,8 @@ Columns: **paper box** (any flag but off) · **live box, `on`** · **live box, `
 | order | paper box | live box, flag on (cash) | live box, flag paper_only (wall) |
 |---|---|---|---|
 | entry rungs (the mark ladder, the 5 s live walk) | box paper engine: one fill at the mark | broker: `order_guard.clear_to_post`, `buying_power.affordable`, the live walk, `freeze_contract`, the suspect hand-off | wall: `PaperWallEntry`, one fill at the mark, `PAPER-*` order id; none of the live column runs |
-| floor / premium-stop exits (Runaway 20%, a single leg's 25%, PARK's X1 `park_stop` (r166); the MARKET step) | box paper exit engine, at the mark | broker: the r139 stop escalation | wall paper exit engine, at the mark |
-| walk exits (profit locks, PARK `park_lock`, `park_delta_floor`, the fizzle, theta bleed, decay, target) | box paper exit engine, at the mark | broker: the exit walk (r144) | wall paper exit engine, at the mark |
+| floor / premium-stop exits (Runaway 20%, a single leg's 25%, PARK's X1 `park_stop` (r166; retired r245, never fires); the MARKET step) | box paper exit engine, at the mark | broker: the r139 stop escalation | wall paper exit engine, at the mark |
+| walk exits (profit locks, PARK `park_lock` / `park_delta_floor` (retired r245, never fire), the fizzle, theta bleed, decay, target) | box paper exit engine, at the mark | broker: the exit walk (r144) | wall paper exit engine, at the mark |
 | PARK's 15:45 close (`park_close_15:45_ET`) | box paper exit engine, at the mark | broker: the exit walk | wall paper exit engine, at the mark (`main._paper_wall_pass` / `_paper_wall_close_pass`) |
 | 15:45 resting close (assignment risk) | paper EOD rule | broker: resting best-case close | paper EOD rule on the wall book |
 | 15:50 debit ladder | paper EOD rule | broker: the mark ladder | never: the wall holds to 15:55 and books at the mark |

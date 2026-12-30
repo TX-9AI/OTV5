@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-tests/check_absent_inputs.py  v5.0
+tests/check_absent_inputs.py  v5.1
+v5.1  2026-12-30  OTV5 r245 (PARK.11 CONT) — RE-POINTED (WA section 38.4): PARK's exit is the 15:45 close alone (the lock and
+      the delta floor are retired). A1: an armed row on a hostile mark (NaN 0 -1 -inf inf) still exits nothing and raises
+      nothing at 12:00, and the control (mark 1.10, which the lock used to exit) now HOLDS at 12:00 and exits
+      park_close_15:45_ET at 15:45. A2: no delta (None '' 0 0.0 NaN -inf, and the old trigger 0.10) exits at 14:00; the
+      control exits park_close_15:45_ET at 15:45. Every other check unchanged.
 v5.0  2026-11-27  OTV5 r170 (GATE.11) — new. AN ABSENT, NaN, ZERO OR INFINITE INPUT NEVER DECIDES A TRADE, AND AN ARMED
       TRAIL IS NEVER BELOW ENTRY (the gauntlet class P2 `gx_numeric_absent_not_zero`, ~/reviews/otvpro/GAUNTLET.md
       Appendix A: TEST r44 "10 of 210 trail-exited fleet trades finished negative with the trail armed"; OTV4 r43 "a NaN
@@ -12,7 +17,7 @@ v5.0  2026-11-27  OTV5 r170 (GATE.11) — new. AN ABSENT, NaN, ZERO OR INFINITE 
   The clock is pinned through the engine's own seams (exit_engine.datetime, is_hard_close_time, now_et and
   utils.time_utils.now_et) to Fri 2026-11-27 12:00 ET (A1) and 14:00 ET (A2); every store is a scratch file.
 
-  A1  PARK's lock, armed (+60% seen), is never read off a hostile mark: NaN, 0, -1, -inf and inf exit nothing and raise
+  A1  (r245 re-pointed: see v5.1) PARK's lock, armed (+60% seen), is never read off a hostile mark: NaN, 0, -1, -inf and inf exit nothing and raise
       nothing at 12:00 ET; the control (mark 1.10 <= the 1.20 floor) exits park_lock. (The mark is always a float here:
       the position manager skips the tick on None, A3; _evaluate_park's own P&L line would raise on a None mark before
       its mark guard, unreachable from both callers, noted, not gated.)
@@ -131,20 +136,28 @@ for v in (NAN, 0, 0.0, -1.0, -INF, INF):
     ex, why, err = _ev_park(_park(_park_armed=1), v)
     if ex is not False:
         bad.append("%r -> %s" % (v, err or why))
+hold, _hw, _he = _ev_park(_park(_park_armed=1), 1.10)
+_at(15, 45)
 ex, why, err = _ev_park(_park(_park_armed=1), 1.10)
-check("A1 PARK's armed lock never exits on a hostile mark (NaN 0 -1 -inf inf); 1.10 exits park_lock",
-      not bad and ex is True and why.startswith("park_lock"), "; ".join(bad) + " | control %s %r %s" % (ex, why, err))
+_at(12, 0)
+check("A1 PARK on a hostile mark (NaN 0 -1 -inf inf) never exits or raises at 12:00; 1.10 holds at 12:00 (r245: no "
+      "lock) and exits park_close_15:45_ET at 15:45",
+      not bad and hold is False and ex is True and why == "park_close_15:45_ET",
+      "; ".join(bad) + " | hold %s %r | control %s %r %s" % (hold, _hw, ex, why, err))
 
 # ── A2 ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 _at(14, 0)
 bad = []
-for v in (None, "", 0, 0.0, NAN, -INF):
+for v in (None, "", 0, 0.0, NAN, -INF, 0.10):
     ex, why, err = _ev_park(_park(current_delta=v), 1.30)
     if ex is not False:
         bad.append("%r -> %s" % (v, err or why))
+_at(15, 45)
 ex, why, err = _ev_park(_park(current_delta=0.10), 1.30)
-check("A2 PARK's delta floor never fires on an unread delta (None '' 0 0.0 NaN -inf); 0.10 exits park_delta_floor",
-      not bad and ex is True and why.startswith("park_delta_floor"),
+_at(14, 0)
+check("A2 no delta exits PARK at 14:00 (None '' 0 0.0 NaN -inf, and 0.10: r245 retired the delta floor); 15:45 exits "
+      "park_close_15:45_ET",
+      not bad and ex is True and why == "park_close_15:45_ET",
       "; ".join(bad) + " | control %s %r %s" % (ex, why, err))
 _at(12, 0)
 

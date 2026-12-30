@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""tests/check_no_half_day_entries.py  v5.1
+"""tests/check_no_half_day_entries.py  v5.2
+v5.2  2026-12-30  OTV5 r245 (PARK.11 CONT) — G3b RE-PINNED (WA section 38.4): FULL_SETUPS_DIGEST 7f477e16a3e3d4e5 -> 309b3ea44ce2beee.
+      The one input that moved is config.ENTRY_WINDOWS["PARK"] (11:01-11:03 -> 10:31-12:34); the half-day vectors (G3a, G7a)
+      are unchanged - PARK still opens nothing on a half day.
 v5.1  2026-12-26  OTV5 r227 (HALF.2; study L-123; the operator 2026-12-26 "yes") — RE-POINTED, NOT WEAKENED (WA 38.4): a half day
       now opens time_utils.HALF_DAY_ENTRY_SETUPS (RunawayContinuation) under its normal rules and flattens everything at
       12:00:00 ET; every other setup stays blocked. G3a: every setup but Runaway still holds before the order at every
@@ -74,7 +77,7 @@ FAILS: list = []
 
 # Pinned on r144 (6745e72); identical on r145.
 FULL_ENTRIES_DIGEST = "6b69d357489c12b7"
-FULL_SETUPS_DIGEST = "7f477e16a3e3d4e5"
+FULL_SETUPS_DIGEST = "309b3ea44ce2beee"   # r245 re-pin (was 7f477e16a3e3d4e5): PARK's window 10:31-12:34
 FULL_GUARD_DIGEST = "5b9876e887313612"
 CLOSE_SIDE_DIGEST = "0ece697e8fba1edd"          # r144's; with the 12:00 flatten forced off it must still be this (G7a)
 R227_CLOSE_SIDE_DIGEST = "8b6d8c02912be43e"               # r227 (HALF.2): the 12:00 half-day flatten in is_hard_close_time / eod_close_due

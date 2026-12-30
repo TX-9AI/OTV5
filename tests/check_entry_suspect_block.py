@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_entry_suspect_block.py  v5.2
+tests/check_entry_suspect_block.py  v5.3
+v5.3  2026-12-30  OTV5 r245 (PARK.11 CONT) — RE-POINTED (WA section 38.4): the day's last entry window is PARK's 10:31-12:34.
+      S13's suspect is born 12:33:00 (was 11:02), held back at 12:33:15, given up and adopted at 12:36:01 (12:34 + 120 s;
+      was 11:05:01); the flatten and every assertion are unchanged.
 v5.2  2026-12-04  OTV5 r181 (PAPER.1) — this check's paper fixtures pin the pre-r181 INSTANT paper fill
       (execution/paper_fill.INSTANT = True, set right after the sys.path insert): since r181 a paper order fills only
       when the market reaches its price (tests/check_paper_strict.py). Every assertion is unchanged.
@@ -612,22 +615,22 @@ def case_eod():
     try:
         tlog, pm, pages, eng = _fresh()
         b = Broker(); b.fill_on_accept = 3.44; b.hide_fill_reads = 10 ** 6
-        t0 = _at(11, 2, 0)
+        t0 = _at(12, 33, 0)                                             # r245: PARK's window ends 12:34
         clock.set(t0); TU.now_et = lambda: t0
         _enter(b, eng, _sig(X, 600.0, "PARK"))
         b.fill_on_accept = 0.30
-        _eod_tick(b, pm, clock, _at(11, 2, 15))                       # inside the window + 120 s: held back
+        _eod_tick(b, pm, clock, _at(12, 33, 15))                       # inside the window + 120 s: held back
         held = [r for r in _rows(tlog) if r.get("strategy") == "ADOPTED"]
-        t1 = _at(11, 5, 1)
+        t1 = _at(12, 36, 1)
         TU.now_et = lambda: t1
-        _eod_tick(b, pm, clock, t1)                                     # past 11:03 + 120 s: given up, adopted
+        _eod_tick(b, pm, clock, t1)                                     # past 12:34 + 120 s: given up, adopted
         adopted = [r for r in _rows(tlog) if r.get("strategy") == "ADOPTED"]
         t2 = _at(15, 55, 0)
         TU.now_et = lambda: t2
         _eod_tick(b, pm, clock, t2)
         _eod_tick(b, pm, clock, _at(15, 55, 15))
         rows = _closed_rows(tlog, X)
-        check("S13 after the last entry window (PARK 11:03) + RESOLVE_GIVEUP_S an unresolved suspect is given up, the "
+        check("S13 after the last entry window (PARK 12:34, r245) + RESOLVE_GIVEUP_S an unresolved suspect is given up, the "
               "next slot ADOPTS its fill, and the 15:55 flatten closes it: flat, ONE row on the leg, closed",
               not held and len(adopted) == 1 and b.position(X) == 0 and rows == [("ADOPTED", "closed", 1)],
               f"held_back={not held} adopted={len(adopted)} broker={b.position(X)} rows={rows}")

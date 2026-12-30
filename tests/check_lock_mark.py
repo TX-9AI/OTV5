@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-tests/check_lock_mark.py  v5.0
+tests/check_lock_mark.py  v5.1
+v5.1  2026-12-30  OTV5 r245 (PARK.11 CONT) — RE-POINTED (WA section 38.4): PARK has no lock any more (the CONT exit is the 15:45
+      close alone). L1: the same mark / bid path HOLDS on all four ticks (1.60 arms nothing, 1.20 exits nothing), and the
+      15:45 tick at mark 1.20 / bid 1.20 exits park_close_15:45_ET; L3: PARK's path holds tick for tick, with and without
+      the stash (identical), and never closes on park_lock; L5: the park_exit row of that 15:45 close says basis "mark",
+      mark 1.20 and bid 1.20. L2, L4 and L6 unchanged (the mark rule still governs OGAP / Runaway / the Hunt / Breakout).
 v5.0  2026-11-21  OTV5 r137 (LOCK.1) — EVERY PROFIT LOCK, TRAIL AND PEAK DECIDES ON THE MARK. The operator, 2026-11-21:
       "any profit locks need to be on mark" (2026-11-19: "Mark is the worst buy or sell we accept."). At r136 PARK's
       +60% / +20% lock (exit_engine._evaluate_park) armed and exited on the r105 bid stash (_exit_bid); OGAP's walk was
@@ -113,9 +118,13 @@ def main():
             stash(r1, b, m + (m - b))
             d = eng.evaluate(r1, m)
             out.append((d.should_exit, d.exit_reason, bool(r1.get("_park_armed"))))
-        check("L1 PARK: mark 1.60 (bid 1.40) arms; armed, mark 1.21 (bid 1.05) holds; mark 1.20 exits park_lock: mark",
-              [o[0] for o in out] == [False, False, False, True] and out[1][2] is True
-              and str(out[3][1]).startswith("park_lock: mark 1.20"), out)
+        _clock["t"] = datetime(2026, 11, 5, 15, 45, 0, tzinfo=ET)          # r245: the CONT exit is the 15:45 close
+        stash(r1, 1.20, 1.20)
+        d = eng.evaluate(r1, 1.20)
+        out.append((d.should_exit, d.exit_reason, bool(r1.get("_park_armed"))))
+        check("L1 PARK (r245, no lock): mark 1.60 / 1.21 / 1.20 all HOLD at 12:00-12:03; 15:45 exits park_close_15:45_ET",
+              [o[0] for o in out] == [False, False, False, False, True] and not any(o[2] for o in out)
+              and out[4][1] == "park_close_15:45_ET", out)
 
         # ── L2 ──
         r2 = rec("l2", "PARK")
@@ -149,8 +158,8 @@ def main():
                 park_reason = both[1][-1][1] if both[1] else ""
         diff = {k: v for k, v in seqs.items() if v[0] != v[1]}
         check("L3 bid independence through evaluate(): PARK, OGAP, Runaway, Hunt, Breakout decide the same with and "
-              "without a bid/ask stash; PARK closes on park_lock",
-              not diff and park_reason.startswith("park_lock"), diff or seqs.get("PARK"))
+              "without a bid/ask stash; PARK (r245) holds the whole path, never park_lock",
+              not diff and park_reason == "" and not any(x[0] for x in seqs["PARK"][1]), diff or seqs.get("PARK"))
 
         # ── L4 through ManagementPlan.decide ──
         l4 = {}
@@ -179,7 +188,7 @@ def main():
         fx = os.path.join(CF, "park_exit.jsonl")
         rows = [json.loads(x) for x in open(fx)] if os.path.exists(fx) else []
         rl = [x for x in rows if x.get("trade_id") == "l1"]
-        check("L5 park_exit row: basis mark, the deciding mark 1.20, the tick bid 1.20 beside it",
+        check("L5 park_exit row (r245: the 15:45 close): basis mark, the deciding mark 1.20, the tick bid 1.20 beside it",
               len(rl) == 1 and rl[0].get("basis") == "mark" and rl[0].get("mark") == 1.20 and rl[0].get("bid") == 1.20, rl)
     finally:
         XE.datetime = _real_dt

@@ -1,5 +1,6 @@
 """
-config.py  v5.35
+config.py  v5.36
+v5.36  2026-12-30  OTV5 r245 (PARK.11 CONT; the operator 2026-12-30: "change the spec on the park trade ... make it live on SPX") — PARK IS THE OPERATOR'S CONT SPEC: ENTRY_WINDOWS["PARK"] = 10:31-12:34 (the 10:31 first-hour read, the rest-break trigger by the 12:29 bar, the last fill 12:33); NEW PARK_GAP_W_ET / PARK_GAP_W_FRAC / PARK_GAP_W_MIN_BARS (the gap filter: |gap| >= 0.25 x the 09:30-09:44 range refuses the side against the gap), PARK_PARTNERS (SPX <-> QQQ; every other symbol pairs with PARK_PAIR_SYMBOL QQQ), PARK_TRIGGER_FROM_ET / PARK_TRIGGER_LAST_ET / PARK_REST_BARS (the rest-break), PARK_LATE_S (180 s), PARK_PRICE_BAND (0.50-5.00, not on SPX; QQQ / equities take round(RISK_PER_TRADE_USD / (ask x 100)) contracts, at least 1 - the box's own OT_RISK_USD, the operator 2026-12-30, no new knob), PARK_ONE_CONTRACT (SPX: exactly 1, no band). PARK_LOCK_* / PARK_DELTA_* / PARK_SPOT_BAR_ET / PARK_COMMIT_* stay for their remaining readers (park_shadow, the late shadow, the equity tape refill) and decide no PARK trade (plan-off; deleted in the purge). No env key.
 v5.35  2026-12-29  OTV5 r242 (TICK.4; HYG.15 #6, operator yes 2026-12-28) — NEW PENNY_ALL = {"QQQ", "SPY", "IWM"}: the names
       quoted on the penny grid at EVERY premium (the Penny Interval Program's all-penny classes), read only by
       execution/tick_size.resolve's no-venue-rule fallback, which returned the nickel above PRICE_INCREMENT_BOUNDARY ($3)
@@ -988,11 +989,41 @@ PARK_MIN_ASK = 0.50                  # the study's floor: a cheaper ask is no tr
 # FLOOR); the delta floor - |delta| <= PARK_DELTA_FLOOR from PARK_DELTA_FROM_ET; else
 # the close at PARK_CLOSE_ET. No premium stop, no trail (the 25% trail was the worst
 # PARK exit on both symbols, 10-17).
+# r245 (PARK.11 CONT): RETIRED FROM PARK'S EXIT - _evaluate_park reads only PARK_CLOSE_ET (no stop, no lock, no delta
+# floor, no trail: CONT has none). The four below stay for record-only readers (park_shadow, the late shadow) until the purge.
 PARK_LOCK_ARM = 0.60
 PARK_LOCK_FLOOR = 0.20
 PARK_DELTA_FLOOR = 0.30
 PARK_DELTA_FROM_ET = (11, 30)
 PARK_CLOSE_ET = (15, 45)
+# ── r245 (PARK.11) — CONT: THE OPERATOR'S SPEC REPLACES PARK'S ENTRY AND EXIT (the operator, 2026-12-30: "change the spec on
+# the park trade ... make it live on SPX. It will paper trade the other symbols ... stick with the one contract maximum on
+# SPX"). Verbatim rules: ~/reviews (CONT_strategy_rules_2026-12-30). strategy/park.py says what must be true,
+# strategy/park_plan.py reads it. Constants, no env key (the operator, 2026-10-31: "Do NOT add anything else to my config").
+#   1. the first hour (read at 10:31): (10:30 1m close - 09:30 1m open) / 09:30 open >= +PARK_MOVE_PCT calls, <= - puts.
+#   2. the gap filter: gap = 09:30 open - prior close; W = high - low of the PARK_GAP_W_ET 1m bars; |gap| >= PARK_GAP_W_FRAC
+#      x W refuses puts on a gap up and calls on a gap down (a smaller gap refuses nothing). W from fewer than
+#      PARK_GAP_W_MIN_BARS of its 15 bars is unread: no PARK (fails closed).
+#   3. the partner: PARK_PARTNERS[symbol], else PARK_PAIR_SYMBOL (QQQ), moved >= PARK_MOVE_PCT the same way in ITS first
+#      hour, read from this box's own feed store; no partner bars = no PARK, said (never guessed).
+#   4. the rest-break: from the PARK_TRIGGER_FROM_ET bar, a call needs >= PARK_REST_BARS consecutive 1m closes NOT above the
+#      high since 10:30, then the next close above it (puts mirror on the low); the trigger bar must start by
+#      PARK_TRIGGER_LAST_ET (it closes by 12:30), else no PARK today.
+#   5. the order: on the minute after the trigger bar closes, ATM; more than PARK_LATE_S late = skipped. QQQ and equities:
+#      ask inside PARK_PRICE_BAND, contracts = round(RISK_PER_TRADE_USD / (ask x 100)), at least 1 (the box's own
+#      OT_RISK_USD; the operator, 2026-12-30: the box's risk, not the spec's fixed $500). PARK_ONE_CONTRACT (SPX): exactly
+#      1 contract, no band.
+#   6. the exit: PARK_CLOSE_ET (15:45), nothing earlier.
+PARK_GAP_W_ET = ((9, 30), (9, 44))
+PARK_GAP_W_FRAC = 0.25
+PARK_GAP_W_MIN_BARS = 10
+PARK_PARTNERS = {"SPX": "QQQ", "QQQ": "SPX"}   # SPY is not in the fleet: SPX stands in for it (as ~/cont_study ruled)
+PARK_TRIGGER_FROM_ET = (10, 31)
+PARK_TRIGGER_LAST_ET = (12, 29)      # the last bar START that may trigger: it closes at 12:30
+PARK_REST_BARS = 2
+PARK_LATE_S = 180                    # the fill minute is the trigger close; more than 3 minutes after it = skip
+PARK_PRICE_BAND = (0.50, 5.00)
+PARK_ONE_CONTRACT = ("SPX",)         # exactly 1 contract, no price band (hard cap; the box flag count cannot raise it)
 # ── r72 (PARK.5) — THE COMMITMENT GATE: PARK ON AN EQUITY TRADES ONLY WHEN THE MARKET COMMITTED ─────────────────────────
 # The operator, 2026-11-03: "Let's modify the park trade on equities using the new filters — add a gate in the code 'is an
 # index=false' and start trading it Monday." The study (~/cont_study score_b.py B2, PARK's 197 real-quote equity fires
@@ -1176,7 +1207,7 @@ ENTRY_WINDOWS = {
     # Supersedes criteria.py's 2026-08-29 "Debit entries are finished at 1130".
     "RunawayContinuation":  ((9, 35),  RUNAWAY_END),   # r187: 10:29 last entry (r68: fixed, no per-box key)
     "LiquidityHunt":        ((9, 35),  (10, 30)),   # r187
-    "PARK":                 ((11, 1),  (11, 3)),   # r288 (PARK.1): 11:01-11:02 after the 11:00 bar closes; r60 (PARK.4): at the mark, laddered live
+    "PARK":                 ((10, 31), (12, 34)),  # r245 (PARK.11 CONT): the 10:31 read, a trigger bar by 12:29, the last fill 12:33
     "OGAP":                 ((9, 46),  (10, 32)),  # OGAP.1: the last signal bar 10:30, the last fill 10:31 (half-open)
 }
 

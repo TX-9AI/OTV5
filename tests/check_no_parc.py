@@ -1,6 +1,14 @@
 #!/usr/bin/env python3
 """
-tests/check_no_parc.py  v5.9
+tests/check_no_parc.py  v5.10
+v5.10 2026-12-30  OTV5 r245 (PARK.11 CONT; the operator 2026-12-30: "change the spec on the park trade") — N5 RE-POINTED (WA
+      section 38.4): PARK itself changed by the operator's order, so the 93c7f93 golden of PARK's 11:01 PLAN no longer
+      describes it (the CONT plan is gated in tests/check_park_cont.py and check_park.py). N5 keeps the golden for what
+      PARC's removal must not have touched - the size (6 at 1.62, rule budget) and the plan state - with exactly the facts
+      later lands changed flipped after asserting their golden values (r137: cap_exempt / cap_excludes_park False; r245:
+      the window and the admission window 10:31-12:34); and on the probe's 11:01-shaped fixture (no partner bars, no
+      rest-break) the CONT plan is NEVER ready and fires nothing in all five cases, and the
+      retired reads (GATE-G, C8, the X1 stop slot) write no condition.
 v5.9  2026-11-26  OTV5 r166 (PARK.6) — RE-POINTED (WA section 38.4), the X1 stop's two new facts only: ParkPreparation gains the
       slot `stop` (park_plan.stop_fire_read at READY) and a fired signal carries park_stop_level. N5 asserts their shape
       (None on the quiet / GATE-G / dormant cases; on the long and the short a QQQ in-scope read whose level is the
@@ -311,58 +319,33 @@ def main():
     except Exception:                                           # noqa: BLE001
         got = {"_error": (r.stderr or r.stdout)[-400:]}
     want = json.load(open(GOLDEN))
-    # r93 (C8.1): PARK gained ONE condition and its three narration rows; r90 (SHADOW.1) added the log-only
-    # shadow_park_sma50 row (N5 had been red on it since r90). The fixture has no 10:59 bar, so C8 is unknown and
-    # FAILS OPEN on the long and the short (the quiet / GATE-G cases refuse before C8 is asked); strip exactly those
-    # keys (after asserting that) and the rest must still equal 93c7f93's. tests/check_park_c8.py owns C8 itself.
-    c8_keys = ("c8_first_hour_extended", "close_1059", "ib_high", "ib_low", "shadow_park_sma50")
-    c8_open = True
-    for case in ("long", "short", "quiet", "gate_g"):
-        pp = (got.get(case) or {}).get("prep") or {}
-        cv = (pp.get("conditions") or {}).get("c8_first_hour_extended")
-        if case in ("long", "short") and not (isinstance(cv, list) and cv[-1] is True):
-            c8_open = False
-        for k in ("checks", "conditions"):
-            for ck in c8_keys:
-                (pp.get(k) or {}).pop(ck, None)
-    # r107 (RETIRE.5 follow-up): OptionsSignal loses its butterfly fields (is_butterfly, lower/center/upper_contract,
-    # butterfly_direction, net_debit, max_profit). The golden's PARK signals carried them at their defaults; strip exactly
-    # those keys from the golden (after asserting they were the defaults) and the rest must still be equal.
-    _fly_defaults = {"is_butterfly": False, "lower_contract": None, "center_contract": None, "upper_contract": None,
-                     "butterfly_direction": "", "net_debit": 0.0, "max_profit": 0.0}
-    for case in want:
-        _sg = want[case].get("signal") if isinstance(want.get(case), dict) else None
-        if isinstance(_sg, dict):
-            for fk, fv in _fly_defaults.items():
-                if fk in _sg and _sg.pop(fk) != fv:
-                    c8_open = False
-    # r137 (CAP.10): PARK is under the daily catastrophic cap both ways (the operator, 2026-11-21: "both trades should
-    # fall under the catastrophic cap"). Exactly two golden facts flip, after asserting they were the r288 values.
+    bad = []
+    # r137 (CAP.10) and r245 (PARK.11): flip exactly the facts those lands changed, after asserting the golden's values
     _adm = want.get("admission") if isinstance(want.get("admission"), dict) else {}
-    if _adm.get("cap_exempt") is not True or want.get("cap_excludes_park") is not True:
-        c8_open = False
+    if not (_adm.get("cap_exempt") is True and want.get("cap_excludes_park") is True
+            and want.get("window") == [[11, 1], [11, 3]] and _adm.get("window") == [[11, 1], [11, 3]]):
+        bad.append("golden_not_93c7f93")
     _adm["cap_exempt"] = False
     want["cap_excludes_park"] = False
-    # r166 (PARK.6): the X1 stop's slot and signal field - shape asserted, then stripped (check_park_x1_stop owns it)
+    want["window"] = [[10, 31], [12, 34]]
+    _adm["window"] = [[10, 31], [12, 34]]
+    for k in ("admission", "size", "state", "window", "cap_excludes_park"):
+        if want.get(k) != got.get(k):
+            bad.append(k)
+    retired = ("gate_g", "c8_first_hour_extended", "pair_agrees", "commitment", "shadow_park_sma50")
     for case in ("long", "short", "quiet", "gate_g", "dormant"):
         cg = got.get(case) or {}
-        st = (cg.get("prep") or {}).pop("stop", "MISSING")
-        sl = (cg.get("signal") or {}).pop("park_stop_level", None) if isinstance(cg.get("signal"), dict) else None
-        if case in ("long", "short"):
-            spot = 702.4 if case == "long" else 697.6
-            lv = st.get("level") if isinstance(st, dict) else None
-            if not (isinstance(lv, float) and sl == lv and st.get("symbol") == "QQQ"
-                    and ((lv < spot) if case == "long" else (lv > spot))):
-                c8_open = False
-        elif st is not None or sl is not None:
-            c8_open = False
-    diff = sorted(k for k in set(want) | set(got) if want.get(k) != got.get(k))
-    if not c8_open:
-        diff.append("c8_not_fail_open")
-    check("N5 PARK unchanged on the fixture: prepared checks, conditions, signal (long 702C, short 698P, at the mark), "
-          "quiet / GATE-G refusals, the 11:03 dormant minute, admission, size, state, window and cap exclusion equal "
-          "93c7f93's",
-          not diff and got.get("long", {}).get("signal") is not None, f"differs at {diff} {got.get('_error', '')}")
+        pp = cg.get("prep") or {}
+        if pp.get("ready") or cg.get("signal") is not None:
+            bad.append(case + ":ready")
+        keys = set((pp.get("conditions") or {})) | set((pp.get("checks") or {}))
+        if any(k in keys for k in retired):                     # (N3's AST sweep owns the removed trade's names)
+            bad.append(case + ":retired_key")
+        if pp.get("stop") not in (None, "MISSING"):
+            bad.append(case + ":stop")
+    check("N5 (r245) the removal left PARK's size and state as 93c7f93's (cap and window facts flipped by r137 / r245); "
+          "the CONT plan on the old 11:01 fixture is never ready, fires nothing and writes no retired key",
+          not bad and "_error" not in got, f"differs at {bad} {got.get('_error', '')}")
 
     if FAILED:
         print(f"\nRED — {len(FAILED)} check(s): {FAILED}")

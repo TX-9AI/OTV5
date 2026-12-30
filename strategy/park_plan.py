@@ -1,5 +1,28 @@
 """
-strategy/park_plan.py  v5.15
+strategy/park_plan.py  v5.16
+v5.16 2026-12-30  OTV5 r245 (PARK.11 CONT; the operator 2026-12-30: "change the spec on the park trade ... make it live on
+      SPX ... update our PARK strategy & plan files, give them a version bump") — THE PLAN READS THE OPERATOR'S CONT SPEC;
+      THE 11:00 TRADE'S READS NO LONGER DECIDE. ParkPlan.prepare, in the spec's order, every bar a CLOSED 1m bar of this
+      box's feed store re-read each tick (a restart decides the same): (1) first_hour_bars' 09:30 open and 10:30 close,
+      >= +PARK_MOVE_PCT long (calls), <= - short (puts), else refused at first_hour_move; (2) NEW gap_filter: gap = the
+      09:30 open - the prior close (r236's official close first), W = the PARK_GAP_W_ET high - low, |gap| >= 0.25 W
+      refuses the side against the gap (W from fewer than 10 bars: NO PLAN, fails closed); (3) NEW partner_of /
+      partner_move: SPX <-> QQQ, every other symbol QQQ, read from this box's store (data/candle_feed v5.17 subscribes the
+      partner's 1m bars on the index boxes too); no partner bars = NO PLAN with one WARNING a day, never guessed; (4) NEW
+      rest_break: from the 10:31 bar, >= PARK_REST_BARS closes at or below the high since 10:30 (a short: at or above the
+      low), then the next close beyond it triggers; the trigger bar starts by 12:29, else refused at rest_break; (5) NEW
+      late_seconds: more than PARK_LATE_S (180 s) after the trigger bar closed is refused at not_late; NEW pick_atm /
+      atm_target: QQQ / equities the strike nearest the trigger close rounded to the dollar, SPX the nearest listed;
+      NEW in_band / cont_contracts: QQQ / equities need an ask of 0.50-5.00 and take round(RISK_PER_TRADE_USD / (ask x 100))
+      contracts (the box's own OT_RISK_USD, at least 1; the operator 2026-12-30 replaced the spec's fixed $500),
+      SPX (PARK_ONE_CONTRACT) exactly 1, no band; the premium is the mark snapped as a buy (r177), the order the existing
+      one-shot. The signal carries park_contracts (main books exactly it), notes "park_rules=CONT" (NEW PARK_RULES_TAG:
+      trades.notes on every CONT entry, and the plan check park_rules (its note) on every PARK plan row; a row without it is the old 11:00 rules) and
+      no park_stop_level. RETIRED, uncalled
+      (plan-off; deleted in the purge): read_first_hour, GATE-G, the commitment gate (commitment_read, watch_tape and
+      its pages), C8 (c8_read), the X1 stop (stop_fire_read), the r90 SMA50 shadow row and the r196 park_shadow stash.
+      r241's half-day prior-session minimum (prior_min_bars) only fed the commitment gate: it now decides nothing
+      (still read by the equity tape refill in data/candle_feed). Gate tests/check_park_cont.py.
 v5.15 2026-12-29  OTV5 r241 (PARK.10; REC-20261228-3; trading behaviour - the equity commitment gate's fail-closed read)
       — A COMPLETE HALF-DAY PRIOR SESSION IS A COMPLETE PRIOR SESSION. The gate needs the prior session from
       PARK_COMMIT_MIN_PRIOR_BARS (370) of its 390 1m bars; a 13:00 half day has 210 when whole, so on 12-28 (after the
@@ -772,11 +795,168 @@ def stop_close_read(symbol: str, now):
     return _hhmm(et.hour, et.minute), float(row[1])
 
 
+# ── v5.16 (r245, PARK.11) — CONT: THE OPERATOR'S SPEC (2026-12-30). Pure reads first, then the plan. ──────────────────────
+# The rules are config's (PARK_GAP_*, PARK_PARTNERS, PARK_TRIGGER_*, PARK_REST_BARS, PARK_LATE_S, PARK_PRICE_BAND,
+# RISK_PER_TRADE_USD, PARK_ONE_CONTRACT). Every bar read is a CLOSED 1m bar of this box's feed store (read-only).
+
+def _mins(hm) -> int:
+    return int(hm[0]) * 60 + int(hm[1])
+
+
+def _hm_of(m: int) -> str:
+    return "%02d:%02d" % (m // 60, m % 60)
+
+
+def partner_of(symbol: str) -> str:
+    """The CONT partner: config.PARK_PARTNERS (SPX <-> QQQ, SPX standing in for SPY), every other symbol
+    config.PARK_PAIR_SYMBOL (QQQ). "" for an empty symbol."""
+    me = str(symbol or "").strip().upper()
+    if not me:
+        return ""
+    return str(dict(config.PARK_PARTNERS).get(me) or config.PARK_PAIR_SYMBOL or "").strip().upper()
+
+
+def gap_filter(o930, prior_close, today: dict) -> dict:
+    """Rule 2, pure. {"gap", "w", "n_w", "big", "refuses", "why"}: gap = o930 - prior_close; W = max high - min low of
+    today's PARK_GAP_W_ET 1m bars; big = |gap| >= PARK_GAP_W_FRAC x W; refuses "short" (no puts) on a big gap up, "long"
+    (no calls) on a big gap down, "" otherwise. W from fewer than PARK_GAP_W_MIN_BARS bars (or a non-positive W with
+    a gap) is unread: w None and why says so (the caller fails closed)."""
+    out = {"gap": None, "w": None, "n_w": 0, "big": None, "refuses": "", "why": ""}
+    o, p = _f(o930), _f(prior_close)
+    if o is None or p is None:
+        out["why"] = "no 09:30 open or no prior close"
+        return out
+    out["gap"] = o - p
+    bars = _window(today or {}, *config.PARK_GAP_W_ET)
+    out["n_w"] = len(bars)
+    if len(bars) < int(config.PARK_GAP_W_MIN_BARS):
+        out["why"] = "W from %d of its 15 1m bars (%s-%s; need %d)" % (
+            len(bars), _hhmm(*config.PARK_GAP_W_ET[0]), _hhmm(*config.PARK_GAP_W_ET[1]), config.PARK_GAP_W_MIN_BARS)
+        return out
+    out["w"] = max(float(b[1]) for b in bars) - min(float(b[2]) for b in bars)
+    out["big"] = abs(out["gap"]) >= float(config.PARK_GAP_W_FRAC) * out["w"] and out["gap"] != 0
+    if out["big"]:
+        out["refuses"] = "short" if out["gap"] > 0 else "long"
+    return out
+
+
+def partner_move(today: dict):
+    """The partner's first-hour move in percent from ITS 09:30 1m open and 10:30 1m close, or (None, why)."""
+    today = today or {}
+    b930, b1030 = today.get("09:30"), today.get(_hhmm(*config.PARK_SIGNAL_BAR_ET))
+    if not b930 or not b1030:
+        return None, "no %s bar" % ("09:30" if not b930 else _hhmm(*config.PARK_SIGNAL_BAR_ET))
+    o, c = _f(b930[0]), _f(b1030[3])
+    if not o or c is None:
+        return None, "no 09:30 open"
+    return (c / o - 1.0) * 100.0, ""
+
+
+def rest_break(today: dict, direction: str, upto) -> dict:
+    """Rule 4, pure. `today` is session_bars()["today"]; `upto` the newest CLOSED bar start (h, m) the caller may read.
+    H / L are the high / low since 10:30, seeded with the 10:30 bar. From PARK_TRIGGER_FROM_ET to min(upto,
+    PARK_TRIGGER_LAST_ET), bar by bar: a long TRIGGERS on a close above H when the PARK_REST_BARS bars just before it all
+    closed at or below H (rests); a close above H without them resets the rest count, a close at or below H adds one.
+    A short mirrors on L. Every bar's own high / low then joins H / L. A missing minute is skipped (neither a rest nor
+    a reset; counted in "missing"). Returns {"trigger": "HH:MM" | None, "close", "high", "low", "rests", "missing",
+    "final"}: final True when the last bar that may trigger has been read with none (no PARK today)."""
+    out = {"trigger": None, "close": None, "high": None, "low": None, "rests": 0, "missing": 0, "final": False}
+    today = today or {}
+    b = today.get(_hhmm(*config.PARK_SIGNAL_BAR_ET))
+    if b is None or direction not in ("long", "short"):
+        return out
+    H, L = float(b[1]), float(b[2])
+    rests = 0
+    last = min(_mins(upto), _mins(config.PARK_TRIGGER_LAST_ET))
+    for m in range(_mins(config.PARK_TRIGGER_FROM_ET), last + 1):
+        x = today.get(_hm_of(m))
+        if x is None:
+            out["missing"] += 1
+            continue
+        h, l, c = float(x[1]), float(x[2]), float(x[3])
+        new = c > H if direction == "long" else c < L
+        if new and rests >= int(config.PARK_REST_BARS):
+            out.update(trigger=_hm_of(m), close=c, high=H, low=L, rests=rests)
+            return out
+        rests = 0 if new else rests + 1
+        H, L = max(H, h), min(L, l)
+    out.update(high=H, low=L, rests=rests, final=_mins(upto) >= _mins(config.PARK_TRIGGER_LAST_ET))
+    return out
+
+
+def late_seconds(trigger_hm: str, now_hms) -> Optional[float]:
+    """Seconds past the trigger bar's close (its start + 1 minute) at `now_hms` ((h, m, s)); None when unreadable."""
+    try:
+        th, tm = (int(x) for x in str(trigger_hm).split(":")[:2])
+        h, m, s = (int(now_hms[0]), int(now_hms[1]), float(now_hms[2]))
+    except Exception:                                           # noqa: BLE001
+        return None
+    return (h * 3600 + m * 60 + s) - (th * 3600 + tm * 60 + 60)
+
+
+def one_contract(symbol: str) -> bool:
+    """SPX (config.PARK_ONE_CONTRACT): exactly 1 contract, no price band."""
+    return str(symbol or "").strip().upper() in tuple(s.upper() for s in config.PARK_ONE_CONTRACT)
+
+
+def atm_target(symbol: str, close: float) -> float:
+    """The ATM target: the nearest dollar (a half rounds DOWN, the 11-10 study's R8) for QQQ / equities; the trigger
+    close itself on SPX (the nearest LISTED strike is then picked from the chain)."""
+    c = float(close)
+    if one_contract(symbol):
+        return c
+    lo = c - (c % 1.0)                                          # the dollar at or below (a strike, not a price)
+    return float(lo if c - lo <= 0.5 else lo + 1)
+
+
+def pick_atm(rows, target: float):
+    """The contract whose strike is nearest `target` (a tie takes the lower strike), or None."""
+    best = None
+    for k in rows or []:
+        s = _f(getattr(k, "strike", None))
+        if s is None:
+            continue
+        key = (abs(s - target), s)
+        if best is None or key < best[0]:
+            best = (key, k)
+    return best[1] if best else None
+
+
+def cont_contracts(symbol: str, ask) -> int:
+    """Rule 5's size: 1 on SPX (PARK_ONE_CONTRACT, hard); else round(config.RISK_PER_TRADE_USD / (ask x 100)) - the box's
+    own OT_RISK_USD, read at call time (the operator, 2026-12-30: the box's risk, not the spec's $500); a half rounds up
+    - and at least 1. 0 when the ask is not a positive number (no trade)."""
+    if one_contract(symbol):
+        return 1
+    a = _f(ask)
+    if a is None or a <= 0:
+        return 0
+    q = float(config.RISK_PER_TRADE_USD) / (a * 100.0)         # contracts (a count, not a price)
+    return max(1, int(q + 0.5))
+
+
+def in_band(symbol: str, ask) -> bool:
+    """Rule 5's band: PARK_PRICE_BAND inclusive on QQQ / equities; SPX has none."""
+    if one_contract(symbol):
+        return True
+    a = _f(ask)
+    lo, hi = config.PARK_PRICE_BAND
+    return a is not None and float(lo) <= a <= float(hi)
+
+
+_PARTNER_SAID: set = set()
+
+# r245 (PARK.11) — THE RULE-SET TAG. The setup keeps the name PARK; every CONT PARK entry writes this into trades.notes
+# (signal.notes -> entry_engine._book_fill) and every PARK plan tick carries it as a note, so history never pools the
+# 11:00 PARK with CONT. A row without it is the old rules.
+PARK_RULES_TAG = "park_rules=CONT"
+
+
 class ParkPreparation:
     """What the search found. `ready` is True ONLY when every bar cleared."""
-
     __slots__ = ("tick", "spec", "conditions", "unmet", "ready", "direction", "side", "move_pct", "gap",
-                 "spot", "contract", "premium", "price_now", "bid", "ask", "stop")
+                 "spot", "contract", "premium", "price_now", "bid", "ask", "stop", "contracts", "trigger",
+                 "partner", "symbol")
 
     def __init__(self, tick, spec):
         self.tick, self.spec = tick, spec
@@ -785,8 +965,12 @@ class ParkPreparation:
         self.direction = self.side = ""
         self.move_pct = self.gap = self.spot = None
         self.contract = self.premium = self.price_now = None
-        self.bid = self.ask = None              # v5.2: the quote the mark was taken from
-        self.stop = None                        # v5.9 (PARK.6): stop_fire_read() at the fire, index only
+        self.bid = self.ask = None              # the quote the mark was taken from
+        self.stop = None                        # r245: no stop (CONT has none); kept None for the record readers
+        self.contracts = 0                      # r245: CONT's size (SPX 1; else round(OT_RISK_USD / (ask x 100)))
+        self.trigger = None                     # r245: the rest-break's trigger bar "HH:MM"
+        self.partner = ""
+        self.symbol = ""
 
     def cond(self, name, current, met, note: str = ""):
         required = self.spec.CONDITIONS.get(name, "")
@@ -798,11 +982,10 @@ class ParkPreparation:
     def trade_line(self) -> str:
         if not self.ready:
             return "no trade prepared"
-        return (f"buy {float(self.contract.strike):g}{self.side[0].upper()} @ {self.premium:.2f} (mark, bid/ask {self.bid:.2f}/{self.ask:.2f}) - first "
-                f"hour {self.move_pct:+.3f}%, gap {self.gap:+.2f}; exits: lock +{config.PARK_LOCK_ARM:.0%}/"
-                f"+{config.PARK_LOCK_FLOOR:.0%}, |delta| <= {config.PARK_DELTA_FLOOR:.2f} from "
-                f"{config.PARK_DELTA_FROM_ET[0]:02d}:{config.PARK_DELTA_FROM_ET[1]:02d}, else "
-                f"{config.PARK_CLOSE_ET[0]:02d}:{config.PARK_CLOSE_ET[1]:02d}")
+        return (f"buy {self.contracts} x {float(self.contract.strike):g}{self.side[0].upper()} @ {self.premium:.2f} "
+                f"(mark, bid/ask {self.bid:.2f}/{self.ask:.2f}) - CONT: first hour {self.move_pct:+.3f}%, gap "
+                f"{self.gap:+.2f}, partner {self.partner}, rest-break {self.trigger}; exit "
+                f"{config.PARK_CLOSE_ET[0]:02d}:{config.PARK_CLOSE_ET[1]:02d} only (no stop, no target, no trail)")
 
     def emit(self, strategy_name: str):
         """Build the signal from what the PLAN selected. The strategy picks nothing."""
@@ -814,24 +997,17 @@ class ParkPreparation:
             direction=self.direction,
             option_side=self.side,
             underlying_entry=float(self.price_now or self.spot),
-            underlying_stop=0.0,                 # no structure stop: PARK's exits are its own
+            underlying_stop=0.0,                 # no structure stop: CONT has none
             underlying_target=0.0,
             strike=c.strike, expiry=getattr(c, "expiry", ""),
-            entry_premium=float(self.premium),   # THE MARK (v5.2; was the ask)
+            entry_premium=float(self.premium),   # THE MARK (PARK.4); the one-shot leads it, capped (r218)
             contract=c,
             entry_delta=getattr(c, "delta", None),
             stop_loss_pct=1.0,                   # no premium stop (stop_premium = 0)
         )
+        sig.park_contracts = int(self.contracts)     # r245: main._apply_park_cont_size books exactly this
+        sig.notes = (PARK_RULES_TAG + (" | " + sig.notes if getattr(sig, "notes", "") else ""))   # r245: the rule set
         logger.info("[park] FIRE %s — %s", self.direction, self.trade_line())
-        # v5.9 (PARK.6): the X1 underlying stop rides on the signal to the row (entry_engine._book_fill writes
-        # park_stop_level); out of scope or unreadable, the signal carries none and PARK exits exactly as before.
-        st = self.stop or {}
-        if st.get("level") is not None:
-            sig.park_stop_level = float(st["level"])
-            logger.info("[park] stop_level %.4f (11:00 close %.2f, ATR5 %.4f; %d 1m / %d 5m bars %s-%s)",
-                        st["level"], st["c1100"], st["atr5"], st["n1m"], st["n5m"], *STOP_ATR_BARS)
-        elif stop_in_scope(st.get("symbol")):
-            logger.warning("[park] NO stop_level - %s; this PARK runs without the X1 stop", st.get("why") or "not read")
         return self.tick.take(sig)
 
 
@@ -842,17 +1018,15 @@ def _window_end() -> str:
         return "the window's end"
 
 
-def _shadow_note(prep, symbol, day, filters, chain) -> None:
-    """r196 (PARK.SHADOW) — RECORD ONLY: hand a BASE fire to strategy/park_shadow - refused by `filters`, or READY when
-    filters is None. An in-memory stash (no I/O on this tick); never raises, never decides."""
+def _hms(now_et):
+    """(h, m, s) from a datetime or "HH:MM[:SS]"; s 0 when the caller gave minutes only. None when unreadable."""
     try:
-        from strategy import park_shadow as _ps
-        if filters is None:
-            _ps.note_fire(prep, symbol=symbol, day=day)
-        else:
-            _ps.note_refused(prep, symbol=symbol, day=day, filters=filters, chain=chain)
+        if hasattr(now_et, "hour"):
+            return int(now_et.hour), int(now_et.minute), float(getattr(now_et, "second", 0) or 0)
+        p = str(now_et).split(":")
+        return int(p[0]), int(p[1]), float(p[2]) if len(p) > 2 else 0.0
     except Exception:                                           # noqa: BLE001
-        pass
+        return None
 
 
 class ParkPlan:
@@ -871,120 +1045,171 @@ class ParkPlan:
 
     def prepare(self, *, spec, price_now, now_et, chain=None, prior_close=None, day=None,
                 symbol: str = "", **_ignored) -> ParkPreparation:
+        """r245 (PARK.11) — THE CONT PLAN, rules 1-5 in the spec's order, re-read from the store on every tick (a restart
+        decides the same). Rule 6 (the 15:45 exit) is exit_engine._evaluate_park."""
         from strategy import park as P
-
         t = self.planner.tick(price_now)
         prep = ParkPreparation(t, spec)
         prep.price_now = _f(price_now)
+        t.note(PARK_RULES_TAG)                                  # r245: every PARK plan row names its rule set
+        t.check("park_rules", None, None, note=PARK_RULES_TAG)  # r245: persisted with the row (plan_check check_notes)
         try:                                                    # r191 (PRE.7): record only - references, nothing else
             from utils import preempt_record as _PR
             _PR.note_prepare(self.name, t, prep, {"price_now": price_now, "now_et": now_et, "chain": chain})
         except Exception:                                       # noqa: BLE001
             pass
-
         # ── the window. DORMANT writes one row and goes quiet ──────────────
         hm, lo, hi = _hm(now_et), _hm(P.EARLIEST_ET), _hm(P.LATEST_ET)
-        # v5.5 — before the window: watch an equity's two tapes from 10:00 and page the first gap (no row written);
-        # after it: a window that ended still STARVED pages once (the trade was refused for the tape, not the market).
-        _sym0 = symbol or self._symbol()
-        if hm is not None and _sym0 and not is_index(_sym0):
-            if day is None:
-                from utils.time_utils import now_et as _now0
-                day = _now0().date()
-            _w0, _w1 = config.PARK_TAPE_WATCH_ET
-            if tuple(_w0) <= tuple(hm) < tuple(_w1) and (lo is None or tuple(hm) < tuple(lo)):
-                watch_tape(_sym0, day, hm)
-            if hi is not None and tuple(hm) >= tuple(hi):
-                _st0 = _tape_state(day)
-                if _st0["starved"] and not _st0["recovered"]:
-                    _page_once(day, "closed", "⚠️ PARK on %s FAILED CLOSED: the commitment gate's tape was still short "
-                               "at %s ET - no PARK today on this box." % (_sym0, P.LATEST_ET))
-        if hm is None or lo is None or hi is None or not (lo <= hm < hi):
+        hms = _hms(now_et)
+        if hm is None or lo is None or hi is None or hms is None or not (lo <= hm < hi):
             t.dormant("entry_window", f"outside {P.EARLIEST_ET}-{P.LATEST_ET} ET")
             return prep
         prep.cond("entry_window", None, True)
-
-        # ── the first hour, from the store (r46: one read) ──
         if day is None:
             from utils.time_utils import now_et as _now
             day = _now().date()
-        sym = symbol or self._symbol()
-        fh = read_first_hour(t, prep.cond, symbol=sym, day=day, prior_close=prior_close)
-        if fh is None:
+        sym = (symbol or self._symbol()).strip().upper()
+        prep.symbol = sym
+        # ── 1. the first hour (the 09:30 open, the 10:30 close; the prior close for rule 2) ──
+        bars = first_hour_bars(sym, day)
+        if isinstance(bars, str):
+            t.note(bars)
+            t.starved("first_hour_bars")
             return prep
-        spot = fh["spot"]
-        prep.move_pct, prep.spot = fh["move_pct"], spot
-        direction = fh["direction"]
+        missing = [k for k in ("open_0930", "close_1030") if bars.get(k) is None]
+        if missing:
+            t.starved(*missing)
+            return prep
+        o, c1030 = bars["open_0930"], bars["close_1030"]
+        prev, src = bars.get("prior_close_official"), "session summary (official close)"
+        if prev is None:
+            prev, src = bars.get("prior_close"), "store"
+            if bars.get("official_note"):
+                t.note("official close not used: %s" % bars["official_note"])
+        if prev is None:
+            prev, src = _f(prior_close), "caller"
+        for k, v in (("open_0930", o), ("close_1030", c1030), ("prior_close", prev)):
+            t.check(k, v, None)
+        move = (c1030 / o - 1.0) * 100.0
+        prep.move_pct = move
+        t.check("move_pct", move, None)
+        direction = ("long" if move >= config.PARK_MOVE_PCT else "short" if move <= -config.PARK_MOVE_PCT else "")
+        prep.cond("first_hour_move", abs(move), bool(direction),
+                  note="" if direction else "first hour %+.3f%%, under %.2f%% either way" % (move, config.PARK_MOVE_PCT))
+        if prep.unmet:
+            t.refuse("first_hour_move", "not this session — the first hour moved %+.3f%%" % move)
+            return prep
         prep.direction = direction
-        prep.side = "call" if direction == "long" else "put" if direction == "short" else ""
-        prep.gap = fh["gap"]
-        # r90 (SHADOW.1) - LOG ONLY: the daily SMA 50 slope's verdict, on every tick that reached a direction (before
-        # GATE-G / the commitment gate / the contract can refuse it). Never decides, never raises.
-        from strategy import shadow_rules as _shadow
-        _shadow.record_park(t, symbol=sym, day=day, direction=direction, index=is_index(sym))
-        if prep.unmet:
-            t.refuse(prep.unmet[0], "not this session — " + ", ".join(prep.unmet))
+        prep.side = "call" if direction == "long" else "put"
+        # ── 2. the gap filter ──
+        if prev is None:
+            t.starved("prior_close")
             return prep
-
-        # ── v5.4 (PARK.5): an equity also needs the market's commitment; an index never asks ──
-        if not is_index(sym):
-            if not commitment_read(t, prep.cond, symbol=sym, day=day, direction=direction):
-                _shadow_note(prep, sym, day, ["commit_starved"], chain)     # r196 (PARK.SHADOW): record only
-                return prep                                     # STARVED: fails closed, said on the row
-            if prep.unmet:
-                _shadow_note(prep, sym, day, list(prep.unmet), chain)       # r196 (PARK.SHADOW): record only
-                t.refuse(prep.unmet[0], "not this session — " + ", ".join(prep.unmet))
+        sess = session_bars(sym, day, n_prior=0)
+        if isinstance(sess, str):
+            t.note(sess)
+            t.starved("session_bars")
+            return prep
+        today = sess.get("today") or {}
+        g = gap_filter(o, prev, today)
+        prep.gap = g["gap"]
+        t.check("gap", g["gap"], None)
+        t.check("gap_w", g["w"], None)
+        t.check("gap_w_bars", g["n_w"], None)
+        t.note(f"prior close from the {src}")
+        if g["w"] is None:
+            t.note("gap filter unread: " + g["why"])
+            t.starved("gap_w")
+            return prep
+        ok = g["refuses"] != direction
+        prep.cond("gap_filter", g["gap"], ok, note="" if ok else "gap %+.2f >= %.2f x W %.2f: no %s on a gap %s" % (
+            g["gap"], config.PARK_GAP_W_FRAC, g["w"], "calls" if direction == "long" else "puts",
+            "down" if g["gap"] < 0 else "up"))
+        if prep.unmet:
+            t.refuse("gap_filter", "not this session — " + ", ".join(prep.unmet))
+            return prep
+        # ── 3. the partner (from this box's own store; missing = no PARK, never guessed) ──
+        partner = partner_of(sym)
+        prep.partner = partner
+        psess = session_bars(partner, day, n_prior=0) if partner and partner != sym else "no partner for %s" % sym
+        pm, pwhy = (None, psess) if isinstance(psess, str) else partner_move(psess.get("today") or {})
+        if pm is None:
+            why = "partner %s first hour unread on this box (%s) - no PARK without it (never guessed)" % (
+                partner or "?", pwhy)
+            t.note(why)
+            t.starved("partner_bars")
+            if (day, sym) not in _PARTNER_SAID:
+                _PARTNER_SAID.add((day, sym))
+                logger.warning("[park] %s: %s", sym, why)
+            return prep
+        t.check("partner_move_pct", pm, None)
+        agrees = abs(pm) >= config.PARK_MOVE_PCT and (pm > 0) == (direction == "long")
+        prep.cond("partner_agrees", pm, agrees, note="" if agrees else "%s first hour %+.3f%%, not >= %.2f%% the %s way"
+                  % (partner, pm, config.PARK_MOVE_PCT, direction))
+        if prep.unmet:
+            t.refuse("partner_agrees", "not this session — " + ", ".join(prep.unmet))
+            return prep
+        # ── 4. the rest-break, on closed bars only (the bar the current minute is forming is never read) ──
+        upto = (hm[0], hm[1] - 1) if hm[1] > 0 else (hm[0] - 1, 59)
+        rb = rest_break(today, direction, upto)
+        t.check("rest_high", rb["high"], None)
+        t.check("rest_low", rb["low"], None)
+        if rb["trigger"] is None:
+            if rb["final"]:
+                prep.cond("rest_break", None, False, note="no rest-break by %s" % _hhmm(*config.PARK_TRIGGER_LAST_ET))
+                t.refuse("rest_break", "not this session — no rest-break trigger by the %s bar"
+                         % _hhmm(*config.PARK_TRIGGER_LAST_ET))
                 return prep
-
-        # ── v5.7 (C8.1): the first hour already outrun. Index and equity alike; asked AFTER the r90 shadow row (so
-        # PARK_SMA50 still writes on every directional tick C8 skips) and after the commitment gate (whose fail-closed
-        # tape pages are unchanged), before the contract. ──
-        c8_read(t, prep.cond, symbol=sym, day=day, direction=direction)
-        if prep.unmet:
-            _shadow_note(prep, sym, day, list(prep.unmet), chain)           # r196 (PARK.SHADOW): record only
-            t.refuse(prep.unmet[0], "not this session — " + ", ".join(prep.unmet))
+            if rb["high"] is None:
+                t.starved(_hhmm(*config.PARK_SIGNAL_BAR_ET) + "_bar")
+                return prep
+            t.hold("waiting for the rest-break (%d rest bar(s) so far, %s %.2f)" % (
+                rb["rests"], "high" if direction == "long" else "low",
+                rb["high"] if direction == "long" else rb["low"]))
             return prep
-
-        # ── the contract ──────────────────────────────────────────────────
+        prep.trigger = rb["trigger"]
+        prep.spot = rb["close"]
+        t.check("trigger_bar", float(rb["trigger"].replace(":", "")), None, note="trigger %s close %.2f" % (
+            rb["trigger"], rb["close"]))
+        t.check("trigger_close", rb["close"], None)
+        prep.cond("rest_break", rb["close"], True)
+        # ── 5a. not late: the order belongs to the minute after the trigger bar closes ──
+        late = late_seconds(rb["trigger"], hms)
+        t.check("late_s", late, None)
+        ok = late is not None and late <= float(config.PARK_LATE_S)
+        prep.cond("not_late", late, ok, note="" if ok else "%s s after the %s trigger closed (limit %d s)" % (
+            "?" if late is None else "%.0f" % late, rb["trigger"], config.PARK_LATE_S))
+        if prep.unmet:
+            t.refuse("not_late", "skipped — more than %d s late for the %s trigger" % (config.PARK_LATE_S, rb["trigger"]))
+            return prep
+        # ── 5b. the contract: ATM, two-sided; QQQ / equities inside the band; SPX exactly 1, no band ──
         rows = (getattr(chain, "calls", None) if direction == "long" else getattr(chain, "puts", None)) or []
         if chain is None or not rows:
             t.starved("chain")
             return prep
-        best = None
-        for k in rows:
-            s = _f(getattr(k, "strike", None))
-            if s is None:
-                continue
-            key = (abs(s - spot), s)
-            if best is None or key < best[0]:
-                best = (key, k)
-        k = best[1] if best else None
+        k = pick_atm(rows, atm_target(sym, rb["close"]))
         t._rec_cand = k                                         # r191 (PRE.7): record only
         bid, ask = (_f(getattr(k, "bid", None)), _f(getattr(k, "ask", None))) if k is not None else (None, None)
         t.check("strike", _f(getattr(k, "strike", None)) if k is not None else None, None)
         t.check("ask", ask, None)
         t.check("bid", bid, None)
         t.check("delta", _f(getattr(k, "delta", None)) if k is not None else None, None)
-        ok = (k is not None and bid is not None and ask is not None and ask >= bid > 0
-              and ask >= MIN_ASK)
-        prep.cond("contract", ask, ok,
-                  note="" if ok else "no two-sided ATM contract with ask >= %.2f" % config.PARK_MIN_ASK)
+        two = k is not None and bid is not None and ask is not None and ask >= bid > 0
+        band = two and in_band(sym, ask)
+        n = cont_contracts(sym, ask) if band else 0
+        t.check("contracts", n, None)
+        ok = two and band and n >= 1
+        lo_b, hi_b = config.PARK_PRICE_BAND
+        why = ("" if ok else "no two-sided ATM contract" if not two else
+               "ask %.2f outside %.2f-%.2f" % (ask, lo_b, hi_b))
+        prep.cond("contract", ask, ok, note=why)
         if not ok:
-            t.refuse("contract", "no two-sided ATM contract with ask >= %.2f" % config.PARK_MIN_ASK)
+            t.refuse("contract", why)
             return prep
-        # v5.2 (PARK.4) - THE MARK, NOT THE ASK. The operator, 2026-10-30: "we ladder in from aggressive to mark &
-        # never worse than mark". (bid + ask) / 2 - the mark data/options_chain and the entry ladder use - FLOORED TO
-        # THE CENT, as entry_engine._mark_cap prices the most a buy may post (r224 FLY.1): the raw 1.265 is
-        # 1.2650000000000001 in float and limit_at_mark's round(px, 2) booked it 1.27, a half-cent ABOVE the mark.
-        prep.contract, prep.bid, prep.ask = k, bid, ask
-        # r177 (ROUND.1) — the 2026-08-24 in-our-favour floor is REVERSED (the operator, 2026-12-04): the mark snaps
-        # TOWARD THE FILL SIDE, a buy UP to the underlying's tick, never above the ask (the one helper, snap_fill).
+        prep.contract, prep.bid, prep.ask, prep.contracts = k, bid, ask, n
+        # r177 (ROUND.1) — the mark snapped TOWARD THE FILL SIDE, a buy UP to the underlying's tick, never above the ask.
         from execution.tick_size import snap_fill
         prep.premium = snap_fill((bid + ask) / 2.0, "buy", symbol=sym, bid=bid, ask=ask)
         prep.ready = True
-        # v5.9 (PARK.6): the X1 stop's level, read once the trade is ready (every bar it reads closed by 11:00)
-        prep.stop = stop_fire_read(sym, day, spot, prep.side)
-        prep.stop["symbol"] = sym
-        t.anchor(trigger=spot)
-        _shadow_note(prep, sym, day, None, chain)                   # r196 (PARK.SHADOW): the READY fire, record only
+        t.anchor(trigger=rb["close"])
         return prep

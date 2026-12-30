@@ -1,5 +1,21 @@
 """
-strategy/park.py  v5.6
+strategy/park.py  v5.7
+v5.7  2026-12-30  OTV5 r245 (PARK.11 CONT) — PARK IS THE OPERATOR'S CONT SPEC; THE 11:00 TRADE IS RETIRED. The operator,
+      2026-12-30: "change the spec on the park trade ... make it live on SPX. It will paper trade the other symbols ...
+      stick with the one contract maximum on SPX ... update our PARK strategy & plan files, give them a version bump".
+      The rules (verbatim: CONT strategy rules, 2026-12-30), every one a CONDITION below: (1) the first hour read at 10:31,
+      (10:30 1m close - 09:30 1m open) / 09:30 open >= +0.20% calls, <= -0.20% puts; (2) the gap filter: |gap| >= 0.25 W
+      (W = the 09:30-09:44 1m high - low) refuses puts on a gap up and calls on a gap down; (3) the partner (SPX <-> QQQ,
+      SPX standing in for SPY; an equity pairs with QQQ) moved >= 0.20% the same way in its own first hour, read from this
+      box's store, never guessed; (4) the rest-break from the 10:31 bar: >= 2 consecutive closes not at a new high since
+      10:30 (a put: low), then the next close at one, the trigger bar starting by 12:29; (5) the order on the minute after
+      the trigger bar closes, skipped when more than 3 minutes late; ATM (QQQ / equities the strike nearest the trigger
+      close rounded to the dollar, SPX the nearest listed); QQQ / equities need an ask of 0.50-5.00 and take
+      round(OT_RISK_USD / (ask x 100)) contracts (the box's own risk, at least 1; the operator 2026-12-30 replaced the
+      spec's $500); SPX takes exactly 1 contract, no band; (6) out at 15:45 (exit_engine._evaluate_park), no
+      stop, no target, no trail. GATE-G (any gap), the commitment gate, C8 and the X1 stop no longer decide a PARK
+      (their read functions in park_plan stay uncalled for the purge). The entry is the existing one-shot. One per
+      symbol per day; no PARK on a half day (r145).
 v5.6  2026-11-26  OTV5 r166 (PARK.6) — TEXT ONLY: the v1.0 spec's exits gain the X1 underlying stop on the index (QQQ, SPX):
       at the fire stop_level = the 11:00 1m close - ATR5 for a call (+ ATR5 for a put), ATR5 the mean true range of the
       eighteen 5-minute bars 09:30-10:59 built from the 1m bars; out "park_stop" when the last completed 1m close is at or
@@ -74,54 +90,61 @@ EARLIEST_ET = "%02d:%02d" % tuple(config.ENTRY_WINDOWS["PARK"][0])
 LATEST_ET = "%02d:%02d" % tuple(config.ENTRY_WINDOWS["PARK"][1])
 MOVE_PCT = float(config.PARK_MOVE_PCT)
 
-# WA 36 - every gate and its category. The window and GATE-G define the trade (FOUNDATIONAL: a PARK at 10:15, or
-# against the gap, is a different trade); the move threshold is a measured preference (0.40 / 0.60 dropped SPX's
-# big days, 10-17).
+# WA 36 - every gate and its category (r245, CONT). The window, the gap filter, the partner and the rest-break define the
+# trade (a CONT without its partner or before its rest-break is a different trade); the move threshold and the band
+# are the spec's numbers.
 GATES = {
-    "EARLIEST_ET": "FOUNDATIONAL",
-    "LATEST_ET":   "FOUNDATIONAL",
-    "MOVE_PCT":    "SELECTION",
+    "EARLIEST_ET":  "FOUNDATIONAL",
+    "LATEST_ET":    "FOUNDATIONAL",
+    "MOVE_PCT":     "SELECTION",
+    "GAP_W_FRAC":   "FOUNDATIONAL",
+    "PARTNER":      "FOUNDATIONAL",
+    "REST_BREAK":   "FOUNDATIONAL",
+    "LATE_S":       "FEASIBILITY",
+    "PRICE_BAND":   "FEASIBILITY",
 }
 
 
+def _hm(t) -> str:
+    return "%02d:%02d" % tuple(t)
+
+
 class Park:
-    """The specification. `park_plan.ParkPlan` satisfies it or stays silent."""
+    """The specification (r245: the operator's CONT). `park_plan.ParkPlan` satisfies it or stays silent."""
 
     name = "PARK"
 
     # ── WHAT MUST BE TRUE. name -> what "true" means ─────────────────────────
     CONDITIONS = {
-        "entry_window":     f"{EARLIEST_ET}-{LATEST_ET} ET, once the 11:00 1m bar has closed",
-        "first_hour_move":  (f"|10:30 1m close / 09:30 1m open - 1| >= {config.PARK_MOVE_PCT:.2f}% - the first "
-                             f"hour moved, and its sign is the direction"),
-        "gate_g":           ("the direction is never against the opening gap (09:30 open vs the prior close): "
-                             "a call needs gap >= 0, a put gap <= 0. MEASURED: halves QQQ's losers, neutral on SPX"),
-        # v5.2 (PARK.5) - asked ONLY when the symbol is not an index (config.PARK_INDEXES); an index never writes them.
-        "pair_agrees":      (f"an equity only: {config.PARK_PAIR_SYMBOL}'s own first hour (10:30 1m close / 09:30 1m "
-                             f"open - 1) moved >= {config.PARK_MOVE_PCT:.2f}% the same way"),
-        "commitment":       (f"an equity only: fewer than {config.PARK_COMMIT_SKIP} of the three leans AGAINST on the "
-                             f"name and on {config.PARK_PAIR_SYMBOL} (the open not beyond yesterday's range; the "
-                             f"10:00-10:59 wick against the move >= {config.PARK_COMMIT_WICK:.2f} of its range; "
-                             f"09:30-10:59 volume below the prior {config.PARK_COMMIT_LOOKBACK} sessions' median). "
-                             f"A tape too thin to read is no trade"),
-        # v5.3 (C8.1) - index and equity alike; unknown (a missing bar) fails open
-        "c8_first_hour_extended": ("a call: the 10:59 1m close NOT above the 09:30-10:29 1m high; a put: NOT below "
-                                   "their low (C8, blind-tested 2026-11-08). Equal is not extended"),
-        "contract":         (f"the strike nearest the 11:00 1m close, today's expiry, two-sided, ask >= "
-                             f"{config.PARK_MIN_ASK:.2f}; bought at the mark, never worse (PARK.4)"),
+        "entry_window":     f"{EARLIEST_ET}-{LATEST_ET} ET (the first hour is read from 10:31)",
+        "first_hour_move":  (f"(10:30 1m close - 09:30 1m open) / 09:30 open: >= +{config.PARK_MOVE_PCT:.2f}% calls, "
+                             f"<= -{config.PARK_MOVE_PCT:.2f}% puts"),
+        "gap_filter":       (f"gap = 09:30 open - prior close, W = the {_hm(config.PARK_GAP_W_ET[0])}-"
+                             f"{_hm(config.PARK_GAP_W_ET[1])} 1m high - low: |gap| >= {config.PARK_GAP_W_FRAC:.2f} W "
+                             f"refuses puts on a gap up and calls on a gap down; a smaller gap refuses nothing"),
+        "partner_agrees":   (f"the partner (SPX <-> QQQ; any other symbol: {config.PARK_PAIR_SYMBOL}) moved >= "
+                             f"{config.PARK_MOVE_PCT:.2f}% the same way in its own first hour, from this box's store; no "
+                             f"partner bars = no PARK (never guessed)"),
+        "rest_break":       (f"from the {_hm(config.PARK_TRIGGER_FROM_ET)} bar: >= {config.PARK_REST_BARS} consecutive 1m "
+                             f"closes NOT at a new high since 10:30 (a put: low), then a close at one; the trigger bar "
+                             f"starts by {_hm(config.PARK_TRIGGER_LAST_ET)}"),
+        "not_late":         (f"the order goes on the minute after the trigger bar closes; more than "
+                             f"{int(config.PARK_LATE_S)} s after that close = skipped"),
+        "contract":         (f"ATM, today's expiry, two-sided (QQQ / equities: the strike nearest the trigger close "
+                             f"rounded to the dollar, ask {config.PARK_PRICE_BAND[0]:.2f}-{config.PARK_PRICE_BAND[1]:.2f}, "
+                             f"round(OT_RISK_USD / (ask x 100)) contracts, at least 1; "
+                             f"{'/'.join(config.PARK_ONE_CONTRACT)}: the nearest listed strike, exactly 1 contract, no band)"),
     }
 
-    # Live state re-read on the firing tick: none. Every bar above is a SETTLED fact by 11:01 - the bars
-    # closed, the gap is fixed. The strategy still confirms the quote is two-sided at fire time.
+    # Live state re-read on the firing tick: none. Every bar above is a CLOSED 1m bar of the store; the strategy still
+    # confirms the quote is two-sided at fire time.
     PERSISTENT = ()
 
     PLAN_CHECKS = tuple(CONDITIONS) + (
-        "move_pct", "gap", "open_0930", "close_1030", "spot_1100", "prior_close",
-        "close_1059", "ib_high", "ib_low",
-        "strike", "ask", "bid", "delta",
-        # v5.2 (PARK.5) - equities only
-        "is_index", "pair_move_pct", "lean_range", "lean_reject", "lean_part", "against",
-        "pair_lean_range", "pair_lean_reject", "pair_lean_part", "pair_against",
+        "move_pct", "gap", "open_0930", "close_1030", "prior_close", "gap_w", "gap_w_bars",
+        "partner_move_pct", "trigger_bar", "trigger_close", "late_s", "rest_high", "rest_low",
+        "strike", "ask", "bid", "delta", "contracts",
+        "park_rules",                          # r245: the rule-set tag, its note "park_rules=CONT" on every row
     )
 
     def __init__(self):

@@ -1,6 +1,14 @@
 #!/usr/bin/env python3
 """
-tests/check_park_entry_mark.py  v5.6
+tests/check_park_entry_mark.py  v5.7
+v5.7  2026-12-30  OTV5 r245 (PARK.11 CONT) — RE-POINTED (WA section 38.4): PARK is the CONT plan. The fixture is the same CVX
+      10-30 day and 235C quote (0.97 / 1.56), laid as a CONT tape (_cont_tape: CVX 09:30 open 234.07 -> 10:30 close 235.57,
+      +0.641%; QQQ, the partner, +0.30%; a rest-break triggering on the 10:34 bar, close 235.75 -> ATM 235) and asked at
+      10:35:03 (the wall clock pinned there). M1 / M2 / M4-M6b unchanged (the mark 1.27, the FIRE line, paper, the
+      ladder, the fallback). M3: the size is CONT's round(RISK_PER_TRADE_USD / (ask x 100)) on the box's own $1,050 =
+      round(6.73) = 7 (signal.park_contracts), was floor($1,050 / 127) = 8 on the risk sizer. M7: the window ends the
+      walk at the CONT limits - 10:38:01 (181 s after the 10:34 trigger closed) is skipped at not_late and 12:34 is
+      dormant, no signal either way. M8: ask 0.45 is refused at contract (the 0.50-5.00 band).
 v5.6  2026-12-04  OTV5 r181 (PAPER.1) — this check's paper fixtures pin the pre-r181 INSTANT paper fill
       (execution/paper_fill.INSTANT = True, set right after the sys.path insert): since r181 a paper order fills only
       when the market reaches its price (tests/check_paper_strict.py). Every assertion is unchanged.
@@ -87,7 +95,7 @@ try:
     class _Pinned(_REAL_DT):
         @classmethod
         def now(cls, tz=None):
-            t = _REAL_DT(2026, 10, 30, 11, 1, 3, tzinfo=_tu.ET)
+            t = _REAL_DT(2026, 10, 30, 10, 35, 3, tzinfo=_tu.ET)      # r245: the CONT fire minute
             return t.astimezone(tz) if tz is not None else t.replace(tzinfo=None)
     _tu.datetime = _Pinned
     import pandas  # noqa: F401,E402
@@ -111,28 +119,22 @@ def _ms(d, h, m):
     return int(datetime(d.year, d.month, d.day, h, m, tzinfo=ET).timestamp() * 1000)
 
 
-def _committed_tape():
-    """v5.1 (r72) - 1m RTH rows for CVX and QQQ that pass PARK.5's commitment gate (see _feed)."""
-    from datetime import timedelta
+def _cont_tape():
+    """v5.7 (r245) - 1m RTH rows for a CONT day: CVX 09:30-10:30 rising 234.07 -> 235.57 (+0.641%), the rest-break
+    10:31 (a new high: reset), 10:32 / 10:33 (rests), 10:34 (close 235.75 above the high 235.70: the trigger); QQQ, the
+    partner, 700.00 -> 702.10 (+0.30%); one prior-session 15:59 bar each (CVX 231.45, QQQ 699.00)."""
     out = []
-
-    def day_rows(sym, d, o, c1030, c1100, vol):
-        px = [o + (c1030 - o) * i / 60.0 if i <= 60 else c1030 + (c1100 - c1030) * (i - 60) / 30.0 if i <= 90
-              else c1100 for i in range(390)]
-        for i in range(390):
-            a, b = (px[i - 1] if i else o), px[i]
-            out.append((sym, "1m", _ms(d, 9 + (30 + i) // 60, (30 + i) % 60), a, max(a, b) + 0.01,
-                        min(a, b) - 0.01, b, vol))
-    prev, x = [], DAY
-    while len(prev) < 6:
-        x -= timedelta(days=1)
-        if x.weekday() < 5:
-            prev.append(x)
-    for sym, (o, c1030, c1100, pc) in (("CVX", (234.07, 235.57, 235.33, 231.45)),
-                                        ("QQQ", (700.0, 702.1, 702.0, 699.0))):
-        day_rows(sym, DAY, o, c1030, c1100, 2000.0)
-        for d in prev:
-            day_rows(sym, d, pc, pc, pc, 1000.0)
+    for sym, o, c in (("CVX", 234.07, 235.57), ("QQQ", 700.0, 702.1)):
+        for i in range(61):
+            a = o + (c - o) * max(0, i - 1) / 60.0
+            b = o + (c - o) * i / 60.0
+            out.append((sym, "1m", _ms(DAY, 9 + (30 + i) // 60, (30 + i) % 60), a, max(a, b) + 0.01,
+                        min(a, b) - 0.01, b, 2000.0))
+    for hm, (h, l, c) in (("10:31", (235.70, 235.50, 235.65)), ("10:32", (235.60, 235.00, 235.10)),
+                          ("10:33", (235.20, 234.90, 235.00)), ("10:34", (235.90, 235.10, 235.75))):
+        out.append(("CVX", "1m", _ms(DAY, int(hm[:2]), int(hm[3:])), c, h, l, c, 2000.0))
+    out.append(("CVX", "1m", _ms(PREV, 15, 59), 231.5, 231.5, 231.4, 231.45, 1000.0))
+    out.append(("QQQ", "1m", _ms(PREV, 15, 59), 699.0, 699.0, 699.0, 699.0, 1000.0))
     return out
 
 
@@ -141,16 +143,9 @@ def _feed():
     c.execute("CREATE TABLE IF NOT EXISTS candles (symbol TEXT NOT NULL, interval TEXT NOT NULL, "
               "ts_epoch_ms INTEGER NOT NULL, open REAL, high REAL, low REAL, close REAL, volume REAL, "
               "PRIMARY KEY (symbol, interval, ts_epoch_ms))")
-    # v5.1 (PARK.5, r72): CVX is an equity, so PARK now reads the commitment gate too. A full committed tape is laid
-    # under the four fixture bars (which are written last and unchanged): CVX and QQQ, today and 6 prior sessions,
-    # both opening above yesterday's high, a clean 10:00 hour, today's first 90 minutes at 2x the prior median, QQQ
-    # +0.30% the same way. Nothing here is about the gate - check_park_commit tests it; M1-M8 test the mark.
-    c.executemany("INSERT OR REPLACE INTO candles VALUES (?,?,?,?,?,?,?,?)", _committed_tape())
-    rows = [(SYM, "1m", _ms(DAY, 9, 30), 234.07, 234.2, 233.9, 234.1, 2000.0),
-            (SYM, "1m", _ms(DAY, 10, 30), 235.5, 235.6, 235.4, 235.57, 2000.0),
-            (SYM, "1m", _ms(DAY, 11, 0), 235.3, 235.4, 235.2, 235.33, 2000.0),
-            (SYM, "1m", _ms(PREV, 15, 59), 231.5, 231.5, 231.4, 231.45, 1000.0)]
-    c.executemany("INSERT OR REPLACE INTO candles VALUES (?,?,?,?,?,?,?,?)", rows)
+    # v5.7 (r245): the CONT tape (the first hour, the partner, the rest-break). Nothing here is about CONT's gates -
+    # check_park_cont tests them; M1-M8 test the mark.
+    c.executemany("INSERT OR REPLACE INTO candles VALUES (?,?,?,?,?,?,?,?)", _cont_tape())
     c.commit()
     c.close()
 
@@ -183,7 +178,8 @@ def main():
     logging.getLogger("strategy.park_plan").addHandler(_Grab())
     logging.getLogger("strategy.park_plan").setLevel(logging.INFO)
 
-    sig = P.generate_signal(price_now=235.33, now_et="11:01", chain=Chain(), prior_close=None, day=DAY, symbol=SYM)
+    config.RISK_PER_TRADE_USD = 1050.0                          # r245: CONT sizes on the box's own risk
+    sig = P.generate_signal(price_now=235.33, now_et="10:35:03", chain=Chain(), prior_close=None, day=DAY, symbol=SYM)
     ep = float(getattr(sig, "entry_premium", 0) or 0) if sig is not None else None
     check("M1 the CVX 10-30 235C signal's entry_premium is the mark 1.265 rounded UP to the tick (r177), 1.27 (bid 0.97 / "
           "ask 1.56), not the ask",
@@ -196,9 +192,9 @@ def main():
         print("\nRED — no signal; the rest cannot run")
         return 1
 
-    z = RiskManager(risk_per_trade=1050.0, paper_trading=True).size_for("long_debit", premium=ep, grade="UNGRADED")
-    n = int(getattr(z, "contracts", 0) or 0)
-    check("M3 sized on the mark: floor($1,050 / 127.00) = 8 (6 on the ask)", n == 8, f"contracts={n}")
+    n = int(getattr(sig, "park_contracts", 0) or 0)            # r245: CONT's size, booked exactly by main
+    check("M3 sized (r245 CONT): round($1,050 / (ask 1.56 x 100)) = 7 on the signal (park_contracts)", n == 7,
+          f"contracts={n}")
 
     eng = EE.EntryEngine(paper_trading=True)
     px, _oid, q = eng._paper_fill_single(sig, 8)
@@ -263,13 +259,15 @@ def main():
     check("M6b LIVE with a streamer symbol and no fresh streamed row posts nothing (never the tick's quote)",
           posted == [] and r6b == (None, "", 0), f"posted {posted} ret {r6b}")
 
-    s7 = P.generate_signal(price_now=235.33, now_et="11:03", chain=Chain(), prior_close=None, day=DAY, symbol=SYM)
-    check("M7 the window ends the walk: at 11:03 PARK is dormant (no signal) - an unfilled ladder is no trade",
-          s7 is None, f"{s7}")
+    p7 = P.prepare(price_now=235.33, now_et="10:38:01", chain=Chain(), prior_close=None, day=DAY, symbol=SYM)
+    s7 = P.generate_signal(price_now=235.33, now_et="12:34:00", chain=Chain(), prior_close=None, day=DAY, symbol=SYM)
+    check("M7 the window ends the walk (r245): 181 s after the 10:34 trigger closed is skipped at not_late, 12:34 is "
+          "dormant - an unfilled ladder is no trade",
+          not p7.ready and p7.unmet == ["not_late"] and s7 is None, f"p7={p7.unmet} s7={s7}")
 
-    p8 = P.prepare(price_now=235.33, now_et="11:01", chain=Chain(bid=0.40, ask=0.45), prior_close=None, day=DAY,
+    p8 = P.prepare(price_now=235.33, now_et="10:35:03", chain=Chain(bid=0.40, ask=0.45), prior_close=None, day=DAY,
                    symbol=SYM)
-    check("M8 feasibility unchanged: ask 0.45 < PARK_MIN_ASK 0.50 is still refused at contract",
+    check("M8 feasibility: ask 0.45 under the 0.50-5.00 band is still refused at contract",
           not p8.ready and "contract" in p8.unmet, f"ready={p8.ready} unmet={p8.unmet}")
 
     if FAILED:

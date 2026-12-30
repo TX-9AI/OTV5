@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """
-tests/check_forming_bar_withheld.py  v5.0
+tests/check_forming_bar_withheld.py  v5.1
+v5.1  2026-12-30  OTV5 r245 (PARK.11 CONT) — RE-POINTED (WA section 38.4): PARK decides on the CONT bars. F1 drives the real
+      ParkPlan.prepare on a CONT morning (the first hour +1.2%, the partner SPX +0.43%, the rest-break trigger on the
+      10:34 bar): at 10:35 +0.4 / +2 / +30 s the prepared read (READY, the trigger 10:34, strike 608) is byte-identical
+      with the forming 10:35 bar absent and present (WILD), and at 10:34 the same three clocks with a WILD forming 10:34
+      bar (a close that would trigger) are NOT ready and identical with it absent. F2's schedule is the CONT reads:
+      PARK_SIGNAL_BAR_ET (10:30) and the gap filter's last W bar (09:44) close by the 10:31 window; the retired 11:00
+      spot / C8 / X1 bars are no longer PARK reads. F3 (the X1 stop_close_read, retired but kept) and F4-F6 unchanged.
 v5.0  2026-11-27  OTV5 r170 (GATE.11) — new. THE LIVE SETUPS' DECISION READERS GIVE THE SAME ANSWER WHETHER OR NOT THE
       FORMING BAR IS IN THE FRAME (the gauntlet class P1 gx_closed_bar_edges, ~/reviews/otvpro/GAUNTLET.md Appendix A:
       TEST r3 "a wick that touched the 50 ended the ORB while the runaway never armed", TEST r5 "a bar trading wholly
@@ -173,48 +180,61 @@ def main():
 
     has_x1 = hasattr(PP, "stop_close_read") and hasattr(PP, "STOP_ATR_BARS")
 
-    # ── F1 PARK prepare, forming 11:01 absent / present ────────────────────────────────────────────────────────────
+    # ── F1 PARK prepare (r245 CONT), the forming bar absent / present ──────────────────────────────────────────────
     D1, P1 = date(2026, 11, 20), date(2026, 11, 19)
-    morning = park_morning()
+    morning = [b for b in park_morning() if b[0] <= "10:30"] + [
+        ("10:31", 607.2, 607.7, 607.0, 607.65),        # a new-high close: resets
+        ("10:32", 607.6, 607.6, 607.2, 607.4),         # rest
+        ("10:33", 607.4, 607.5, 607.1, 607.3),         # rest
+        ("10:34", 607.3, 608.2, 607.5, 608.0)]         # closes above the high 607.70 after two rests: THE TRIGGER
+    partner = [(_hm(570 + i), 7000.0, 7001.0, 6999.0, 7000.0 + i * 0.5) for i in range(61)]
 
-    def park_read(dt, forming):
-        feed_write("QQQ", D1, morning, prev=(P1, 598.0))
+    def park_read(dt, forming, upto="10:34"):
+        feed_write("QQQ", D1, [b for b in morning if b[0] <= upto], prev=(P1, 598.0))
+        feed_write("SPX", D1, partner, prev=(P1, 7000.0))
         if forming:
-            feed_write("QQQ", D1, [("11:01",) + WILD], clear=False)
+            feed_write("QQQ", D1, [(forming,) + WILD], clear=False)
         pin(dt)
         try:
-            prep = Park().prepare(price_now=607.3, now_et=dt.strftime("%H:%M"), chain=_Chain(D1), prior_close=598.0,
-                                  day=D1, symbol="QQQ")
+            prep = Park().prepare(price_now=607.3, now_et=dt.strftime("%H:%M:%S"), chain=_Chain(D1),
+                                  prior_close=598.0, day=D1, symbol="QQQ")
         finally:
             unpin()
-        st = getattr(prep, "stop", None) or {}
         return {"ready": prep.ready, "direction": prep.direction, "side": prep.side,
                 "move": round(prep.move_pct, 9) if prep.move_pct is not None else None,
                 "gap": prep.gap, "spot": prep.spot, "conditions": prep.conditions, "unmet": prep.unmet,
                 "strike": getattr(prep.contract, "strike", None), "premium": prep.premium,
-                "stop": {k: st.get(k) for k in ("level", "atr5", "c1100", "n1m", "n5m")}}
+                "trigger": getattr(prep, "trigger", None), "contracts": getattr(prep, "contracts", None)}
 
-    base = park_read(datetime(2026, 11, 20, 11, 1, 5, tzinfo=ET), False)
+    base = park_read(datetime(2026, 11, 20, 10, 35, 5, tzinfo=ET), False)
+    base0 = park_read(datetime(2026, 11, 20, 10, 34, 5, tzinfo=ET), False, upto="10:33")
     diffs = []
     for off in OFFSETS:
-        dt = datetime(2026, 11, 20, 11, 1, tzinfo=ET) + timedelta(seconds=off)
-        for forming in (False, True):
-            got = park_read(dt, forming)
-            if dg(got) != dg(base):
-                diffs.append(f"+{off}s forming={forming}: {got} vs {base}")
-    check("F1 PARK prepare at 11:01 reads the same with the forming 11:01 bar absent or present (3 clocks)",
-          base["ready"] and base["direction"] == "long" and not diffs,
-          f"ready={base['ready']} dir={base['direction']} unmet={base['unmet']}; " + "; ".join(diffs[:2]))
+        dt = datetime(2026, 11, 20, 10, 35, tzinfo=ET) + timedelta(seconds=off)
+        ref = park_read(dt, None)                      # the same clock without the forming bar (late_s moves)
+        got = park_read(dt, "10:35")
+        if not ref["ready"] or dg(got) != dg(ref):
+            diffs.append(f"10:35+{off}s: {got} vs {ref}")
+        dt0 = datetime(2026, 11, 20, 10, 34, tzinfo=ET) + timedelta(seconds=off)
+        for forming in (None, "10:34"):
+            got = park_read(dt0, forming, upto="10:33")
+            if dg(got) != dg(base0):
+                diffs.append(f"10:34+{off}s forming={forming}: {got} vs {base0}")
+    check("F1 PARK (CONT) prepare reads the same with the forming bar absent or present (3 clocks): READY on the 10:34 "
+          "trigger at 10:35, never on a forming 10:34",
+          (base["ready"] and base["direction"] == "long" and base["trigger"] == "10:34" and base["strike"] == 608.0
+           and not base0["ready"] and not diffs),
+          f"ready={base['ready']} dir={base['direction']} trig={base['trigger']} strike={base['strike']} "
+          f"unmet={base['unmet']} ready0={base0['ready']}; " + "; ".join(diffs[:2]))
 
     # ── F2 PARK's bar schedule closes before the window opens ──────────────────────────────────────────────────────
     w0 = tuple(config.ENTRY_WINDOWS["PARK"][0])
-    reads = {"PARK_SIGNAL_BAR_ET": tuple(config.PARK_SIGNAL_BAR_ET), "PARK_SPOT_BAR_ET": tuple(config.PARK_SPOT_BAR_ET),
-             "C8_CLOSE_BAR": tuple(int(x) for x in PP.C8_CLOSE_BAR.split(":"))}
-    if has_x1:
-        reads["STOP_ATR_BARS end"] = tuple(int(x) for x in PP.STOP_ATR_BARS[1].split(":"))
+    reads = {"PARK_SIGNAL_BAR_ET": tuple(config.PARK_SIGNAL_BAR_ET),
+             "PARK_GAP_W_ET end": tuple(config.PARK_GAP_W_ET[1])}
     late = [f"{k} {v[0]:02d}:{v[1]:02d} closes {_hm(v[0] * 60 + v[1] + 1)} > window {w0[0]:02d}:{w0[1]:02d}"
             for k, v in reads.items() if v[0] * 60 + v[1] + 1 > w0[0] * 60 + w0[1]]
-    check("F2 every 1m bar PARK decides on has closed when its entry window opens", not late, "; ".join(late))
+    check("F2 every fixed 1m bar PARK (CONT) decides on has closed when its entry window opens (the rest-break reads "
+          "only closed bars: F1)", not late, "; ".join(late))
 
     # ── F3 PARK X1 stop: the completed close, never the forming minute ─────────────────────────────────────────────
     if has_x1:

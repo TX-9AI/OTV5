@@ -9,124 +9,124 @@ Unit `Environment=` lines set these; NEVER print a unit's Environment block to r
 
 | variable | default(s) as written | read at |
 |---|---|---|
-| `OT_ADOPTED_STOP_PCT` | <expr> | `config.py:1576` |
+| `OT_ADOPTED_STOP_PCT` | <expr> | `config.py:1607` |
 | `OT_AGENT_STATUS` | (required), (set here), <expr> | `tests/check_claude_boot.py:132`, `tests/check_claude_boot.py:235`, `tests/check_claude_boot.py:765`, `utils/agent_status.py:52` |
 | `OT_ALERT_SPOOL` | '', (set here) | `notifications/telegram_sender.py:87`, `tests/check_telegram_queue.py:84` |
 | `OT_BLIND_REFUSE` | 'False' | `data/market_data.py:163` |
 | `OT_BLIND_SECONDS` | '45' | `utils/blindness_latch.py:50` |
 | `OT_BLIND_TICKS` | '3' | `utils/blindness_latch.py:47` |
-| `OT_BOS_MIN_DIST_ATR` | '0.35' | `config.py:2667` |
-| `OT_BOT_NAME` | 'OptionsTrader' | `config.py:2590` |
-| `OT_BOT_UNIT` | 'optionsbot', (set here) | `tests/check_foreign_symbol_board.py:87`, `tools/run_with_bot_env.py:55`, `utils/instrument.py:28` |
-| `OT_BREAKOUT_BUDGET_USD` | (presence), (set here), <expr> | `config.py:1295`, `config.py:1297`, `config.py:1468`, `tests/check_scaling_toggle.py:93` |
-| `OT_BRK_DFLOOR` | '' | `config.py:1102` |
-| `OT_BRK_REARM` | '' | `config.py:941` |
-| `OT_BRK_REFIRE` | '', (set here) | `config.py:956`, `tests/check_breakout_new_extreme.py:110` |
-| `OT_BRK_RESEARCH_UNTIL` | '2026-10-30', (set here) | `config.py:1433`, `tests/check_breakout_new_extreme.py:108`, `tests/check_breakout_rearm.py:73`, `tests/check_brk_stop5m.py:56`, `tests/check_last_closed_bar.py:46` |
-| `OT_BRK_STOP5M` | '' | `config.py:914` |
-| `OT_BROKER_RECONCILE` | '' | `config.py:1585` |
-| `OT_BROKER_RECONCILE_INTERVAL_MIN` | '10' | `config.py:1594` |
+| `OT_BOS_MIN_DIST_ATR` | '0.35' | `config.py:2698` |
+| `OT_BOT_NAME` | 'OptionsTrader' | `config.py:2621` |
+| `OT_BOT_UNIT` | 'optionsbot', (set here) | `tests/check_foreign_symbol_board.py:90`, `tools/run_with_bot_env.py:55`, `utils/instrument.py:28` |
+| `OT_BREAKOUT_BUDGET_USD` | (presence), (set here), <expr> | `config.py:1326`, `config.py:1328`, `config.py:1499`, `tests/check_scaling_toggle.py:93` |
+| `OT_BRK_DFLOOR` | '' | `config.py:1133` |
+| `OT_BRK_REARM` | '' | `config.py:942` |
+| `OT_BRK_REFIRE` | '', (set here) | `config.py:957`, `tests/check_breakout_new_extreme.py:110` |
+| `OT_BRK_RESEARCH_UNTIL` | '2026-10-30', (set here) | `config.py:1464`, `tests/check_breakout_new_extreme.py:108`, `tests/check_breakout_rearm.py:73`, `tests/check_brk_stop5m.py:56`, `tests/check_last_closed_bar.py:46` |
+| `OT_BRK_STOP5M` | '' | `config.py:915` |
+| `OT_BROKER_RECONCILE` | '' | `config.py:1616` |
+| `OT_BROKER_RECONCILE_INTERVAL_MIN` | '10' | `config.py:1625` |
 | `OT_CAPTURE_CHOICE_FILE` | (none), (set here) | `notifications/pager.py:51`, `tests/check_alert_direct.py:80`, `tests/check_alert_page.py:33`, `tests/check_alert_route.py:43`, `tests/check_self_close_hold.py:61` |
-| `OT_CAUTION_SIZE` | '' | `config.py:1128` |
+| `OT_CAUTION_SIZE` | '' | `config.py:1159` |
 | `OT_CHAIN_BOOTSTRAP_S` | '30' | `data/options_chain.py:180` |
 | `OT_CHAIN_ROOT` | <expr> | `warehouse/s3_push.py:455` |
 | `OT_CHAIN_SNAPSHOT_MIN` | '5' | `analysis/chain_snapshot.py:88` |
 | `OT_CHAIN_STALE_S` | '120' | `data/options_chain.py:179` |
 | `OT_CHAIN_STRUCT_REFRESH_S` | '1800' | `data/options_chain.py:178` |
-| `OT_COMMIT_GATE` | '' | `config.py:1119` |
-| `OT_CONDOR_LONE_STOP_PCT` | '0.15' | `config.py:1926` |
-| `OT_CONDOR_MAX_QUOTE_WIDTH` | '0.25' | `config.py:2033` |
-| `OT_CONDOR_MIN_POP` | '0.70' | `config.py:2025` |
-| `OT_CONDOR_PF_ANCHOR` | '1' | `config.py:1982` |
-| `OT_CONDOR_PF_FLAT` | '0.00002' | `config.py:2006` |
-| `OT_CONDOR_PF_TF` | '1h' | `config.py:2001` |
-| `OT_CONDOR_POP_BAR_MIN` | '5' | `config.py:2136` |
-| `OT_CONDOR_RATCHET_BE` | '0.20' | `config.py:1949` |
-| `OT_CONDOR_RATCHET_LOCK_AT` | '0.40' | `config.py:1950` |
-| `OT_CONDOR_RATCHET_LOCK_PCT` | '0.20' | `config.py:1951` |
-| `OT_CONDOR_RATCHET_STANDALONE_ONLY` | '1' | `config.py:2054` |
-| `OT_CONDOR_REQUIRE_FORK` | '1' | `config.py:1983` |
-| `OT_CONDOR_TP_MIN_HOLD` | '10' | `config.py:1960` |
-| `OT_CONDOR_TP_PCT` | '0.25' | `config.py:1955` |
-| `OT_CONDOR_TRIGGER_APPROACH` | '0.65' | `config.py:1916` |
-| `OT_CONT_BREAKOUT_DIRECTION` | '1' | `config.py:2277` |
-| `OT_CONT_BREAKOUT_MIN_ADX` | <expr> | `config.py:2279` |
-| `OT_CONT_CONFIRM_TOL_ATR` | '0.40' | `config.py:2712` |
-| `OT_CONT_EXT_ATR` | '2.0' | `config.py:2644` |
-| `OT_CONT_HANDOFF_IN_COMPRESSION` | '0' | `config.py:1863` |
-| `OT_CONT_INSURANCE` | '1' | `config.py:2274` |
-| `OT_CONT_MIN_GAIN` | '0.15' | `config.py:2645` |
-| `OT_CONT_REQUIRE_CONFIRM` | '1' | `config.py:2656` |
-| `OT_CONT_STOP_PCT` | '0.15' | `config.py:2643` |
-| `OT_CONT_TRAIL_LOCK` | '0.85' | `config.py:2646` |
-| `OT_COUNTERFACTUAL_DIR` | (none), (required), (set here) | `analysis/commitment.py:70`, `execution/fill_observers.py:86`, `main.py:5863`, `strategy/breakout_plan.py:546`, `strategy/breakout_plan.py:568`, `strategy/breakout_plan.py:599`, `strategy/liquidity_hunt.py:237`, `strategy/ogap_plan.py:235`, `strategy/park_shadow.py:74`, `strategy/runaway_depth.py:48`, `tests/check_breakout_new_extreme.py:109`, `tests/check_breakout_new_extreme.py:329`, `tests/check_breakout_rearm.py:215`, `tests/check_brk_delta_floor.py:42`, `tests/check_brk_noprog.py:47`, `tests/check_brk_stop5m.py:55`, `tests/check_brk_stop5m.py:235`, `tests/check_cap_all.py:41`, `tests/check_commitment.py:57`, `tests/check_commitment.py:159`, `tests/check_fade_1545_record.py:48`, `tests/check_fade_1545_record.py:465`, `tests/check_fade_1545_record.py:471`, `tests/check_fade_l121_features.py:42`, `tests/check_fizzle_fallbacks.py:139`, `tests/check_hunt_no_dormant_guard.py:212`, `tests/check_hunt_stop5m.py:132`, `tests/check_liquidity_hunt.py:162`, `tests/check_lock_mark.py:47`, `tests/check_no_vix_gate.py:51`, `tests/check_ogap.py:67`, `tests/check_ogap_mark.py:53`, `tests/check_overnight_record.py:37`, `tests/check_overnight_record.py:174`, `tests/check_overnight_record.py:175`, `tests/check_overnight_record.py:182`, `tests/check_park.py:99`, `tests/check_park_shadow.py:59`, `tests/check_park_shadow.py:443`, `tests/check_park_shadow.py:452`, `tests/check_runaway_depth.py:41`, `tests/check_runaway_depth.py:238`, `tests/check_runaway_depth.py:239`, `tests/check_runaway_depth.py:245`, `tests/check_runaway_no_pin.py:46`, `tests/check_runaway_plan.py:417`, `tests/check_runaway_structure.py:171`, `utils/fade_record.py:105`, `utils/overnight_record.py:45` |
-| `OT_DAILY_LOSS_LIMIT` | (none), (set here), <expr> | `config.py:1474`, `risk/risk_manager.py:367`, `tests/check_cap_counterfactual.py:51`, `tests/check_cap_page_once.py:71`, `tests/check_loss_cap_rearm.py:75` |
-| `OT_DEBIT_BLOCK_ACTIVE` | '1' | `config.py:1693` |
-| `OT_DECAY_STOP` | '1', (set here) | `config.py:1158`, `tests/check_brk_spec_1029.py:76`, `tests/check_lock_mark.py:131`, `tests/check_lock_mark.py:131`, `tests/check_park.py:101`, `tests/check_park_official_close.py:38`, `tests/check_shadow_rules.py:58`, `tests/check_trail_restart.py:61` |
-| `OT_DECAY_STOP_ARM` | '0.05' | `config.py:1160` |
-| `OT_DECAY_STOP_EXEMPT` | (none) | `config.py:1166` |
-| `OT_DECAY_STOP_X` | '0.30' | `config.py:1159` |
-| `OT_DELTA_PAR` | '0.98' | `config.py:2123` |
-| `OT_DEPLOY_CAP_MULT` | '2.0' | `config.py:1569` |
-| `OT_DERIVED_DB` | '', (none), (required), (set here), <expr> | `tests/check_armed_fill_record.py:71`, `tests/check_armed_fill_record.py:90`, `tests/check_breakout_new_extreme.py:106`, `tests/check_brk_cash_index.py:43`, `tests/check_brk_delta_floor.py:37`, `tests/check_brk_noprog.py:42`, `tests/check_brk_stop5m.py:53`, `tests/check_brk_strike_inside.py:41`, `tests/check_brk_zero_risk.py:37`, `tests/check_cap_all.py:37`, `tests/check_cap_page_once.py:67`, `tests/check_derived_layer.py:62`, `tests/check_derived_layer.py:119`, `tests/check_derived_layer.py:243`, `tests/check_engine_status.py:51`, `tests/check_expiry_settlement.py:58`, `tests/check_indicator_votes.py:75`, `tests/check_lock_mark.py:42`, `tests/check_loss_cap_rearm.py:71`, `tests/check_no_vix_gate.py:47`, `tests/check_no_zero_price.py:58`, `tests/check_ogap.py:62`, `tests/check_park.py:93`, `tests/check_plan_observe.py:46`, `tests/check_predict_db.py:75`, `tests/check_predict_db.py:76`, `tests/check_predict_log.py:116`, `tests/check_predict_log.py:117`, `tests/check_predict_log.py:411`, `tests/check_predict_log.py:430`, `tests/check_preempt_lock.py:55`, `tests/check_preempt_record.py:225`, `tests/check_surface_columns.py:112`, `tests/stop_spread_report.py:74`, `tools/manifold_health.py:491`, `tools/open_scan.py:281`, `tools/plan_board.py:39`, `tools/shadow_rule_status.py:55`, `warehouse/retention_purge.py:1257` |
+| `OT_COMMIT_GATE` | '' | `config.py:1150` |
+| `OT_CONDOR_LONE_STOP_PCT` | '0.15' | `config.py:1957` |
+| `OT_CONDOR_MAX_QUOTE_WIDTH` | '0.25' | `config.py:2064` |
+| `OT_CONDOR_MIN_POP` | '0.70' | `config.py:2056` |
+| `OT_CONDOR_PF_ANCHOR` | '1' | `config.py:2013` |
+| `OT_CONDOR_PF_FLAT` | '0.00002' | `config.py:2037` |
+| `OT_CONDOR_PF_TF` | '1h' | `config.py:2032` |
+| `OT_CONDOR_POP_BAR_MIN` | '5' | `config.py:2167` |
+| `OT_CONDOR_RATCHET_BE` | '0.20' | `config.py:1980` |
+| `OT_CONDOR_RATCHET_LOCK_AT` | '0.40' | `config.py:1981` |
+| `OT_CONDOR_RATCHET_LOCK_PCT` | '0.20' | `config.py:1982` |
+| `OT_CONDOR_RATCHET_STANDALONE_ONLY` | '1' | `config.py:2085` |
+| `OT_CONDOR_REQUIRE_FORK` | '1' | `config.py:2014` |
+| `OT_CONDOR_TP_MIN_HOLD` | '10' | `config.py:1991` |
+| `OT_CONDOR_TP_PCT` | '0.25' | `config.py:1986` |
+| `OT_CONDOR_TRIGGER_APPROACH` | '0.65' | `config.py:1947` |
+| `OT_CONT_BREAKOUT_DIRECTION` | '1' | `config.py:2308` |
+| `OT_CONT_BREAKOUT_MIN_ADX` | <expr> | `config.py:2310` |
+| `OT_CONT_CONFIRM_TOL_ATR` | '0.40' | `config.py:2743` |
+| `OT_CONT_EXT_ATR` | '2.0' | `config.py:2675` |
+| `OT_CONT_HANDOFF_IN_COMPRESSION` | '0' | `config.py:1894` |
+| `OT_CONT_INSURANCE` | '1' | `config.py:2305` |
+| `OT_CONT_MIN_GAIN` | '0.15' | `config.py:2676` |
+| `OT_CONT_REQUIRE_CONFIRM` | '1' | `config.py:2687` |
+| `OT_CONT_STOP_PCT` | '0.15' | `config.py:2674` |
+| `OT_CONT_TRAIL_LOCK` | '0.85' | `config.py:2677` |
+| `OT_COUNTERFACTUAL_DIR` | (none), (required), (set here) | `analysis/commitment.py:70`, `execution/fill_observers.py:86`, `main.py:5871`, `strategy/breakout_plan.py:546`, `strategy/breakout_plan.py:568`, `strategy/breakout_plan.py:599`, `strategy/liquidity_hunt.py:237`, `strategy/ogap_plan.py:235`, `strategy/park_shadow.py:74`, `strategy/runaway_depth.py:48`, `tests/check_breakout_new_extreme.py:109`, `tests/check_breakout_new_extreme.py:329`, `tests/check_breakout_rearm.py:215`, `tests/check_brk_delta_floor.py:42`, `tests/check_brk_noprog.py:47`, `tests/check_brk_stop5m.py:55`, `tests/check_brk_stop5m.py:235`, `tests/check_cap_all.py:41`, `tests/check_commitment.py:57`, `tests/check_commitment.py:159`, `tests/check_fade_1545_record.py:48`, `tests/check_fade_1545_record.py:465`, `tests/check_fade_1545_record.py:471`, `tests/check_fade_l121_features.py:42`, `tests/check_fizzle_fallbacks.py:139`, `tests/check_hunt_no_dormant_guard.py:212`, `tests/check_hunt_stop5m.py:132`, `tests/check_liquidity_hunt.py:162`, `tests/check_lock_mark.py:52`, `tests/check_no_vix_gate.py:51`, `tests/check_ogap.py:67`, `tests/check_ogap_mark.py:53`, `tests/check_overnight_record.py:37`, `tests/check_overnight_record.py:174`, `tests/check_overnight_record.py:175`, `tests/check_overnight_record.py:182`, `tests/check_park.py:111`, `tests/check_park_shadow.py:69`, `tests/check_park_shadow.py:456`, `tests/check_park_shadow.py:465`, `tests/check_runaway_depth.py:41`, `tests/check_runaway_depth.py:238`, `tests/check_runaway_depth.py:239`, `tests/check_runaway_depth.py:245`, `tests/check_runaway_no_pin.py:49`, `tests/check_runaway_plan.py:417`, `tests/check_runaway_structure.py:171`, `utils/fade_record.py:105`, `utils/overnight_record.py:45` |
+| `OT_DAILY_LOSS_LIMIT` | (none), (set here), <expr> | `config.py:1505`, `risk/risk_manager.py:367`, `tests/check_cap_counterfactual.py:51`, `tests/check_cap_page_once.py:71`, `tests/check_loss_cap_rearm.py:75` |
+| `OT_DEBIT_BLOCK_ACTIVE` | '1' | `config.py:1724` |
+| `OT_DECAY_STOP` | '1', (set here) | `config.py:1189`, `tests/check_brk_spec_1029.py:76`, `tests/check_lock_mark.py:140`, `tests/check_lock_mark.py:140`, `tests/check_park.py:113`, `tests/check_park_cont.py:67`, `tests/check_park_official_close.py:46`, `tests/check_shadow_rules.py:65`, `tests/check_trail_restart.py:61` |
+| `OT_DECAY_STOP_ARM` | '0.05' | `config.py:1191` |
+| `OT_DECAY_STOP_EXEMPT` | (none) | `config.py:1197` |
+| `OT_DECAY_STOP_X` | '0.30' | `config.py:1190` |
+| `OT_DELTA_PAR` | '0.98' | `config.py:2154` |
+| `OT_DEPLOY_CAP_MULT` | '2.0' | `config.py:1600` |
+| `OT_DERIVED_DB` | '', (none), (required), (set here), <expr> | `tests/check_armed_fill_record.py:71`, `tests/check_armed_fill_record.py:90`, `tests/check_breakout_new_extreme.py:106`, `tests/check_brk_cash_index.py:43`, `tests/check_brk_delta_floor.py:37`, `tests/check_brk_noprog.py:42`, `tests/check_brk_stop5m.py:53`, `tests/check_brk_strike_inside.py:41`, `tests/check_brk_zero_risk.py:37`, `tests/check_cap_all.py:37`, `tests/check_cap_page_once.py:67`, `tests/check_derived_layer.py:62`, `tests/check_derived_layer.py:119`, `tests/check_derived_layer.py:243`, `tests/check_engine_status.py:51`, `tests/check_expiry_settlement.py:58`, `tests/check_indicator_votes.py:75`, `tests/check_lock_mark.py:47`, `tests/check_loss_cap_rearm.py:71`, `tests/check_no_vix_gate.py:47`, `tests/check_no_zero_price.py:58`, `tests/check_ogap.py:62`, `tests/check_park.py:105`, `tests/check_plan_observe.py:46`, `tests/check_predict_db.py:75`, `tests/check_predict_db.py:76`, `tests/check_predict_log.py:116`, `tests/check_predict_log.py:117`, `tests/check_predict_log.py:411`, `tests/check_predict_log.py:430`, `tests/check_preempt_lock.py:55`, `tests/check_preempt_record.py:232`, `tests/check_surface_columns.py:112`, `tests/stop_spread_report.py:74`, `tools/manifold_health.py:495`, `tools/open_scan.py:281`, `tools/plan_board.py:39`, `tools/shadow_rule_status.py:55`, `warehouse/retention_purge.py:1257` |
 | `OT_DISK_CHECK_S` | '300' | `data/disk_watch.py:122` |
 | `OT_DISK_DRILL_FLAG` | (set here), <expr> | `data/disk_watch.py:140`, `tests/check_alert_page.py:36` |
 | `OT_DISK_PCT` | '92' | `data/disk_watch.py:121` |
 | `OT_DISK_WALK_S` | '20' | `data/disk_watch.py:127` |
-| `OT_DXFEED_SYMBOL` | '', (set here) | `data/candle_feed.py:1679`, `tests/check_park_commit.py:393`, `tests/check_park_commit.py:417` |
-| `OT_DXFEED_VIX` | 'VIX' | `data/candle_feed.py:1641` |
-| `OT_ENTRY_LADDER` | '0' | `config.py:1193` |
-| `OT_ENTRY_LADDER_STEP_SEC` | '15' | `config.py:1192` |
-| `OT_ENTRY_OPEN_ET` | '9,35' | `config.py:1683` |
-| `OT_EXT_1H` | '1' | `data/candle_feed.py:1667` |
-| `OT_EXT_INTERVAL` | '1h' | `data/candle_feed.py:1665` |
-| `OT_FEED_DB` | '', (none), (required), (set here) | `data/candle_feed.py:563`, `data/candle_feed.py:3767`, `tests/check_armed_iv_term.py:49`, `tests/check_armed_iv_term.py:124`, `tests/check_armed_matrix.py:74`, `tests/check_armed_matrix.py:149`, `tests/check_blind_open_reset.py:64`, `tests/check_breakout_new_extreme.py:107`, `tests/check_breakout_new_extreme.py:154`, `tests/check_breakout_new_extreme.py:186`, `tests/check_breakout_new_extreme.py:310`, `tests/check_breakout_new_extreme.py:311`, `tests/check_breakout_new_extreme.py:317`, `tests/check_breakout_new_extreme.py:465`, `tests/check_breakout_new_extreme.py:466`, `tests/check_breakout_new_extreme.py:472`, `tests/check_breakout_new_extreme.py:557`, `tests/check_breakout_new_extreme.py:558`, `tests/check_breakout_new_extreme.py:562`, `tests/check_breakout_rearm.py:117`, `tests/check_breakout_rearm.py:135`, `tests/check_breakout_rearm.py:296`, `tests/check_breakout_rearm.py:298`, `tests/check_breakout_rearm.py:305`, `tests/check_brk_cash_index.py:44`, `tests/check_brk_cash_index.py:82`, `tests/check_brk_delta_floor.py:38`, `tests/check_brk_noprog.py:43`, `tests/check_brk_spec_1029.py:142`, `tests/check_brk_stop5m.py:54`, `tests/check_brk_stop5m.py:91`, `tests/check_brk_stop5m.py:125`, `tests/check_brk_stop5m.py:217`, `tests/check_brk_stop5m.py:218`, `tests/check_brk_stop5m.py:226`, `tests/check_brk_strike_inside.py:42`, `tests/check_brk_strike_inside.py:73`, `tests/check_brk_zero_risk.py:38`, `tests/check_brk_zero_risk.py:94`, `tests/check_cap_all.py:38`, `tests/check_commitment.py:166`, `tests/check_entry_ask_cap.py:509`, `tests/check_entry_ask_cap.py:546`, `tests/check_entry_ask_cap.py:563`, `tests/check_entry_fresh_rung1.py:121`, `tests/check_entry_ladder_5s.py:121`, `tests/check_entry_timing.py:136`, `tests/check_exit_correctness.py:76`, `tests/check_fade_1545_record.py:47`, `tests/check_fade_l121_features.py:41`, `tests/check_feed_fractional_size.py:39`, `tests/check_feed_fractional_size.py:131`, `tests/check_feed_fractional_size.py:140`, `tests/check_feed_node_rest.py:55`, `tests/check_feed_node_rest.py:276`, `tests/check_feed_session_release.py:95`, `tests/check_feed_session_release.py:378`, `tests/check_feed_session_release.py:928`, `tests/check_floor_watch.py:71`, `tests/check_fork_closed_bars.py:40`, `tests/check_fork_invalidation.py:44`, `tests/check_hunt_stop5m.py:92`, `tests/check_hunt_stop5m.py:182`, `tests/check_hunt_stop5m.py:183`, `tests/check_hunt_stop5m.py:187`, `tests/check_hunt_stop5m.py:250`, `tests/check_last_closed_bar.py:87`, `tests/check_level_engine_book.py:145`, `tests/check_level_engine_book.py:256`, `tests/check_level_engine_book.py:301`, `tests/check_level_engine_book.py:328`, `tests/check_level_flip.py:317`, `tests/check_level_flip.py:402`, `tests/check_lock_mark.py:43`, `tests/check_mark_rapid.py:165`, `tests/check_no_parc.py:80`, `tests/check_no_vix_gate.py:48`, `tests/check_ogap.py:63`, `tests/check_orb_range_quiet.py:35`, `tests/check_overnight_record.py:36`, `tests/check_park.py:95`, `tests/check_park_c8.py:51`, `tests/check_park_commit.py:93`, `tests/check_park_entry_mark.py:77`, `tests/check_park_half_day_prior.py:142`, `tests/check_park_official_close.py:37`, `tests/check_park_shadow.py:60`, `tests/check_plan_observe.py:47`, `tests/check_predict_log.py:115`, `tests/check_predict_log.py:117`, `tests/check_preempt_record.py:225`, `tests/check_preempt_record.py:471`, `tests/check_preempt_record.py:635`, `tests/check_preempt_record.py:1286`, `tests/check_rails_book.py:63`, `tests/check_shadow_rules.py:57`, `tests/check_shadow_rules.py:139`, `tests/check_shadow_rules.py:141`, `tests/check_sight_needs_read.py:51`, `tests/check_sma50_mtf.py:134`, `tests/check_sma50_mtf.py:190`, `tests/check_sma50_record.py:63`, `tests/check_spxw_settle.py:42`, `tests/check_spxw_settle.py:46`, `tests/check_tick_read_times.py:187`, `tools/agent_verdict.py:46`, `tools/backfill_sma50.py:87`, `tools/feed_capabilities.py:64`, `tools/probe_aux_streams.py:67` |
+| `OT_DXFEED_SYMBOL` | '', (set here) | `data/candle_feed.py:1700`, `tests/check_park_commit.py:437`, `tests/check_park_commit.py:464` |
+| `OT_DXFEED_VIX` | 'VIX' | `data/candle_feed.py:1648` |
+| `OT_ENTRY_LADDER` | '0' | `config.py:1224` |
+| `OT_ENTRY_LADDER_STEP_SEC` | '15' | `config.py:1223` |
+| `OT_ENTRY_OPEN_ET` | '9,35' | `config.py:1714` |
+| `OT_EXT_1H` | '1' | `data/candle_feed.py:1688` |
+| `OT_EXT_INTERVAL` | '1h' | `data/candle_feed.py:1686` |
+| `OT_FEED_DB` | '', (none), (required), (set here) | `data/candle_feed.py:570`, `data/candle_feed.py:3789`, `tests/check_armed_iv_term.py:49`, `tests/check_armed_iv_term.py:124`, `tests/check_armed_matrix.py:74`, `tests/check_armed_matrix.py:149`, `tests/check_blind_open_reset.py:64`, `tests/check_breakout_new_extreme.py:107`, `tests/check_breakout_new_extreme.py:154`, `tests/check_breakout_new_extreme.py:186`, `tests/check_breakout_new_extreme.py:310`, `tests/check_breakout_new_extreme.py:311`, `tests/check_breakout_new_extreme.py:317`, `tests/check_breakout_new_extreme.py:465`, `tests/check_breakout_new_extreme.py:466`, `tests/check_breakout_new_extreme.py:472`, `tests/check_breakout_new_extreme.py:557`, `tests/check_breakout_new_extreme.py:558`, `tests/check_breakout_new_extreme.py:562`, `tests/check_breakout_rearm.py:117`, `tests/check_breakout_rearm.py:135`, `tests/check_breakout_rearm.py:296`, `tests/check_breakout_rearm.py:298`, `tests/check_breakout_rearm.py:305`, `tests/check_brk_cash_index.py:44`, `tests/check_brk_cash_index.py:82`, `tests/check_brk_delta_floor.py:38`, `tests/check_brk_noprog.py:43`, `tests/check_brk_spec_1029.py:142`, `tests/check_brk_stop5m.py:54`, `tests/check_brk_stop5m.py:91`, `tests/check_brk_stop5m.py:125`, `tests/check_brk_stop5m.py:217`, `tests/check_brk_stop5m.py:218`, `tests/check_brk_stop5m.py:226`, `tests/check_brk_strike_inside.py:42`, `tests/check_brk_strike_inside.py:73`, `tests/check_brk_zero_risk.py:38`, `tests/check_brk_zero_risk.py:94`, `tests/check_cap_all.py:38`, `tests/check_commitment.py:166`, `tests/check_entry_ask_cap.py:509`, `tests/check_entry_ask_cap.py:546`, `tests/check_entry_ask_cap.py:563`, `tests/check_entry_fresh_rung1.py:121`, `tests/check_entry_ladder_5s.py:121`, `tests/check_entry_timing.py:136`, `tests/check_exit_correctness.py:76`, `tests/check_fade_1545_record.py:47`, `tests/check_fade_l121_features.py:41`, `tests/check_feed_fractional_size.py:39`, `tests/check_feed_fractional_size.py:131`, `tests/check_feed_fractional_size.py:140`, `tests/check_feed_node_rest.py:55`, `tests/check_feed_node_rest.py:276`, `tests/check_feed_session_release.py:95`, `tests/check_feed_session_release.py:378`, `tests/check_feed_session_release.py:928`, `tests/check_floor_watch.py:71`, `tests/check_fork_closed_bars.py:40`, `tests/check_fork_invalidation.py:44`, `tests/check_hunt_stop5m.py:92`, `tests/check_hunt_stop5m.py:182`, `tests/check_hunt_stop5m.py:183`, `tests/check_hunt_stop5m.py:187`, `tests/check_hunt_stop5m.py:250`, `tests/check_last_closed_bar.py:87`, `tests/check_level_engine_book.py:145`, `tests/check_level_engine_book.py:256`, `tests/check_level_engine_book.py:301`, `tests/check_level_engine_book.py:328`, `tests/check_level_flip.py:317`, `tests/check_level_flip.py:402`, `tests/check_lock_mark.py:48`, `tests/check_mark_rapid.py:165`, `tests/check_no_parc.py:88`, `tests/check_no_vix_gate.py:48`, `tests/check_ogap.py:63`, `tests/check_orb_range_quiet.py:35`, `tests/check_overnight_record.py:36`, `tests/check_park.py:107`, `tests/check_park_c8.py:60`, `tests/check_park_commit.py:108`, `tests/check_park_cont.py:68`, `tests/check_park_entry_mark.py:85`, `tests/check_park_half_day_prior.py:142`, `tests/check_park_official_close.py:45`, `tests/check_park_shadow.py:70`, `tests/check_plan_observe.py:47`, `tests/check_predict_log.py:115`, `tests/check_predict_log.py:117`, `tests/check_preempt_record.py:232`, `tests/check_preempt_record.py:478`, `tests/check_preempt_record.py:642`, `tests/check_preempt_record.py:1293`, `tests/check_rails_book.py:63`, `tests/check_shadow_rules.py:64`, `tests/check_shadow_rules.py:146`, `tests/check_shadow_rules.py:148`, `tests/check_sight_needs_read.py:51`, `tests/check_sma50_mtf.py:134`, `tests/check_sma50_mtf.py:190`, `tests/check_sma50_record.py:63`, `tests/check_spxw_settle.py:42`, `tests/check_spxw_settle.py:46`, `tests/check_tick_read_times.py:187`, `tools/agent_verdict.py:46`, `tools/backfill_sma50.py:87`, `tools/feed_capabilities.py:64`, `tools/probe_aux_streams.py:67` |
 | `OT_FEED_INTRADAY_SCOPE` | 'session' | `data/market_data.py:130` |
-| `OT_FEED_MAINT_FLAG` | (set here), <expr> | `data/candle_feed.py:627`, `tests/check_feed_node_rest.py:56`, `tests/check_feed_session_release.py:96` |
-| `OT_FEED_MODE` | 'service', (none), (set here) | `data/candle_feed.py:650`, `tests/check_feed_always_on.py:69`, `tests/check_feed_always_on.py:70`, `tests/check_feed_always_on.py:91`, `tests/check_feed_always_on.py:96`, `tests/check_feed_node_rest.py:57`, `tests/check_feed_session_release.py:97` |
+| `OT_FEED_MAINT_FLAG` | (set here), <expr> | `data/candle_feed.py:634`, `tests/check_feed_node_rest.py:56`, `tests/check_feed_session_release.py:96` |
+| `OT_FEED_MODE` | 'service', (none), (set here) | `data/candle_feed.py:657`, `tests/check_feed_always_on.py:69`, `tests/check_feed_always_on.py:70`, `tests/check_feed_always_on.py:91`, `tests/check_feed_always_on.py:96`, `tests/check_feed_node_rest.py:57`, `tests/check_feed_session_release.py:97` |
 | `OT_FEED_STALE_S` | '120' | `data/market_data.py:129` |
 | `OT_FILL_OBSERVE` | '', (set here) | `execution/fill_observers.py:82`, `tests/check_fill_observers.py:145`, `tests/check_fill_observers.py:203`, `tests/check_floor_watch.py:123`, `tests/check_floor_watch.py:152` |
 | `OT_FLOOR_WATCH` | '', (set here) | `execution/fill_observers.py:74`, `tests/check_fill_observers.py:145`, `tests/check_floor_watch.py:114`, `tests/check_floor_watch.py:123`, `tests/check_floor_watch.py:159` |
-| `OT_FVG_FLOOR_MAX_LOCK_PCT` | '0.90' | `config.py:2208` |
-| `OT_HUNT_MAX_LOSS_PCT` | (presence), <expr> | `config.py:1529`, `tests/check_attr_fidelity.py:213` |
-| `OT_HUNT_REARM` | '' | `config.py:964` |
-| `OT_HUNT_STOP5M` | '' | `config.py:927` |
-| `OT_INSTRUMENT` | '', '?', 'QQQ', 'UNKNOWN', (none), (required), (set here), <expr> | `analysis/chain_snapshot.py:85`, `analysis/signal_journal.py:127`, `config.py:803`, `data/tasty_client.py:234`, `execution/order_guard.py:343`, `execution/order_guard.py:429`, `execution/order_guard.py:615`, `main.py:5461`, `main.py:5478`, `main.py:5501`, `main.py:5626`, `main.py:6539`, `main.py:6606`, `main.py:6630`, `main.py:6682`, `main.py:6747`, `main.py:6808`, `main.py:7042`, `main.py:8227`, `main.py:8352`, `main.py:8404`, `main.py:8437`, `main.py:8623`, `notifications/alert_route.py:214`, `notifications/alert_route.py:216`, `tests/check_after_bell_close.py:47`, `tests/check_after_bell_close.py:141`, `tests/check_after_bell_close.py:143`, `tests/check_after_bell_close.py:276`, `tests/check_after_bell_close.py:279`, `tests/check_alert_route.py:266`, `tests/check_balance_continuity.py:54`, `tests/check_blind_open_reset.py:57`, `tests/check_boot_order_sweep.py:53`, `tests/check_brk_delta_floor.py:160`, `tests/check_brk_noprog.py:185`, `tests/check_brk_zero_risk.py:92`, `tests/check_broker_read_page.py:36`, `tests/check_capture_all.py:205`, `tests/check_capture_all.py:329`, `tests/check_capture_all.py:392`, `tests/check_capture_all.py:440`, `tests/check_capture_all.py:444`, `tests/check_chain_ordering.py:51`, `tests/check_clean_deploy.py:360`, `tests/check_column_readers.py:60`, `tests/check_config_menu.py:185`, `tests/check_credit_remainder.py:42`, `tests/check_data_capture.py:328`, `tests/check_data_capture.py:331`, `tests/check_data_capture.py:348`, `tests/check_dead_paths.py:65`, `tests/check_entry_fresh_rung1.py:68`, `tests/check_entry_ladder_5s.py:68`, `tests/check_entry_suspect_block.py:70`, `tests/check_entry_tick_grid.py:49`, `tests/check_entry_timing.py:76`, `tests/check_exit_latch.py:57`, `tests/check_fade_1545_record.py:49`, `tests/check_fade_1545_record.py:386`, `tests/check_fade_1545_record.py:393`, `tests/check_fade_l121_features.py:43`, `tests/check_fill_observers.py:235`, `tests/check_floor_watch.py:174`, `tests/check_foreign_symbol_board.py:88`, `tests/check_foreign_symbol_board.py:120`, `tests/check_hard_close_observe.py:33`, `tests/check_hunt_ogap_retired.py:56`, `tests/check_hunt_ogap_retired.py:59`, `tests/check_instrument_unset.py:126`, `tests/check_instrument_unset.py:133`, `tests/check_instrument_unset.py:174`, `tests/check_intraday_adopt.py:45`, `tests/check_iv_rank.py:38`, `tests/check_level_tape.py:124`, `tests/check_manifold_windows.py:96`, `tests/check_mark_rapid.py:94`, `tests/check_missed_inert.py:60`, `tests/check_not_asked_reasons.py:64`, `tests/check_ogap_all_boxes.py:305`, `tests/check_ogap_mark.py:54`, `tests/check_ogap_paper_on_live.py:88`, `tests/check_ogap_paper_on_live.py:91`, `tests/check_oneshot_lead.py:90`, `tests/check_oneshot_noquote.py:73`, `tests/check_oneshot_notes.py:37`, `tests/check_open_scan.py:122`, `tests/check_orb_range_quiet.py:33`, `tests/check_order_guard_critical.py:34`, `tests/check_order_routing.py:42`, `tests/check_overnight_record.py:38`, `tests/check_paper_cap_record.py:84`, `tests/check_paper_cap_record.py:87`, `tests/check_paper_close_watch.py:36`, `tests/check_paper_strict.py:111`, `tests/check_park.py:106`, `tests/check_park_commit.py:90`, `tests/check_park_commit.py:662`, `tests/check_park_commit.py:664`, `tests/check_park_commit.py:692`, `tests/check_park_commit.py:703`, `tests/check_park_entry_mark.py:74`, `tests/check_park_flag.py:52`, `tests/check_park_half_day_prior.py:47`, `tests/check_park_mark_cap.py:40`, `tests/check_park_paper_wall.py:116`, `tests/check_park_x1_stop.py:109`, `tests/check_plan_lifecycle.py:57`, `tests/check_plan_observe.py:49`, `tests/check_plan_prepares.py:203`, `tests/check_plan_states.py:107`, `tests/check_prime_ramp.py:66`, `tests/check_prime_ramp.py:164`, `tests/check_prime_ramp.py:165`, `tests/check_prime_ramp.py:169`, `tests/check_probe_dryrun.py:136`, `tests/check_purge_push_mark.py:54`, `tests/check_push_allowlist.py:196`, `tests/check_push_allowlist.py:217`, `tests/check_push_allowlist.py:225`, `tests/check_rebuild_1m.py:76`, `tests/check_reconcile_strict.py:116`, `tests/check_reconcile_strict.py:119`, `tests/check_reconcile_strict.py:121`, `tests/check_reconcile_strict.py:140`, `tests/check_reconcile_strict.py:150`, `tests/check_resting_entry_line.py:31`, `tests/check_runaway_depth.py:42`, `tests/check_seed_candles.py:47`, `tests/check_seed_candles.py:200`, `tests/check_seed_candles.py:208`, `tests/check_self_close_hold.py:55`, `tests/check_series_catchup.py:46`, `tests/check_sight_needs_read.py:44`, `tests/check_spy_ext_capture.py:114`, `tools/agent_verdict.py:98`, `tools/capture_all.py:241`, `tools/emergency_watchdog.py:240`, `tools/emergency_watchdog.py:325`, `tools/emergency_watchdog.py:368`, `tools/emergency_watchdog.py:375`, `tools/emergency_watchdog.py:428`, `tools/manifold_health.py:485`, `tools/probe_candle_depth.py:37`, `tools/probe_daily_candles.py:80`, `tools/probe_intraday_candles.py:122`, `tools/probe_live_mark.py:45`, `tools/probe_order_dryrun.py:96`, `utils/instrument.py:44`, `warehouse/s3_push.py:930`, `warehouse/s3_push.py:953`, `warehouse/self_close.py:133` |
-| `OT_LIVE_CLOSE_LIMIT_BUFFER` | '0.10' | `config.py:2611` |
-| `OT_LIVE_ENTRY_DEADLINE_SECONDS` | '20' | `config.py:2615` |
-| `OT_LIVE_FILL_DEADLINE_SECONDS` | '8' | `config.py:2600` |
-| `OT_LIVE_FILL_POLL_SECONDS` | '2' | `config.py:2597` |
-| `OT_LOG_FILE` | '', (none), (required), (set here) | `config.py:2585`, `tests/check_after_bell_close.py:97`, `tests/check_alert_direct.py:81`, `tests/check_alert_page.py:34`, `tests/check_alert_page.py:230`, `tests/check_alert_route.py:44`, `tests/check_balance_continuity.py:60`, `tests/check_brk_delta_floor.py:39`, `tests/check_brk_noprog.py:44`, `tests/check_broker_read_page.py:43`, `tests/check_cap_all.py:39`, `tests/check_lock_mark.py:44`, `tests/check_no_vix_gate.py:49`, `tests/check_ogap.py:64`, `tests/check_park.py:96`, `tools/shadow_rule_status.py:66` |
-| `OT_LOG_LEVEL` | 'INFO' | `config.py:2580` |
-| `OT_LONE_STOP_PCT_RISK` | '0.15' | `config.py:2343` |
-| `OT_MAX_LOSS_PCT` | '0.25' | `config.py:1491` |
+| `OT_FVG_FLOOR_MAX_LOCK_PCT` | '0.90' | `config.py:2239` |
+| `OT_HUNT_MAX_LOSS_PCT` | (presence), <expr> | `config.py:1560`, `tests/check_attr_fidelity.py:213` |
+| `OT_HUNT_REARM` | '' | `config.py:965` |
+| `OT_HUNT_STOP5M` | '' | `config.py:928` |
+| `OT_INSTRUMENT` | '', '?', 'QQQ', 'UNKNOWN', (none), (required), (set here), <expr> | `analysis/chain_snapshot.py:85`, `analysis/signal_journal.py:127`, `config.py:804`, `data/tasty_client.py:234`, `execution/order_guard.py:343`, `execution/order_guard.py:429`, `execution/order_guard.py:615`, `main.py:5469`, `main.py:5486`, `main.py:5509`, `main.py:5634`, `main.py:6550`, `main.py:6617`, `main.py:6641`, `main.py:6693`, `main.py:6758`, `main.py:6819`, `main.py:7053`, `main.py:8275`, `main.py:8400`, `main.py:8452`, `main.py:8485`, `main.py:8671`, `notifications/alert_route.py:214`, `notifications/alert_route.py:216`, `tests/check_after_bell_close.py:47`, `tests/check_after_bell_close.py:141`, `tests/check_after_bell_close.py:143`, `tests/check_after_bell_close.py:276`, `tests/check_after_bell_close.py:279`, `tests/check_alert_route.py:266`, `tests/check_balance_continuity.py:54`, `tests/check_blind_open_reset.py:57`, `tests/check_boot_order_sweep.py:53`, `tests/check_brk_delta_floor.py:160`, `tests/check_brk_noprog.py:185`, `tests/check_brk_zero_risk.py:92`, `tests/check_broker_read_page.py:36`, `tests/check_capture_all.py:205`, `tests/check_capture_all.py:329`, `tests/check_capture_all.py:392`, `tests/check_capture_all.py:440`, `tests/check_capture_all.py:444`, `tests/check_chain_ordering.py:51`, `tests/check_clean_deploy.py:360`, `tests/check_column_readers.py:60`, `tests/check_config_menu.py:185`, `tests/check_credit_remainder.py:42`, `tests/check_data_capture.py:328`, `tests/check_data_capture.py:331`, `tests/check_data_capture.py:348`, `tests/check_dead_paths.py:65`, `tests/check_entry_fresh_rung1.py:68`, `tests/check_entry_ladder_5s.py:68`, `tests/check_entry_suspect_block.py:73`, `tests/check_entry_tick_grid.py:49`, `tests/check_entry_timing.py:76`, `tests/check_exit_latch.py:57`, `tests/check_fade_1545_record.py:49`, `tests/check_fade_1545_record.py:386`, `tests/check_fade_1545_record.py:393`, `tests/check_fade_l121_features.py:43`, `tests/check_fill_observers.py:235`, `tests/check_floor_watch.py:174`, `tests/check_foreign_symbol_board.py:91`, `tests/check_foreign_symbol_board.py:123`, `tests/check_hard_close_observe.py:33`, `tests/check_hunt_ogap_retired.py:61`, `tests/check_hunt_ogap_retired.py:64`, `tests/check_instrument_unset.py:126`, `tests/check_instrument_unset.py:133`, `tests/check_instrument_unset.py:174`, `tests/check_intraday_adopt.py:45`, `tests/check_iv_rank.py:38`, `tests/check_level_tape.py:124`, `tests/check_manifold_windows.py:100`, `tests/check_mark_rapid.py:94`, `tests/check_missed_inert.py:60`, `tests/check_not_asked_reasons.py:64`, `tests/check_ogap_all_boxes.py:308`, `tests/check_ogap_mark.py:54`, `tests/check_ogap_paper_on_live.py:91`, `tests/check_ogap_paper_on_live.py:94`, `tests/check_oneshot_lead.py:90`, `tests/check_oneshot_noquote.py:73`, `tests/check_oneshot_notes.py:37`, `tests/check_open_scan.py:122`, `tests/check_orb_range_quiet.py:33`, `tests/check_order_guard_critical.py:34`, `tests/check_order_routing.py:42`, `tests/check_overnight_record.py:38`, `tests/check_paper_cap_record.py:84`, `tests/check_paper_cap_record.py:87`, `tests/check_paper_close_watch.py:36`, `tests/check_paper_strict.py:111`, `tests/check_park.py:118`, `tests/check_park_commit.py:105`, `tests/check_park_commit.py:697`, `tests/check_park_commit.py:699`, `tests/check_park_commit.py:728`, `tests/check_park_commit.py:738`, `tests/check_park_entry_mark.py:82`, `tests/check_park_flag.py:55`, `tests/check_park_half_day_prior.py:47`, `tests/check_park_mark_cap.py:40`, `tests/check_park_paper_wall.py:127`, `tests/check_park_x1_stop.py:124`, `tests/check_plan_lifecycle.py:57`, `tests/check_plan_observe.py:49`, `tests/check_plan_prepares.py:203`, `tests/check_plan_states.py:107`, `tests/check_prime_ramp.py:66`, `tests/check_prime_ramp.py:164`, `tests/check_prime_ramp.py:165`, `tests/check_prime_ramp.py:169`, `tests/check_probe_dryrun.py:136`, `tests/check_purge_push_mark.py:54`, `tests/check_push_allowlist.py:196`, `tests/check_push_allowlist.py:217`, `tests/check_push_allowlist.py:225`, `tests/check_rebuild_1m.py:76`, `tests/check_reconcile_strict.py:116`, `tests/check_reconcile_strict.py:119`, `tests/check_reconcile_strict.py:121`, `tests/check_reconcile_strict.py:140`, `tests/check_reconcile_strict.py:150`, `tests/check_resting_entry_line.py:31`, `tests/check_runaway_depth.py:42`, `tests/check_seed_candles.py:47`, `tests/check_seed_candles.py:200`, `tests/check_seed_candles.py:208`, `tests/check_self_close_hold.py:55`, `tests/check_series_catchup.py:46`, `tests/check_sight_needs_read.py:44`, `tests/check_spy_ext_capture.py:114`, `tools/agent_verdict.py:98`, `tools/capture_all.py:241`, `tools/emergency_watchdog.py:240`, `tools/emergency_watchdog.py:325`, `tools/emergency_watchdog.py:368`, `tools/emergency_watchdog.py:375`, `tools/emergency_watchdog.py:428`, `tools/manifold_health.py:489`, `tools/probe_candle_depth.py:37`, `tools/probe_daily_candles.py:80`, `tools/probe_intraday_candles.py:122`, `tools/probe_live_mark.py:45`, `tools/probe_order_dryrun.py:96`, `utils/instrument.py:44`, `warehouse/s3_push.py:930`, `warehouse/s3_push.py:953`, `warehouse/self_close.py:133` |
+| `OT_LIVE_CLOSE_LIMIT_BUFFER` | '0.10' | `config.py:2642` |
+| `OT_LIVE_ENTRY_DEADLINE_SECONDS` | '20' | `config.py:2646` |
+| `OT_LIVE_FILL_DEADLINE_SECONDS` | '8' | `config.py:2631` |
+| `OT_LIVE_FILL_POLL_SECONDS` | '2' | `config.py:2628` |
+| `OT_LOG_FILE` | '', (none), (required), (set here) | `config.py:2616`, `tests/check_after_bell_close.py:97`, `tests/check_alert_direct.py:81`, `tests/check_alert_page.py:34`, `tests/check_alert_page.py:230`, `tests/check_alert_route.py:44`, `tests/check_balance_continuity.py:60`, `tests/check_brk_delta_floor.py:39`, `tests/check_brk_noprog.py:44`, `tests/check_broker_read_page.py:43`, `tests/check_cap_all.py:39`, `tests/check_lock_mark.py:49`, `tests/check_no_vix_gate.py:49`, `tests/check_ogap.py:64`, `tests/check_park.py:108`, `tools/shadow_rule_status.py:66` |
+| `OT_LOG_LEVEL` | 'INFO' | `config.py:2611` |
+| `OT_LONE_STOP_PCT_RISK` | '0.15' | `config.py:2374` |
+| `OT_MAX_LOSS_PCT` | '0.25' | `config.py:1522` |
 | `OT_MEM_TRACE` | '0' | `utils/mem_trace.py:50` |
 | `OT_MEM_TRACE_EVERY` | '40' | `utils/mem_trace.py:52` |
 | `OT_MEM_TRACE_TOP` | '12' | `utils/mem_trace.py:54` |
 | `OT_MEM_TRACE_WARM` | '20' | `utils/mem_trace.py:53` |
-| `OT_MIN_RRR` | '1.3' | `config.py:2393` |
-| `OT_MIN_RRR_ACTIVE` | '0' | `config.py:2394` |
-| `OT_NOISE_FLOOR_BAR_MULT` | '0.5' | `config.py:1395` |
-| `OT_NOISE_FLOOR_LOOKBACK_BARS` | '60' | `config.py:1396` |
-| `OT_NOISE_FLOOR_MIN_BARS` | '3' | `config.py:1401` |
+| `OT_MIN_RRR` | '1.3' | `config.py:2424` |
+| `OT_MIN_RRR_ACTIVE` | '0' | `config.py:2425` |
+| `OT_NOISE_FLOOR_BAR_MULT` | '0.5' | `config.py:1426` |
+| `OT_NOISE_FLOOR_LOOKBACK_BARS` | '60' | `config.py:1427` |
+| `OT_NOISE_FLOOR_MIN_BARS` | '3' | `config.py:1432` |
 | `OT_NO_MIDNIGHT_HALT` | <expr> | `warehouse/midnight_halt.py:75` |
-| `OT_ORB_BUDGET_USD` | (presence), <expr> | `config.py:1296`, `config.py:1298`, `config.py:1469` |
-| `OT_ORB_RISK_USD` | '' | `config.py:1324` |
-| `OT_PAPER_SLIPPAGE_PCT` | '0.0' | `config.py:2428` |
-| `OT_PAPER_TRADING` | 'True', (none), (set here) | `config.py:1589`, `config.py:1598`, `tests/check_cap_counterfactual.py:49`, `tests/check_cap_page_once.py:69`, `tests/check_column_readers.py:56`, `tests/check_credit_remainder.py:113`, `tests/check_criteria.py:45`, `tests/check_dead_paths.py:61`, `tests/check_emergency_watchdog.py:263`, `tests/check_emergency_watchdog.py:265`, `tests/check_emergency_watchdog.py:266`, `tests/check_exit_pricing.py:57`, `tests/check_expiry_settlement.py:61`, `tests/check_loss_cap_rearm.py:73`, `tests/check_official_print.py:48`, `tests/check_ogap_paper_on_live.py:101`, `tests/check_orb_budget.py:111`, `tests/check_order_routing.py:208`, `tests/check_park_paper_wall.py:126`, `tests/check_park_x1_stop.py:110`, `tests/check_plan_wiring.py:174`, `tests/check_recorder_keys.py:46`, `tools/emergency_watchdog.py:180`, `tools/eod_summary.py:81` |
-| `OT_PARK_LATE_ARM` | '0.50' | `config.py:1056` |
-| `OT_PARK_LATE_FROM` | '14,30' | `config.py:1055` |
-| `OT_PARK_LATE_SHADOW` | '1' | `config.py:1054` |
-| `OT_PARK_LATE_X` | '0.20' | `config.py:1057` |
+| `OT_ORB_BUDGET_USD` | (presence), <expr> | `config.py:1327`, `config.py:1329`, `config.py:1500` |
+| `OT_ORB_RISK_USD` | '' | `config.py:1355` |
+| `OT_PAPER_SLIPPAGE_PCT` | '0.0' | `config.py:2459` |
+| `OT_PAPER_TRADING` | 'True', (none), (set here) | `config.py:1620`, `config.py:1629`, `tests/check_cap_counterfactual.py:49`, `tests/check_cap_page_once.py:69`, `tests/check_column_readers.py:56`, `tests/check_credit_remainder.py:113`, `tests/check_criteria.py:45`, `tests/check_dead_paths.py:61`, `tests/check_emergency_watchdog.py:263`, `tests/check_emergency_watchdog.py:265`, `tests/check_emergency_watchdog.py:266`, `tests/check_exit_pricing.py:57`, `tests/check_expiry_settlement.py:61`, `tests/check_loss_cap_rearm.py:73`, `tests/check_official_print.py:48`, `tests/check_ogap_paper_on_live.py:104`, `tests/check_orb_budget.py:111`, `tests/check_order_routing.py:208`, `tests/check_park_paper_wall.py:137`, `tests/check_park_x1_stop.py:125`, `tests/check_plan_wiring.py:174`, `tests/check_recorder_keys.py:46`, `tools/emergency_watchdog.py:180`, `tools/eod_summary.py:81` |
+| `OT_PARK_LATE_ARM` | '0.50' | `config.py:1087` |
+| `OT_PARK_LATE_FROM` | '14,30' | `config.py:1086` |
+| `OT_PARK_LATE_SHADOW` | '1' | `config.py:1085` |
+| `OT_PARK_LATE_X` | '0.20' | `config.py:1088` |
 | `OT_PF_OBSERVE` | '1' | `analysis/pitchfork_observer.py:69` |
 | `OT_PF_REBUILD_MIN` | '5' | `analysis/pitchfork_observer.py:68` |
-| `OT_PIN_PROXIMITY_MIN_FRAC` | '0.32' | `config.py:1393` |
+| `OT_PIN_PROXIMITY_MIN_FRAC` | '0.32' | `config.py:1424` |
 | `OT_PLAN_BOARD_LOG_S` | '60', (set here) | `derived/plans.py:65`, `tests/check_manage_board_clears.py:28` |
 | `OT_PLAN_R_FLOOR` | '1.00' | `strategy/criteria.py:153` |
 | `OT_PLAN_R_FLOOR_STOP` | '1.00' | `strategy/criteria.py:180` |
-| `OT_PLAN_STATES_FILE` | '', (none), (set here) | `strategy/plan_state.py:285`, `strategy/plan_state.py:307`, `tests/check_foreign_symbol_board.py:147`, `tests/check_foreign_symbol_board.py:148`, `tests/check_foreign_symbol_board.py:156` |
-| `OT_POST_TARGET_TRAIL_LOCK_PCT` | '0.75' | `config.py:2212` |
-| `OT_PRUNE_KEEP_ROWS` | '0' | `data/candle_feed.py:579` |
+| `OT_PLAN_STATES_FILE` | '', (none), (set here) | `strategy/plan_state.py:285`, `strategy/plan_state.py:307`, `tests/check_foreign_symbol_board.py:150`, `tests/check_foreign_symbol_board.py:151`, `tests/check_foreign_symbol_board.py:159` |
+| `OT_POST_TARGET_TRAIL_LOCK_PCT` | '0.75' | `config.py:2243` |
+| `OT_PRUNE_KEEP_ROWS` | '0' | `data/candle_feed.py:586` |
 | `OT_PURGE_BATCH_ROWS` | '200000', (set here) | `tests/check_purge_batched.py:90`, `warehouse/retention_purge.py:1188` |
 | `OT_PURGE_BUDGET_S` | '0' | `warehouse/retention_purge.py:1189` |
 | `OT_PURGE_BUSY_MS` | '120000' | `warehouse/retention_purge.py:707` |
@@ -134,9 +134,9 @@ Unit `Environment=` lines set these; NEVER print a unit's Environment block to r
 | `OT_PUSH_PAUSE_FLAG` | <expr> | `warehouse/s3_push.py:452` |
 | `OT_REHEARSAL_OFF_FILE` | (none), (required), (set here) | `query.py:904`, `tests/check_plans_panel_width.py:37`, `tests/check_plans_panel_width.py:74` |
 | `OT_RETENTION_APPLY` | (none) | `warehouse/retention_purge.py:1555` |
-| `OT_RISK_USD` | '200', (required), (set here) | `config.py:1259`, `tests/check_cap_counterfactual.py:50`, `tests/check_cap_page_once.py:70`, `tests/check_hunt_ogap_retired.py:69`, `tests/check_loss_cap_rearm.py:74`, `tests/check_ogap.py:69`, `tests/check_ogap_all_boxes.py:92`, `tests/check_ogap_mark.py:55`, `tests/check_ogap_paper_on_live.py:102`, `tests/check_ogap_paper_on_live.py:454`, `tests/check_paper_cap_record.py:97`, `tests/check_park_flag.py:61`, `tests/check_park_paper_wall.py:127`, `tests/check_park_x1_stop.py:111`, `tests/check_scaling_toggle.py:92` |
+| `OT_RISK_USD` | '200', (required), (set here) | `config.py:1290`, `tests/check_cap_counterfactual.py:50`, `tests/check_cap_page_once.py:70`, `tests/check_hunt_ogap_retired.py:74`, `tests/check_loss_cap_rearm.py:74`, `tests/check_ogap.py:69`, `tests/check_ogap_all_boxes.py:95`, `tests/check_ogap_mark.py:55`, `tests/check_ogap_paper_on_live.py:105`, `tests/check_ogap_paper_on_live.py:457`, `tests/check_paper_cap_record.py:97`, `tests/check_park_flag.py:64`, `tests/check_park_paper_wall.py:138`, `tests/check_park_x1_stop.py:126`, `tests/check_scaling_toggle.py:92` |
 | `OT_RUNAWAY` | '', (set here) | `strategy/plan_state.py:172`, `tests/check_plan_states.py:218`, `tests/check_plan_states.py:246`, `tests/check_plan_states.py:309` |
-| `OT_RUNAWAY_MAX_LOSS_PCT` | '0.20' | `config.py:1496` |
+| `OT_RUNAWAY_MAX_LOSS_PCT` | '0.20' | `config.py:1527` |
 | `OT_S3_BUCKET` | 'vertigo-warehouse-tx9ai' | `tests/warehouse_source.py:73`, `tools/capture_all.py:179`, `warehouse/s3_push.py:446` |
 | `OT_S3_DERIVED_BATCH` | '10000' | `warehouse/s3_push.py:892` |
 | `OT_S3_DERIVED_SCAN` | '5000' | `warehouse/s3_push.py:891` |
@@ -149,26 +149,26 @@ Unit `Environment=` lines set these; NEVER print a unit's Environment block to r
 | `OT_S3_SERIES_BUDGET_S` | '180' | `warehouse/s3_push.py:1464` |
 | `OT_S3_SERIES_DRAIN_BUDGET_S` | '420' | `warehouse/s3_push.py:1467` |
 | `OT_SHUTDOWN_CAUSE` | (required), (set here), <expr> | `tests/check_shutdown_cause.py:78`, `tests/check_shutdown_cause.py:109`, `tests/check_shutdown_cause.py:110`, `utils/shutdown_cause.py:58` |
-| `OT_SIGNAL_JOURNAL_DIR` | (none), (required), (set here) | `analysis/signal_journal.py:121`, `tests/check_armed_fire.py:609`, `tests/check_brk_delta_floor.py:40`, `tests/check_brk_noprog.py:45`, `tests/check_cap_all.py:40`, `tests/check_expiry_settlement.py:59`, `tests/check_live_pointer_fire.py:293`, `tests/check_lock_mark.py:45`, `tests/check_no_vix_gate.py:50`, `tests/check_ogap.py:65`, `tests/check_park.py:97`, `tests/check_tick_read_times.py:436`, `tests/check_tick_read_times.py:489` |
-| `OT_SIZE_ON_RISK` | '0' | `config.py:1559` |
+| `OT_SIGNAL_JOURNAL_DIR` | (none), (required), (set here) | `analysis/signal_journal.py:121`, `tests/check_armed_fire.py:609`, `tests/check_brk_delta_floor.py:40`, `tests/check_brk_noprog.py:45`, `tests/check_cap_all.py:40`, `tests/check_expiry_settlement.py:59`, `tests/check_live_pointer_fire.py:293`, `tests/check_lock_mark.py:50`, `tests/check_no_vix_gate.py:50`, `tests/check_ogap.py:65`, `tests/check_park.py:109`, `tests/check_tick_read_times.py:436`, `tests/check_tick_read_times.py:489` |
+| `OT_SIZE_ON_RISK` | '0' | `config.py:1590` |
 | `OT_STALE_BAR_MULTIPLE` | '3.0' | `data/market_data.py:152` |
 | `OT_STOP_VS_SPREAD_MIN` | '2.0' | `strategy/criteria.py:368` |
-| `OT_SWEEP_LIVENESS_GATE` | '1' | `config.py:2739` |
-| `OT_SWEEP_POST_TARGET_TRAIL` | 'True' | `config.py:2215` |
-| `OT_SWEEP_RECOVERY_FROM_POOL` | '1' | `config.py:2724` |
-| `OT_SWEEP_SETUP_FLOOR` | '0.05' | `config.py:1828` |
-| `OT_SWEEP_SETUP_FLOOR_SHORT` | '0.20' | `config.py:1851` |
-| `OT_SWEEP_STALE_HARD_BARS` | '48' | `config.py:2740` |
-| `OT_TENT_FLOOR_PCT` | '0.15' | `config.py:1942` |
-| `OT_THESIS_BAND_LOOKBACK` | '60' | `config.py:1445` |
-| `OT_THESIS_BAND_WICKS` | '1.0' | `config.py:1444` |
-| `OT_TRADES_DB` | (none), (required), (set here), <expr> | `config.py:2572`, `tests/check_absent_inputs.py:339`, `tests/check_absent_inputs.py:345`, `tests/check_armed_fill_record.py:64`, `tests/check_armed_fill_record.py:83`, `tests/check_breakout_new_extreme.py:105`, `tests/check_breakout_new_extreme.py:526`, `tests/check_breakout_rearm.py:397`, `tests/check_brk_cash_index.py:42`, `tests/check_brk_delta_floor.py:36`, `tests/check_brk_noprog.py:41`, `tests/check_brk_stop5m.py:52`, `tests/check_brk_strike_inside.py:40`, `tests/check_brk_zero_risk.py:36`, `tests/check_cap_all.py:36`, `tests/check_cap_all.py:55`, `tests/check_cap_page_once.py:66`, `tests/check_column_readers.py:128`, `tests/check_column_writers.py:50`, `tests/check_db_handles.py:55`, `tests/check_emergency_watchdog.py:263`, `tests/check_emergency_watchdog.py:264`, `tests/check_entry_timing.py:242`, `tests/check_entry_timing.py:607`, `tests/check_exec_basis.py:27`, `tests/check_exit_latch.py:122`, `tests/check_expiry_settlement.py:56`, `tests/check_expiry_settlement.py:57`, `tests/check_expiry_settlement.py:123`, `tests/check_fly_entry_quote.py:104`, `tests/check_latch_warn_throttle.py:114`, `tests/check_lineage.py:45`, `tests/check_liquidity_hunt.py:306`, `tests/check_liquidity_hunt.py:312`, `tests/check_liquidity_hunt.py:361`, `tests/check_lock_mark.py:41`, `tests/check_loss_cap_rearm.py:67`, `tests/check_loss_cap_rearm.py:70`, `tests/check_loss_cap_rearm.py:163`, `tests/check_mark_rapid.py:517`, `tests/check_mark_rapid.py:526`, `tests/check_no_vix_gate.py:46`, `tests/check_no_zero_price.py:55`, `tests/check_no_zero_price.py:57`, `tests/check_ogap.py:61`, `tests/check_oneshot_lead.py:437`, `tests/check_paper_strict.py:188`, `tests/check_paper_strict.py:199`, `tests/check_park.py:92`, `tests/check_park.py:303`, `tests/check_park.py:342`, `tests/check_park.py:395`, `tests/check_plan_observe.py:45`, `tests/check_plans_panel_width.py:35`, `tests/check_preempt_record.py:225`, `tests/check_reclaim_paths.py:156`, `tests/check_reclaim_paths.py:157`, `tests/check_reclaim_paths.py:174`, `tests/check_runaway_cap_adopted.py:116`, `tests/check_scaling_toggle.py:84`, `tests/check_schema_keeps.py:32`, `tests/check_sma50_record.py:64`, `tests/check_sma50_record.py:202`, `tests/trade_report.py:368`, `tools/agent_verdict.py:45`, `tools/agent_watch.py:70`, `tools/emergency_watchdog.py:183`, `warehouse/retention_purge.py:314`, `warehouse/s3_push.py:793` |
-| `OT_TRAIL_GAIN_LOCK` | '0.50' | `config.py:1460` |
-| `OT_USE_5M_FVG_TRAIL` | 'True' | `config.py:2205` |
+| `OT_SWEEP_LIVENESS_GATE` | '1' | `config.py:2770` |
+| `OT_SWEEP_POST_TARGET_TRAIL` | 'True' | `config.py:2246` |
+| `OT_SWEEP_RECOVERY_FROM_POOL` | '1' | `config.py:2755` |
+| `OT_SWEEP_SETUP_FLOOR` | '0.05' | `config.py:1859` |
+| `OT_SWEEP_SETUP_FLOOR_SHORT` | '0.20' | `config.py:1882` |
+| `OT_SWEEP_STALE_HARD_BARS` | '48' | `config.py:2771` |
+| `OT_TENT_FLOOR_PCT` | '0.15' | `config.py:1973` |
+| `OT_THESIS_BAND_LOOKBACK` | '60' | `config.py:1476` |
+| `OT_THESIS_BAND_WICKS` | '1.0' | `config.py:1475` |
+| `OT_TRADES_DB` | (none), (required), (set here), <expr> | `config.py:2603`, `tests/check_absent_inputs.py:352`, `tests/check_absent_inputs.py:358`, `tests/check_armed_fill_record.py:64`, `tests/check_armed_fill_record.py:83`, `tests/check_breakout_new_extreme.py:105`, `tests/check_breakout_new_extreme.py:526`, `tests/check_breakout_rearm.py:397`, `tests/check_brk_cash_index.py:42`, `tests/check_brk_delta_floor.py:36`, `tests/check_brk_noprog.py:41`, `tests/check_brk_stop5m.py:52`, `tests/check_brk_strike_inside.py:40`, `tests/check_brk_zero_risk.py:36`, `tests/check_cap_all.py:36`, `tests/check_cap_all.py:55`, `tests/check_cap_page_once.py:66`, `tests/check_column_readers.py:128`, `tests/check_column_writers.py:50`, `tests/check_db_handles.py:55`, `tests/check_emergency_watchdog.py:263`, `tests/check_emergency_watchdog.py:264`, `tests/check_entry_timing.py:242`, `tests/check_entry_timing.py:607`, `tests/check_exec_basis.py:27`, `tests/check_exit_latch.py:122`, `tests/check_expiry_settlement.py:56`, `tests/check_expiry_settlement.py:57`, `tests/check_expiry_settlement.py:123`, `tests/check_fly_entry_quote.py:104`, `tests/check_latch_warn_throttle.py:114`, `tests/check_lineage.py:45`, `tests/check_liquidity_hunt.py:306`, `tests/check_liquidity_hunt.py:312`, `tests/check_liquidity_hunt.py:361`, `tests/check_lock_mark.py:46`, `tests/check_loss_cap_rearm.py:67`, `tests/check_loss_cap_rearm.py:70`, `tests/check_loss_cap_rearm.py:163`, `tests/check_mark_rapid.py:517`, `tests/check_mark_rapid.py:526`, `tests/check_no_vix_gate.py:46`, `tests/check_no_zero_price.py:55`, `tests/check_no_zero_price.py:57`, `tests/check_ogap.py:61`, `tests/check_oneshot_lead.py:437`, `tests/check_paper_strict.py:188`, `tests/check_paper_strict.py:199`, `tests/check_park.py:104`, `tests/check_park.py:351`, `tests/check_park.py:390`, `tests/check_park.py:443`, `tests/check_plan_observe.py:45`, `tests/check_plans_panel_width.py:35`, `tests/check_preempt_record.py:232`, `tests/check_reclaim_paths.py:156`, `tests/check_reclaim_paths.py:157`, `tests/check_reclaim_paths.py:174`, `tests/check_runaway_cap_adopted.py:116`, `tests/check_scaling_toggle.py:84`, `tests/check_schema_keeps.py:32`, `tests/check_sma50_record.py:64`, `tests/check_sma50_record.py:202`, `tests/trade_report.py:368`, `tools/agent_verdict.py:45`, `tools/agent_watch.py:70`, `tools/emergency_watchdog.py:183`, `warehouse/retention_purge.py:314`, `warehouse/s3_push.py:793` |
+| `OT_TRAIL_GAIN_LOCK` | '0.50' | `config.py:1491` |
+| `OT_USE_5M_FVG_TRAIL` | 'True' | `config.py:2236` |
 | `OT_VACUUM_MIN_FREE_MB` | (set here), <expr> | `tests/check_feed_vacuum.py:100`, `tests/check_purge_reclaim.py:124`, `tests/check_purge_reclaim.py:171`, `tests/check_purge_reclaim.py:178`, `warehouse/retention_purge.py:776` |
-| `OT_VERTICAL_HOLD_1545` | '1' | `config.py:2133` |
-| `OT_VWAP_FILTER_ACTIVE` | '0' | `config.py:2395` |
-| `OT_WAREHOUSE_STATE` | (required), (set here), <expr> | `tests/check_lineage.py:46`, `tests/check_preempt_record.py:223`, `tests/check_preempt_record.py:224`, `tests/check_preempt_record.py:1143`, `tests/check_purge_push_mark.py:53`, `tests/check_retention_cdc.py:39`, `warehouse/retention_purge.py:320`, `warehouse/s3_push.py:458` |
+| `OT_VERTICAL_HOLD_1545` | '1' | `config.py:2164` |
+| `OT_VWAP_FILTER_ACTIVE` | '0' | `config.py:2426` |
+| `OT_WAREHOUSE_STATE` | (required), (set here), <expr> | `tests/check_lineage.py:46`, `tests/check_preempt_record.py:230`, `tests/check_preempt_record.py:231`, `tests/check_preempt_record.py:1150`, `tests/check_purge_push_mark.py:53`, `tests/check_retention_cdc.py:39`, `warehouse/retention_purge.py:320`, `warehouse/s3_push.py:458` |
 
 ## Read only by tests/ and tools/
 
@@ -196,7 +196,7 @@ Unit `Environment=` lines set these; NEVER print a unit's Environment block to r
 | `OT_HEARTBEAT_FILE` | (required) | `tests/check_exit_deadline.py:159` |
 | `OT_MAP_STORE_ROOT` | (none) | `tests/check_map_accuracy.py:262` |
 | `OT_ORB_TRADE` | (set here) | `tests/check_missed_inert.py:62`, `tests/check_orb_release.py:343` |
-| `OT_PARK` | (set here) | `tests/check_box_flags.py:402`, `tests/check_park.py:220` |
+| `OT_PARK` | (set here) | `tests/check_box_flags.py:402`, `tests/check_park.py:259` |
 | `OT_RC_NAME` | (none) | `tools/claude_boot.py:195` |
 | `OT_REBUILD_TOOL` | (none) | `tests/check_rebuild_1m.py:97` |
 | `OT_RELAXED_ENTRY` | (set here) | `tests/check_criteria.py:44`, `tests/check_plan_prepares.py:286`, `tests/check_plan_prepares.py:445`, `tests/check_plan_prepares.py:542`, `tests/check_plan_prepares.py:552`, `tests/check_plan_prepares.py:562`, `tests/check_plan_wiring.py:151`, `tests/check_plan_wiring.py:173`, `tests/check_plan_wiring.py:194`, `tests/check_runaway_plan.py:165`, `tests/check_runaway_plan.py:448`, `tests/check_signal_numeric_tail.py:127`, `tests/check_signal_numeric_tail.py:131` |

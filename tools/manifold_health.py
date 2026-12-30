@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tools/manifold_health.py  v5.1
+tools/manifold_health.py  v5.2
+v5.2  2026-12-30  OTV5 r245 (PARK.11 CONT) — THE PARTNER ROW ON EVERY BOX: _box_pair follows data/candle_feed v5.17's
+      _park_partner_symbol rule (strategy/park_plan.partner_of: SPX -> QQQ, QQQ -> SPX, any other symbol QQQ; none when it
+      is the box's own symbol), so the SPX box's QQQ 1m row and the QQQ box's SPX 1m row are PAIR items like an equity
+      box's QQQ row (CONT refuses without the partner's first hour). The bulb rule is unchanged.
 v5.1  2026-11-03  OTV5 r72 (PARK.5) — QQQ'S BARS ON AN EQUITY BOX ARE A REAL HEALTH ITEM, NOT A FOREIGN LEFTOVER. The operator,
       2026-11-03: "Add it to the manifold & the plan should warn if there's a problem." r72 subscribes the PARK pair's 1m
       RTH bars (config.PARK_PAIR_SYMBOL, QQQ) on every equity box; v4.4 painted them n/a under FOREIGN. Now the pair is
@@ -266,15 +270,15 @@ def _box_feed_bases() -> set:
 
 
 def _box_pair(sym: str) -> str:
-    """v5.1 - the PARK pair this box's feed subscribes (data/candle_feed._park_pair_symbol's rule: none on an index box
-    or on the pair's own box), or "". Constants only; never raises."""
+    """v5.2 (r245) - the CONT partner this box's feed subscribes (data/candle_feed._park_partner_symbol's rule: SPX <->
+    QQQ, any other symbol QQQ, none on the partner's own box), or "". Constants only; never raises."""
     try:
-        from config import PARK_INDEXES, PARK_PAIR_SYMBOL
+        from strategy.park_plan import partner_of          # r245 (PARK.11 CONT): SPX <-> QQQ, else QQQ
     except Exception:                                           # noqa: BLE001
         return ""
-    pair = str(PARK_PAIR_SYMBOL or "").strip().upper()
     me = str(sym or "").strip().upper()
-    if not pair or not me or me == pair or me in tuple(s.upper() for s in PARK_INDEXES):
+    pair = str(partner_of(me) or "").strip().upper()
+    if not pair or not me or me == pair:
         return ""
     return pair
 

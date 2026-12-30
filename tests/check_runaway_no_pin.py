@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_runaway_no_pin.py  v5.0
+tests/check_runaway_no_pin.py  v5.1
+v5.1  2026-12-30  OTV5 r245 (PARK.11 CONT) — N6 RE-POINTED, NOT WEAKENED (WA section 38.4): _execute_entry_signal gains r245's
+      3-line PARK size block (R245_EES: _apply_park_cont_size after the box count, PARK only); like r213's lines it is
+      removed before hashing, so the r211 digest 269dac887f60982b still pins every other line. Every other check unchanged.
 v5.0  2026-12-22  OTV5 r213 (RUNW.3) — NEW. THE PIN-PROXIMITY GATE NO LONGER REFUSES A RUNAWAY ENTRY. The operator
       2026-12-21: "If it's inconclusive, I'd lean towards disabling it for a runaway at the open." The L-113 study
       (PIN_PULL_TOD_L113_20261221, sealed holdout read once) found no first-hour pull toward the pin: pooled -0.013 ATR,
@@ -72,6 +75,9 @@ R213_EES = ('    elif PIN_PROXIMITY_ACTIVE and _struct == "long_debit" and signa
             '        # r213 (RUNW.3) — the gate retired for Runaway (the operator 2026-12-21; L-113): never refused, one '
             'audit line.\n'
             '        _pin_retired_audit(signal, ctx)\n')
+R245_EES = ("    # r245 (PARK.11 CONT) — PARK's size is the plan's: round(OT_RISK_USD / (ask x 100)) on QQQ / equities, EXACTLY 1 on SPX (a\n"
+            "    # hard cap the box flag count cannot raise). Applied after the box count, so it is the last word for PARK.\n"
+            "    sizing = _apply_park_cont_size(signal, sizing)\n")
 R213_STAGE = [('        elif PIN_PROXIMITY_ACTIVE and name in PIN_RETIRED:\n'
                '            _pin_retired_audit(cen.signal, ctx)                # r213 (RUNW.3): the pin gate never '
                'refuses Runaway\n',
@@ -277,6 +283,8 @@ def source_checks():
     for fn in ("pin_proximity_verdict", "pin_ahead_allows", "_record_pin_counterfactual", "_log_only"):
         got[fn] = h(seg.get(fn, ""))
     ees = seg.get("_execute_entry_signal", "")
+    if ees.count(R245_EES) == 1:                                            # r245: the PARK size block, PARK only
+        ees = ees.replace(R245_EES, "", 1)
     got["_execute_entry_signal"] = h(ees.replace(R213_EES, "", 1)) if ees.count(R213_EES) == 1 else "no r213 branch"
     stg = seg.get("_stage_runaway_armed", "")
     if all(stg.count(new) == 1 for new, _ in R213_STAGE):

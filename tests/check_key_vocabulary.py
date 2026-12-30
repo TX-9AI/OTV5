@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_key_vocabulary.py  v5.2
+tests/check_key_vocabulary.py  v5.3
+v5.3  2026-12-30  OTV5 r245 (PARK.11 CONT) — RE-POINTED (WA section 38.4): _evaluate_park writes only park_close_ (the lock and
+      the delta floor are retired), so V1's CORE set drops park_lock and park_delta_floor; the stem table keeps them (old
+      rows still carry those reasons). Every other check unchanged.
 v5.2  2026-12-14  OTV5 r199 (GATE.12; REC-20261127-5, the operator 2026-12-09 "yes") — THE FINDINGS HANDED BACK AT r170 ARE
       FIXED AND NOW GATED: NEW V8 (query.abbr_reason names every engine stem apart, <= 8 characters; only the hard_close
       family shares one), V9 (trade_report.norm_reason keeps each stem whole and distinct: park_close_15:45_ET was cut to
@@ -102,7 +105,7 @@ POLICY = {
     "hard_close_ladder_": "debit_hard_close", "hard_close_resting_": "debit_hard_close",
 }
 CORE = {"hard_stop_", "orb_structure_stop", "runaway_thesis_dead", "runaway_backstop", "runaway_fizzle",
-        "orb_trail_stop", "theta_bleed", "park_lock", "park_delta_floor", "park_close_", "hard_close_ladder_"}
+        "orb_trail_stop", "theta_bleed", "park_close_", "hard_close_ladder_"}   # r245: park_lock / park_delta_floor retired
 
 
 def _is_const(node) -> bool:

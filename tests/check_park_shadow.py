@@ -1,6 +1,15 @@
 #!/usr/bin/env python3
 """
-tests/check_park_shadow.py  v5.0
+tests/check_park_shadow.py  v5.1
+v5.1  2026-12-30  OTV5 r245 (PARK.11 CONT) — RE-POINTED (WA section 38.4): the r196 shadow is RETIRED from the plan (plan-off:
+      strategy/park_shadow stays for the purge, main still runs its pass, but the CONT plan never calls note_refused /
+      note_fire, so pass_ has nothing to open). S1, S6, S7, S9, S10, S11 (the module itself) unchanged. S2 / S3 / S4
+      drive the CONT plan at 10:35:05 on a rest-break fixture with the partner in the store: an "extended" QQQ long, a
+      CVX equity and a plain QQQ long each FIRE (the signal is built) and stash NOTHING - no pending fire, no
+      shadow_entry after pass_. S5: park_shadow.decide keeps the frozen old exits (lock 3, delta 2, close 2, X1 2, hold
+      none) while exit_engine._evaluate_park (CONT) exits ONLY the 15:45 close (2, park_close) and holds the lock /
+      delta / X1 / hold paths. S8: two CONT ticks open no shadow; a direct note_fire (the kept hook) still opens exactly
+      one passed shadow (filters []), nothing superseded.
 v5.0  2026-12-13  OTV5 r196 (PARK.SHADOW) — new. RECORD ONLY: A PARK FIRE A FILTER REFUSED, AND A FIRE THAT PASSED, IS
       TRACKED AT THE MARK UNDER TODAY'S PARK EXITS (strategy/park_shadow v5.0; strategy/park_plan v5.13; main v5.51). The
       operator, 2026-12-13: "Yes to the shadow question."
@@ -10,6 +19,7 @@ v5.0  2026-12-13  OTV5 r196 (PARK.SHADOW) — new. RECORD ONLY: A PARK FIRE A FI
       PARK_SHADOW key; main runs _park_shadow_pass right after _paper_wall_pass (the tick's orders done) and right after
       _paper_wall_close_pass (the 15:40 branch); note_refused / note_fire do NO I/O (open and sqlite3.connect patched
       to raise: nothing raised, nothing written, the facts stashed)
+  (r245: S2-S5 and S8 re-pointed - the plan no longer feeds the shadow, see v5.1.)
   S2  WIRED, C8 (QQQ, an index): an extended long is refused (no signal) and one refused fire is stashed with filters
       [c8_first_hour_extended]; the next pass writes ONE shadow_entry: the strike nearest the 11:00 close on the call
       side, entry_mark = snap_fill(mid), contracts = floor(1050 / (mark x 100)), the X1 stop level (QQQ is in scope)
@@ -224,64 +234,68 @@ def main():
           and not raised and not io_err and len(PS._STATE["pending"]) == 2,
           f"bad_mods={bad_mods} envs={envs} wired={wired} raised={raised} io={io_err} pend={len(PS._STATE['pending'])}")
 
-    # ── S2 wired C8 refusal, QQQ ───────────────────────────────────────────
-    PS.reset()
-    clear()
-    write_feed("QQQ", session(700.0, 702.1, 703.0, 703.0, ib_hi=702.5), 699.0)
-    ch = Chain("QQQ", 703.0)
-    sig = Park().generate_signal(price_now=703.0, now_et="11:01", chain=ch, prior_close=None, day=DAY, symbol="QQQ")
-    pend = list(PS._STATE["pending"])
-    k703 = [k for k in ch.calls if k.strike == 703.0][0]
-    set_mark(k703.streamer_symbol, k703.bid, k703.ask, 0.5, T(11, 1, 10))
-    PS.pass_(T(11, 1, 10))
-    ent = rows("shadow_entry")
-    m0 = snap_fill((k703.bid + k703.ask) / 2.0, "buy", symbol="QQQ", bid=k703.bid, ask=k703.ask)
-    e0 = ent[0] if ent else {}
-    check("S2 QQQ C8 refusal: no signal, one stash [c8_first_hour_extended], ONE shadow_entry on the 703 call at the "
-          "snapped mid, floor(1050 / (mark x 100)) contracts, an X1 level",
-          sig is None and len(pend) == 1 and pend[0]["filters"] == ["c8_first_hour_extended"] and len(ent) == 1
-          and e0.get("filters") == ["c8_first_hour_extended"] and e0.get("strike") == 703.0
-          and e0.get("side") == "call" and abs(e0.get("entry_mark", 0) - m0) < 1e-9
-          and e0.get("contracts") == int(math.floor(1050 / (m0 * 100))) and e0.get("stop_level") is not None
-          and e0.get("is_index") is True,
-          f"sig={sig is not None} pend={[p['filters'] for p in pend]} ent={ent}")
-    sid2 = e0.get("shadow_id")
+    # ── r245 (PARK.11 CONT): a CONT-firing fixture (as tests/check_park_cont.py) ──
+    def cont_day(o, move_pct, direction="long", w=None, gap=0.0):
+        """{"HH:MM": (o, h, l, c, v)} 09:30-10:34 for one name: W (09:30 bar range) = w or 0.4% of o, the 10:30 close
+        o x (1 + move), then the rest-break: 10:31 a new extreme (reset), 10:32 / 10:33 rests, 10:34 THE TRIGGER."""
+        w = w if w is not None else o * 0.004
+        c = round(o * (1 + move_pct / 100.0), 4)
+        d = {"09:30": (o, o + w / 2, o - w / 2, o, 1.0)}
+        for i in range(1, 60):
+            hh, mm = 9 + (30 + i) // 60, (30 + i) % 60
+            p = o + (c - o) * i / 60.0
+            d["%02d:%02d" % (hh, mm)] = (p, p + .01, p - .01, p, 1.0)
+        d["10:30"] = (c, c + .05, c - .05, c, 1.0)
+        s = 1.0 if direction == "long" else -1.0
+        for k, (a, b, cl) in (("10:31", (.6, .1, .55)), ("10:32", (.5, .2, .3)), ("10:33", (.5, .2, .35)),
+                              ("10:34", (1.2, .5, 1.0))):
+            hi, lo = (c + s * a, c + s * b) if s > 0 else (c + s * b, c + s * a)
+            d[k] = (c + s * b, max(hi, lo), min(hi, lo), c + s * cl, 1.0)
+        return d, o - gap
 
-    # ── S3 the equity gate, CVX ────────────────────────────────────────────
-    _cr = PP.commitment_read
-    got3 = {}
-    for label, stub in (("refused", lambda t, cond, **k: (cond("pair_agrees", -0.1, False), cond("commitment", 0, True),
-                                                          True)[-1]),
-                        ("starved", lambda t, cond, **k: False)):
+    def cont_feed(sym, o, partner, po, direction="long"):
+        d, pc = cont_day(o, 0.40 if direction == "long" else -0.40, direction)
+        write_feed(sym, d, pc)
+        pd_, ppc = cont_day(po, 0.40 if direction == "long" else -0.40, direction)
+        c = sqlite3.connect(FEED)
+        rws = [(partner, "1m", ms(DAY, int(k[:2]), int(k[3:])), *v) for k, v in pd_.items()]
+        rws.append((partner, "1m", ms(PREV, 15, 59), ppc, ppc, ppc, ppc, 1.0))
+        c.executemany("INSERT INTO candles VALUES (?,?,?,?,?,?,?,?)", rws)
+        c.commit()
+        c.close()
+        return d["10:34"][3]
+
+    def cont_fire(sym, o, partner, po, extend=False):
         PS.reset()
         clear()
-        PP.commitment_read = stub
-        try:
-            write_feed("CVX", session(230.0, 231.0, 231.2, 231.2, ib_hi=231.5), 229.0)
-            Park().generate_signal(price_now=231.2, now_et="11:01", chain=Chain("CVX", 231.2), prior_close=None,
-                                   day=DAY, symbol="CVX")
-        finally:
-            PP.commitment_read = _cr
-        got3[label] = [p["filters"] for p in PS._STATE["pending"]]
-    check("S3 CVX: the commitment gate refused -> [pair_agrees]; STARVED -> [commit_starved]",
-          got3.get("refused") == [["pair_agrees"]] and got3.get("starved") == [["commit_starved"]], f"{got3}")
+        px = cont_feed(sym, o, partner, po)
+        if extend:                      # the old C8 shape: a first-hour bar far above, the 10:30 close beyond it
+            c = sqlite3.connect(FEED)
+            c.execute("UPDATE candles SET high=high+0.3 WHERE symbol=? AND ts_epoch_ms=?", (sym, ms(DAY, 10, 10)))
+            c.commit()
+            c.close()
+        ch = Chain(sym, px)
+        sig = Park().generate_signal(price_now=px, now_et="10:35:05", chain=ch, prior_close=None, day=DAY, symbol=sym)
+        pend = list(PS._STATE["pending"])
+        PS.pass_(T(10, 35, 10))
+        return sig, pend, rows("shadow_entry")
 
-    # ── S4 wired pass, QQQ ─────────────────────────────────────────────────
-    PS.reset()
-    clear()
-    write_feed("QQQ", session(700.0, 702.1, 702.3, 702.4, ib_hi=702.5), 699.0)
-    ch4 = Chain("QQQ", 702.4)
-    P4 = Park()
-    sig4 = P4.generate_signal(price_now=702.4, now_et="11:01", chain=ch4, prior_close=None, day=DAY, symbol="QQQ")
-    pend4 = list(PS._STATE["pending"])
-    k702 = [k for k in ch4.calls if k.strike == 702.0][0]
-    set_mark(k702.streamer_symbol, k702.bid, k702.ask, 0.5, T(11, 1, 10))
-    PS.pass_(T(11, 1, 10))
-    e4 = (rows("shadow_entry") or [{}])[0]
-    check("S4 QQQ not extended: the signal is built; the shadow opens with filters [], the plan's premium and contract",
-          sig4 is not None and len(pend4) == 1 and pend4[0]["passed"] and e4.get("filters") == []
-          and abs(e4.get("entry_mark", 0) - float(sig4.entry_premium)) < 1e-9 and e4.get("strike") == 702.0,
-          f"sig={sig4 is not None} pend={pend4[:1]} e4={e4}")
+    # ── S2 an "extended" QQQ long (C8's old refusal) ───────────────────────
+    sig, pend, ent = cont_fire("QQQ", 700.0, "SPX", 7000.0, extend=True)
+    check("S2 (r245) QQQ 'extended' long: CONT fires, the plan stashes nothing, pass_ opens no shadow",
+          sig is not None and pend == [] and ent == [], f"sig={sig is not None} pend={pend} ent={ent}")
+    k703 = [k for k in Chain("QQQ", 703.0).calls if k.strike == 703.0][0]
+
+    # ── S3 the equity, CVX (partner QQQ) ───────────────────────────────────
+    sig3, pend3, ent3 = cont_fire("CVX", 230.0, "QQQ", 700.0)
+    check("S3 (r245) CVX: CONT decides (no commitment gate), the plan stashes nothing (no [pair_agrees] / "
+          "[commit_starved])", sig3 is not None and pend3 == [] and ent3 == [],
+          f"sig={sig3 is not None} pend={pend3} ent={ent3}")
+
+    # ── S4 a plain QQQ long ────────────────────────────────────────────────
+    sig4, pend4, e4 = cont_fire("QQQ", 700.0, "SPX", 7000.0)
+    check("S4 (r245) QQQ: the signal is built; no passed shadow is stashed or opened",
+          sig4 is not None and pend4 == [] and e4 == [], f"sig={sig4 is not None} pend={pend4[:1]} e4={e4}")
 
     # ── S5 parity with exit_engine._evaluate_park ──────────────────────────
     import execution.exit_engine as EE
@@ -326,10 +340,10 @@ def main():
         "hold": [(T(11, 5), 2.1, 0.5, None), (T(13, 0), 2.4, 0.5, None), (T(15, 44), 2.3, 0.45, None)],
     }
     res = {k: run_both(v, lvl=(700.5 if k == "x1" else None)) for k, v in paths.items()}
-    check("S5 parity with _evaluate_park on the same ticks: lock, delta floor, 15:45 close, X1 and hold exit on the same "
-          "tick with the same reason class",
-          res["lock"][0] == res["lock"][1] == (3, "park_lock") and res["delta"][0] == res["delta"][1] == (2, "park_delta")
-          and res["close"][0] == res["close"][1] == (2, "park_close") and res["x1"][0] == res["x1"][1] == (2, "park_stop")
+    check("S5 (r245) the shadow keeps the frozen old exits (lock 3, delta 2, close 2, X1 2, hold none); _evaluate_park "
+          "(CONT) exits ONLY the 15:45 close (2) and holds the lock / delta / X1 / hold paths",
+          res["lock"] == ((3, "park_lock"), None) and res["delta"] == ((2, "park_delta"), None)
+          and res["close"][0] == res["close"][1] == (2, "park_close") and res["x1"] == ((2, "park_stop"), None)
           and res["hold"][0] is None and res["hold"][1] is None, f"{res}")
 
     # ── S6 scored at the mark ──────────────────────────────────────────────
@@ -388,13 +402,13 @@ def main():
           res7[True][0] == 1 and res7[True][1].get("traded") == 1 and res7[True][1].get("trade_id") == "T7-PARK"
           and res7[False][0] == 0 and res7[False][1].get("traded") == 0, f"{res7}")
 
-    # ── S8 one per session, superseded ─────────────────────────────────────
+    # ── S8 (r245) the plan opens nothing; the kept hook still opens one ────
     PS.reset()
     clear()
-    write_feed("QQQ", session(700.0, 702.1, 703.0, 703.0, ib_hi=702.5), 699.0)
-    for t in ((11, 1, 5), (11, 1, 20)):
-        Park().generate_signal(price_now=703.0, now_et="11:01", chain=Chain("QQQ", 703.0), prior_close=None, day=DAY,
-                               symbol="QQQ")
+    px8 = cont_feed("QQQ", 700.0, "SPX", 7000.0)
+    for t in ((10, 35, 5), (10, 35, 20)):
+        Park().generate_signal(price_now=px8, now_et="%02d:%02d:%02d" % t, chain=Chain("QQQ", px8), prior_close=None,
+                               day=DAY, symbol="QQQ")
         PS.pass_(T(*t))
     n_ent_a = len(rows("shadow_entry"))
 
@@ -405,9 +419,8 @@ def main():
     PS.pass_(T(11, 2, 0))
     ex8 = rows("shadow_exit")
     en8 = rows("shadow_entry")
-    check("S8 the same refusal on two ticks opens ONE shadow; a later READY closes it superseded (no $) and opens the "
-          "passed one", n_ent_a == 1 and len(ex8) == 1 and ex8[0].get("kind") == "superseded"
-          and ex8[0].get("pnl_usd") is None and len(en8) == 2 and en8[-1].get("filters") == [],
+    check("S8 (r245) two CONT ticks open no shadow; a direct note_fire still opens exactly one passed shadow, nothing "
+          "superseded", n_ent_a == 0 and not ex8 and len(en8) == 1 and en8[-1].get("filters") == [],
           f"entries={n_ent_a}/{len(en8)} exits={ex8}")
 
     # ── S9 restart ─────────────────────────────────────────────────────────

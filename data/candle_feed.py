@@ -1,5 +1,12 @@
 """
-data/candle_feed.py  v5.16
+data/candle_feed.py  v5.17
+v5.17  2026-12-30  OTV5 r245 (PARK.11 CONT; the operator 2026-12-30: "make it live on SPX") — THE CONT PARTNER'S 1m RTH BARS ON
+      EVERY BOX, INDEX BOXES INCLUDED. NEW _park_partner_symbol(): strategy/park_plan.partner_of(INSTRUMENT) (SPX -> QQQ,
+      QQQ -> SPX, every other symbol QQQ), "" when it is this box's own (or dx) symbol or unreadable. CandleFeed's one
+      extra subscription (partner, 1m, RTH, stored under the partner's plain symbol, on the socket this box already holds -
+      no new DXLink session) now reads it, so the SPX box also holds QQQ's 1m bars and the QQQ box SPX's; an equity box
+      subscribes QQQ exactly as before. s3_push still uploads only the box's own family. The equity tape refill
+      (_maybe_refill_commit_tape) keeps _park_pair_symbol (none on an index box): unchanged.
 v5.16 2026-12-27  OTV5 r238 (FEED.11; REC-20261209-3, operator 2026-12-14: "Do whichever version of each of those you
       recommend that best maximize our P&L") — A CLOSED BAR TAKES THE VENDOR'S VOLUME CORRECTION. Measured 2026-12-14
       (r199 row FEED.11): the "shrunken SOFI 5m" was a correct 5m beside an INFLATED 1m - after a reconnect one forming
@@ -1642,6 +1649,20 @@ VIX_SYMBOL        = os.environ.get("OT_DXFEED_VIX", "VIX")
 VIX_INTERVALS     = ("1m", "1d")
 
 
+def _park_partner_symbol() -> str:
+    """r245 (PARK.11 CONT) - the CONT partner whose 1m RTH bars this box also subscribes (strategy/park_plan.partner_of:
+    SPX -> QQQ, QQQ -> SPX, any other symbol QQQ), or "" when it is this box's own symbol / dx symbol or unreadable."""
+    try:
+        from strategy.park_plan import partner_of
+        p = str(partner_of(INSTRUMENT) or "").strip().upper()
+    except Exception:                                           # noqa: BLE001
+        return ""
+    me = str(INSTRUMENT or "").strip().upper()
+    if not p or not me or p == me or _dxfeed_symbol().strip().upper() == p:
+        return ""
+    return p
+
+
 def _park_pair_symbol() -> str:
     """v5.7 (PARK.5) - the pair symbol whose 1m RTH bars this box also subscribes, or "" for none: an index box
     (config.PARK_INDEXES) or a box whose own symbol (or dx symbol) is the pair subscribes nothing extra. Constants
@@ -2436,7 +2457,8 @@ class CandleFeed:
         # box's own family (r139) so these rows never reach the warehouse, and a store that has never held QQQ primes
         # PRIME_DAYS deep at the first subscribe (r16; TastyTrade gives ~21 RTH sessions of 1m). The index boxes
         # (config.PARK_INDEXES) and a box whose own symbol IS the pair subscribe nothing extra.
-        _pair = _park_pair_symbol()
+        # r245 (PARK.11 CONT): the partner on EVERY box (SPX <-> QQQ on the index boxes; QQQ on an equity box, as before).
+        _pair = _park_partner_symbol()
         if _pair:
             self.subs.append((_pair, "1m", _backfill_start("1m"), False))
             self.symbol_map[(_pair, "1m", False)] = _pair

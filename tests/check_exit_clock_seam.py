@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_exit_clock_seam.py  v5.0
+tests/check_exit_clock_seam.py  v5.1
+v5.1  2026-12-30  OTV5 r245 (PARK.11 CONT) — RE-POINTED (WA section 38.4): PARK's exit is the 15:45 close alone, so C5's
+      A-stop, B-lock and C-delta rows (the same fixtures: a stop level crossed at 11:40, a mark that armed and fell back,
+      a delta that sank to 0.20) now each exit park_close_15:45_ET at 15:45:00 - the three retired exits never fire.
+      C3 / C4 (one digest at every wall) and the OGAP / D-close / _post_mark pins are unchanged.
 v5.0  2026-11-27  OTV5 r169 (CLOCK.1) — new. THE EXIT ENGINE'S DECISIONS READ ONE CLOCK, THE SEAM, SO A PINNED CLOCK
       REPLAYS A PARK DAY THE SAME WAY AT ANY WALL TIME. Found 2026-11-27 (the OTVpro GAUNTLET read, REC-20261127-2;
       the operator, 2026-11-26: "Yes, we should be using idle time for productivity"): _evaluate_park took its minute
@@ -259,9 +263,9 @@ print(json.dumps({"wall": WALL, "digest": digest, "exits": exits, "post_mark": p
 '''
 
 EXPECT = {
-    "A-stop": ["11:41:00", "park_stop: 11:40 1m close 594.00 <= stop_level 597.00"],
-    "B-lock": ["12:55:00", "park_lock: mark 2.40 <= 2.40 after +60%"],
-    "C-delta": ["12:01:00", "park_delta_floor: |delta| 0.300 <= 0.30"],
+    "A-stop": ["15:45:00", "park_close_15:45_ET"],       # r245: the X1 stop is retired (was 11:41 park_stop)
+    "B-lock": ["15:45:00", "park_close_15:45_ET"],       # r245: the lock is retired (was 12:55 park_lock)
+    "C-delta": ["15:45:00", "park_close_15:45_ET"],      # r245: the delta floor is retired (was 12:01)
     "D-close": ["15:45:00", "park_close_15:45_ET"],
     "E-ogap": ["14:00:00", None],                          # the sweep's own words (ogap_exit_step) - minute pinned
 }
@@ -360,7 +364,7 @@ def main():
                 bad.append(f"{r['wall']} {tid}: {got} want {hms} {why or ''}")
         if r["post_mark"] != EXPECT_PM:
             bad.append(f"{r['wall']} post_mark {r['post_mark']} want {EXPECT_PM}")
-    check("C5 the pinned exits (stop 11:41, delta floor 12:01, lock 12:55, OGAP sweep 14:00, close 15:45) and "
+    check("C5 the pinned exits (r245: every PARK row at the 15:45 close - no stop, lock or delta floor; OGAP sweep 14:00) and "
           "_post_mark's quote age, at every wall", not bad, "; ".join(bad[:6]))
 
     if FAILS:

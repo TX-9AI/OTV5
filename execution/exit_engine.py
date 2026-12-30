@@ -1,5 +1,10 @@
 """
-execution/exit_engine.py  v5.50
+execution/exit_engine.py  v5.51
+v5.51  2026-12-30  OTV5 r245 (PARK.11 CONT; the operator's spec 2026-12-30: "Sell at 3:45 pm. No stop, no profit target, no
+      trailing exit.") — _evaluate_park IS THE 15:45 CLOSE ALONE (then the EOD backstop): the X1 underlying stop (step 0,
+      r166), the +60% / +20% mark lock (r137) and the |delta| <= 0.30 floor (PARK.X) no longer close a PARK. The exit is
+      priced as before (PARK's PRICING "mark": the patient exit at the mark). _park_stop_read stays, uncalled, for the
+      purge. The late-day shadow (record only), the decay stop's exemption and every account-level guard are unchanged.
 v5.50  2026-12-29  OTV5 r239 (PAGE.3; REC-20261228-4; alert text only) — THE HARD CAP PAGE SAYS WHAT THE BOT DID. 12-28 QQQ
       (the Runaway exit, ~09:44 ET) paged "HARD CAP - order 540396173 works 2, room 0, record remainder 5 — NOT replaced;
       cancelled and re-posted within the cap", but the order had already filled 5 of 5 at 2.03: the remainder filled
@@ -2286,74 +2291,34 @@ class ExitEngine:
     _PARK_CF_SAID: set = set()
 
     def _evaluate_park(self, record: TradeRecord, current_premium: float) -> ExitDecision:
-        """PARK exits (r288). FIRST MATCH WINS:
-          0. X1 STOP     - r166 (PARK.6), QQQ / SPX only: the last COMPLETED 1m close at or beyond the row's
-                           park_stop_level (the 11:00 close -/+ ATR5, stored at the fire) - "park_stop", priced as a
-                           stop (_park_stop_read). A row with no level never arms.
-          1. LOCK        - armed once the MARK reaches entry x (1 + PARK_LOCK_ARM); armed, out when the mark falls
-                           to entry x (1 + PARK_LOCK_FLOOR). After a restart the persisted best MARK
-                           (max_premium_seen, written every tick) re-arms it once - the same basis (r137 LOCK.1;
-                           r288-r136 the lock walked the bid and this seed was the looser one).
-          2. DELTA FLOOR - |delta| <= PARK_DELTA_FLOOR from PARK_DELTA_FROM_ET. None or 0.0 is UNREAD: hold.
-          3. THE CLOSE   - at PARK_CLOSE_ET.
-          4. EOD         - the schedule's own close, a backstop only.
-        The mark is the tick's current_premium; entry is the booked entry_premium. The r105 bid stash (_exit_bid)
-        is only recorded beside the exit in the counterfactual row; it decides nothing (the operator, 2026-11-21:
-        "any profit locks need to be on mark")."""
-        from config import (PARK_LOCK_ARM, PARK_LOCK_FLOOR, PARK_DELTA_FLOOR, PARK_DELTA_FROM_ET,
-                            PARK_CLOSE_ET)
+        """PARK exits - r245 (PARK.11 CONT; the operator's spec 2026-12-30: "Sell at 3:45 pm. No stop, no profit target,
+        no trailing exit."). ONE rule, then the backstop:
+          1. THE CLOSE - at PARK_CLOSE_ET (15:45 ET), "park_close_15:45_ET", priced as every PARK exit (PRICING "mark":
+                         a patient exit posting the mark).
+          2. EOD       - the schedule's own close, a backstop only.
+        RETIRED (plan-off, r245): the X1 underlying stop (_park_stop_read, uncalled), the +60% / +20% lock and the delta
+        floor - none can close a PARK. The daily catastrophic cap and every account-level guard stay outside this.
+        The r105 bid stash (_exit_bid) is only recorded beside the exit in the counterfactual row."""
+        from config import PARK_CLOSE_ET
         decision = ExitDecision()
         e = float(record.get("entry_premium", 0.0) or 0.0)
         n = float(record.get("contracts", 0) or 0)
-        if e > 0:
-            decision.current_pnl_pct = (current_premium - e) / e
-            decision.current_pnl_usd = (current_premium - e) * n * CONTRACT_MULTIPLIER
+        if e > 0 and current_premium is not None:
+            try:
+                decision.current_pnl_pct = (float(current_premium) - e) / e
+                decision.current_pnl_usd = (float(current_premium) - e) * n * CONTRACT_MULTIPLIER
+            except (TypeError, ValueError):
+                pass
         bid = record.get("_exit_bid")                       # record only (the counterfactual row), r137
-        try:
-            mark = float(current_premium) if current_premium is not None else None
-        except (TypeError, ValueError):
-            mark = None
-        if mark is not None and not mark > 0:
-            mark = None                                     # no mark is no lock reading (never a 0.00 exit)
         _now = now_et()                                     # r169 (CLOCK.1): the module's clock seam
         hm = (_now.hour, _now.minute)
-        # r166 (PARK.6) — 0. THE X1 UNDERLYING STOP, FIRST MATCH (the sealed study's candidate rule ran before the lock)
-        try:
-            stop_why = self._park_stop_read(record, _now) if mark is not None else ""
-        except Exception as exc:                                  # noqa: BLE001
-            stop_why = ""
-            logger.warning("[park] %s X1 stop read failed (%s: %s) - the other exits decide",
-                           str(record.get("trade_id", ""))[:8], type(exc).__name__, exc)
-        why = ""
-        if e > 0:
-            arm = e * (1 + PARK_LOCK_ARM)
-            if not record.get("_park_seeded"):
-                # r291 (PARK.2) — THE RESTART SEED, ONCE PER PROCESS, FROM THE COLUMN THAT IS
-                # ACTUALLY WRITTEN: the per-tick best mark lives in `max_premium_seen`
-                # (update_current_premium), which SELECT * rehydrates (`mfe_premium` is written only
-                # at the close). r137: the walk is on the mark too, so the seed is the same basis.
-                record["_park_seeded"] = 1
-                try:
-                    best = float(record.get("max_premium_seen") or 0.0)
-                except (TypeError, ValueError):
-                    best = 0.0
-                if not record.get("_park_armed") and best >= arm:
-                    record["_park_armed"] = 1
-                    logger.info("[park] %s lock RE-ARMED after a restart: persisted best mark %.2f >= %.2f",
-                                str(record.get("trade_id", ""))[:8], best, arm)
-            if mark is not None and not record.get("_park_armed") and mark >= arm:
-                record["_park_armed"] = 1
-                logger.info("[park] %s lock ARMED: mark %.2f >= %.2f",
-                            str(record.get("trade_id", ""))[:8], mark, arm)
-            if mark is not None and record.get("_park_armed") and mark <= e * (1 + PARK_LOCK_FLOOR):
-                why = f"park_lock: mark {mark:.2f} <= {e * (1 + PARK_LOCK_FLOOR):.2f} after +{PARK_LOCK_ARM:.0%}"
-        if stop_why:
-            why = stop_why                                  # r166 (PARK.6): the stop wins the tick, as in the study
         d = record.get("current_delta")
-        d = abs(float(d)) if d not in (None, "") else None
-        if not why and hm >= tuple(PARK_DELTA_FROM_ET) and d and d <= PARK_DELTA_FLOOR:
-            why = f"park_delta_floor: |delta| {d:.3f} <= {PARK_DELTA_FLOOR:.2f}"
-        if not why and hm >= tuple(PARK_CLOSE_ET):
+        try:
+            d = abs(float(d)) if d not in (None, "") else None
+        except (TypeError, ValueError):
+            d = None
+        why = ""
+        if hm >= tuple(PARK_CLOSE_ET):
             why = "park_close_%02d:%02d_ET" % tuple(PARK_CLOSE_ET)
         if not why and _eod_due(record):
             why = _eod_label(record)
@@ -2365,7 +2330,8 @@ class ExitEngine:
         return decision
 
     def _park_stop_read(self, record: TradeRecord, now) -> str:
-        """r166 (PARK.6) — THE X1 UNDERLYING STOP (the sealed study PARK_EXHAUSTION_20261126, arm X1_atr5_1.0; the
+        """r245 (PARK.11): RETIRED - _evaluate_park no longer calls this (CONT has no stop); kept for the purge.
+        r166 (PARK.6) — THE X1 UNDERLYING STOP (the sealed study PARK_EXHAUSTION_20261126, arm X1_atr5_1.0; the
         operator, 2026-11-26: "Yes to land"). "park_stop: ..." when the last COMPLETED 1m close of the underlying
         (strategy/park_plan.stop_close_read: the newest bar starting at or before now's minute - 1, never the forming
         bar) is AT OR BEYOND the row's park_stop_level - a call: close <= level; a put: close >= level - else "".

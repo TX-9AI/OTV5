@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_park_flag.py  v5.1
+tests/check_park_flag.py  v5.2
+v5.2  2026-12-30  OTV5 r245 (PARK.11 CONT) — P4 RE-PINNED (WA section 38.4): NOFILE_DIGEST 9260773992ebcca2 -> b81e53a2a0ea1980
+      (the same harness digest check_hunt_ogap_retired T3 re-pins): PARK's window 10:31-12:34 and its now_et with seconds
+      move the PARK part; RUNAWAY_DIGEST and park = off (0 asks, 0 rows) are unchanged.
 v5.1  2026-11-26  OTV5 r161 (LANE.1) — P1's roster row follows the lanes: SCHEMA["park"] allows on / off / paper_only
       (utils/box_flags.LANES; the operator, 2026-11-25: "I want park paperwalled until we enable it on the cash side").
       Every other check unchanged; paper_only's own behaviour is tests/check_park_paper_wall.py's.
@@ -62,7 +65,7 @@ os.environ["OT_RISK_USD"] = "1050"
 ET = ZoneInfo("America/New_York")
 RETIRED = ("LiquidityHunt", "OGAP")
 COUSINS = ("RunawayContinuation", "PARK")
-NOFILE_DIGEST = "9260773992ebcca2"          # P4: Runaway / PARK asks + skips, paper and live, no file; r154 b8f21c1
+NOFILE_DIGEST = "b81e53a2a0ea1980"   # r245 re-pin (was 9260773992ebcca2)          # P4: Runaway / PARK asks + skips, paper and live, no file; r154 b8f21c1
 RUNAWAY_DIGEST = "f55b99f29ce137d9"         # P4: Runaway's asks + skips alone, paper and live, no file; r154 b8f21c1
 MISSING = os.path.join(_TD, "no_such_box_file")
 FAILED = []

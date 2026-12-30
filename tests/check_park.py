@@ -1,6 +1,18 @@
 #!/usr/bin/env python3
 """
-tests/check_park.py  v5.8
+tests/check_park.py  v5.9
+v5.9  2026-12-30  OTV5 r245 (PARK.11 CONT) — RE-POINTED (WA section 38.4), no check dropped: PARK is the operator's CONT
+      (strategy/park v5.7, park_plan v5.16; the full rule set is gated in tests/check_park_cont.py). The fixture is a CONT
+      day (the 09:30-10:30 first hour, the 09:30-09:44 W, the partner SPX's first hour, a rest-break trigger on the 10:34
+      bar; asked at 10:35:05). K1 READY CALL at 702 (the trigger close 702.30 to the dollar), entry = the mark 1.60, no
+      premium / underlying stop, notes "park_rules=CONT"; K2 +0.15% refused at first_hour_move; K3 GATE-G -> the gap
+      filter: an up hour on a gap down of >= 0.25 W and a down hour on such a gap up are refused at gap_filter (a small
+      adverse gap now passes); K4 the PUT mirror at 698; K5 the window: 10:30 and 12:34 dormant, 10:35:05 and 10:38:00
+      fire, 10:38:30 is late (not_late); K6 no 10:30 bar = NO PLAN, no prior session = the caller's close; K7 ask 0.45 and
+      a one-sided quote refused at contract; K8 unchanged; K9 the size is the plan's: round(RISK_PER_TRADE_USD / (ask x
+      100)) ($1,050 @ 1.62 -> 6; $200 @ 5.00 -> 1) and SPX exactly 1 (the RiskManager rows kept); K10a / K10a2 / K10b the
+      lock is RETIRED: the same mark paths HOLD (a restart's rehydrated row too); K10c the delta floor is RETIRED: every
+      delta holds; K10d-K10f unchanged; K11a / K12 the window is 10:31-12:34. K11b-K15 unchanged.
 v5.8  2026-11-27  OTV5 r169 (CLOCK.1) — RE-POINTED (WA section 38.4): _evaluate_park reads the module's now_et(), not its datetime: at(h, m) pins XE.now_et beside XE.datetime (both restored after K10). Every assertion unchanged.
 v5.7  2026-11-24  OTV5 r155 (BOXF.2, M4) — RE-POINTED (WA 38.4): config.PARK_MODE and its log mode are gone (PARK is on / off
       per box by its box flag `park`, gated in tests/check_park_flag.py). K8 (was "OT_PARK=log: nothing to execute, one
@@ -117,19 +129,38 @@ def _ms(d, h, m):
     return int(datetime(d.year, d.month, d.day, h, m, tzinfo=ET).timestamp() * 1000)
 
 
-def _feed(o930, c1030, c1100, prev_close, with_1100=True, with_prev=True):
+PARTNER = "SPX" if SYM == "QQQ" else "QQQ"
+
+
+def _feed(o930, c1030, c1100, prev_close, with_1100=True, with_prev=True, w=2.0, pmove=None):
+    """r245 (CONT): a CONT day. 09:30-09:44 span W (the 09:30 bar), 09:45-10:29 flat at the open, the 10:30 bar closes
+    c1030 (high / low +-0.10); then the rest-break: 10:31 a new extreme (reset), 10:32 / 10:33 rest, 10:34 closes beyond
+    the extreme at `c1100` (the trigger close; `with_1100` False leaves the 10:30 bar out instead - NO PLAN). The
+    partner moves `pmove` percent (default: the same sign as the hour, 0.50%) from 7000 / 700."""
     if os.path.exists(FEED):
         os.remove(FEED)
     c = sqlite3.connect(FEED)
     c.execute("CREATE TABLE candles (symbol TEXT NOT NULL, interval TEXT NOT NULL, ts_epoch_ms INTEGER NOT NULL, "
               "open REAL, high REAL, low REAL, close REAL, volume REAL, PRIMARY KEY (symbol, interval, ts_epoch_ms))")
-    rows = [(SYM, "1m", _ms(DAY, 9, 30), o930, o930 + .1, o930 - .1, o930 + .05, 1),
-            (SYM, "1m", _ms(DAY, 10, 30), c1030, c1030 + .1, c1030 - .1, c1030, 1)]
+    up = c1030 >= o930
+    rows = [(SYM, "1m", _ms(DAY, 9, 30), o930, o930 + w / 2, o930 - w / 2, o930, 1)]
+    rows += [(SYM, "1m", _ms(DAY, 9, 31 + i), o930, o930 + .05, o930 - .05, o930, 1) for i in range(14)]
+    rows += [(SYM, "1m", _ms(DAY, 9 + (m // 60), m % 60), o930, o930 + .05, o930 - .05, o930, 1) for m in range(45, 90)]
     if with_1100:
-        rows.append((SYM, "1m", _ms(DAY, 11, 0), c1100, c1100 + .1, c1100 - .1, c1100, 1))
+        rows.append((SYM, "1m", _ms(DAY, 10, 30), c1030, c1030 + .1, c1030 - .1, c1030, 1))
+    s = 1 if up else -1
+    ext = c1030 + s * 0.3                                   # 10:31 a new extreme close
+    rows += [(SYM, "1m", _ms(DAY, 10, 31), c1030, max(ext, c1030) + .05, min(ext, c1030) - .05, ext, 1),
+             (SYM, "1m", _ms(DAY, 10, 32), ext, ext + .02, ext - .02, ext - s * 0.02, 1),
+             (SYM, "1m", _ms(DAY, 10, 33), ext, ext + .02, ext - .02, ext - s * 0.01, 1),
+             (SYM, "1m", _ms(DAY, 10, 34), ext, max(c1100, ext) + .05, min(c1100, ext) - .05, c1100, 1)]
     if with_prev:
         rows += [(SYM, "1m", _ms(PREV, 15, 59), 1, 1, 1, prev_close, 1),
                  (SYM, "1m", _ms(PREV, 16, 5), 1, 1, 1, prev_close + 5, 1)]     # after-hours: never the close
+    pm = (0.50 if up else -0.50) if pmove is None else pmove
+    po = 7000.0 if PARTNER == "SPX" else 700.0
+    rows += [(PARTNER, "1m", _ms(DAY, 9, 30), po, po, po, po, 1),
+             (PARTNER, "1m", _ms(DAY, 10, 30), po, po, po, po * (1 + pm / 100.0), 1)]
     c.executemany("INSERT INTO candles VALUES (?,?,?,?,?,?,?,?)", rows)
     c.commit()
     c.close()
@@ -165,53 +196,61 @@ def main():
         return 1
     P = Park()
 
-    def ask(now="11:01", chain=None, prior=None):
+    def ask(now="10:35:05", chain=None, prior=None):
         return P.generate_signal(price_now=702.4, now_et=now, chain=chain or Chain(), prior_close=prior,
                                  day=DAY, symbol=SYM)
 
-    def prep(now="11:01", chain=None, prior=None):
+    def prep(now="10:35:05", chain=None, prior=None):
         return P.prepare(price_now=702.4, now_et=now, chain=chain or Chain(), prior_close=prior, day=DAY, symbol=SYM)
 
-    _feed(700.0, 702.1, 702.4, 699.0)                         # +0.30%, gap +1.0
+    _feed(700.0, 702.1, 702.7, 699.0)                         # +0.30%, gap +1.0 (W 2.0: 0.25 W = 0.50, a call on a gap up)
     s1 = ask()
     # r60 (PARK.4), the operator 2026-10-30: "we ladder in from aggressive to mark & never worse than mark" - the mark.
-    check("K1 READY: a CALL at 702 (nearest 702.4), entry = the mark 1.60 (1.58/1.62), strategy PARK, stop_premium 0, "
-          "underlying_stop 0",
-          s1 is not None and s1.strategy_name == "PARK" and s1.option_side == "call" and float(s1.strike) == 702
-          and abs(s1.entry_premium - 1.60) < 1e-9 and s1.stop_premium() == 0 and float(s1.underlying_stop) == 0,
+    check("K1 READY (r245 CONT): a CALL at 703 (the 10:34 trigger close 702.70 to the dollar), entry = the mark 1.60 "
+          "(1.58/1.62), strategy PARK, stop_premium 0, underlying_stop 0, notes park_rules=CONT",
+          s1 is not None and s1.strategy_name == "PARK" and s1.option_side == "call" and float(s1.strike) == 703
+          and abs(s1.entry_premium - 1.60) < 1e-9 and s1.stop_premium() == 0 and float(s1.underlying_stop) == 0
+          and str(getattr(s1, "notes", "")).startswith("park_rules=CONT"),
           f"{s1 and (s1.strategy_name, s1.option_side, s1.strike, s1.entry_premium, s1.stop_premium(), s1.underlying_stop)}")
 
-    _feed(700.0, 701.05, 701.2, 699.0)                        # +0.15%
+    _feed(700.0, 701.05, 701.6, 699.0)                        # +0.15%
     p2 = prep()
     check("K2 a quiet first hour (+0.15%) is refused at first_hour_move; no signal",
           not p2.ready and "first_hour_move" in p2.unmet and ask() is None, f"{p2.unmet}")
 
-    _feed(700.0, 702.1, 702.4, 701.0)                         # up first hour, gap DOWN
+    _feed(700.0, 702.1, 702.7, 701.0)                         # up first hour, gap DOWN 1.0 >= 0.25 W (0.50)
     p3a = prep()
-    _feed(700.0, 697.9, 697.6, 699.0)                         # down first hour, gap UP
+    _feed(700.0, 697.9, 697.3, 699.0)                         # down first hour, gap UP 1.0
     p3b = prep()
-    check("K3 GATE-G: up on a gap down refused; down on a gap up refused",
-          not p3a.ready and p3a.unmet == ["gate_g"] and not p3b.ready and p3b.unmet == ["gate_g"],
-          f"{p3a.unmet} {p3b.unmet}")
+    _feed(700.0, 702.1, 702.7, 700.4)                         # up first hour, gap DOWN 0.40 < 0.25 W: CONT passes it
+    p3c = prep()
+    check("K3 (r245) GATE-G -> the gap filter: up on a gap down >= 0.25 W refused, down on such a gap up refused, at "
+          "gap_filter; a smaller adverse gap (0.40 < 0.50) passes",
+          not p3a.ready and p3a.unmet == ["gap_filter"] and not p3b.ready and p3b.unmet == ["gap_filter"]
+          and p3c.ready, f"{p3a.unmet} {p3b.unmet} {p3c.ready}/{p3c.unmet}")
 
-    _feed(700.0, 697.9, 697.6, 701.0)                         # down -0.30%, gap down
+    _feed(700.0, 697.9, 697.3, 701.0)                         # down -0.30%, gap down
     s4 = ask()
-    check("K4 the mirror: down on a gap down -> a PUT at 698 (nearest 697.6)",
-          s4 is not None and s4.option_side == "put" and float(s4.strike) == 698, f"{s4 and (s4.option_side, s4.strike)}")
+    check("K4 the mirror: down on a gap down -> a PUT at 697 (the trigger close 697.30)",
+          s4 is not None and s4.option_side == "put" and float(s4.strike) == 697, f"{s4 and (s4.option_side, s4.strike)}")
 
-    _feed(700.0, 702.1, 702.4, 699.0)
-    w = {t: ask(now=t) is not None for t in ("11:00", "11:01", "11:02", "11:03")}
-    check("K5 the window: 11:00 and 11:03 dormant, 11:01 and 11:02 fire",
-          w == {"11:00": False, "11:01": True, "11:02": True, "11:03": False}, f"{w}")
+    _feed(700.0, 702.1, 702.7, 699.0)
+    w = {t: ask(now=t) is not None for t in ("10:30:30", "10:35:05", "10:38:00", "10:38:30", "12:34:00")}
+    p5 = prep(now="10:38:30")
+    check("K5 (r245) the window 10:31-12:34: 10:30 and 12:34 dormant; the 10:34 trigger fires at 10:35:05 and 10:38:00; "
+          "10:38:30 is more than 180 s late (not_late)",
+          w == {"10:30:30": False, "10:35:05": True, "10:38:00": True, "10:38:30": False, "12:34:00": False}
+          and p5.unmet == ["not_late"], f"{w} {p5.unmet}")
 
-    _feed(700.0, 702.1, 702.4, 699.0, with_1100=False)
+    _feed(700.0, 702.1, 702.7, 699.0, with_1100=False)
     p6a = prep()
-    _feed(700.0, 702.1, 702.4, 699.0, with_prev=False)
+    _feed(700.0, 702.1, 702.7, 699.0, with_prev=False)
     p6b, p6c = prep(prior=None), prep(prior=699.0)
-    check("K6 no 11:00 bar -> starved; no prior session -> starved, unless the caller gives one (then ready)",
-          not p6a.ready and not p6b.ready and p6c.ready, f"{p6a.ready} {p6b.ready} {p6c.ready}")
+    check("K6 (r245) no 10:30 bar -> NO PLAN; no prior session -> NO PLAN, unless the caller gives one (then ready)",
+          not p6a.ready and not p6a.unmet and not p6b.ready and not p6b.unmet and p6c.ready,
+          f"{p6a.ready}/{p6a.unmet} {p6b.ready}/{p6b.unmet} {p6c.ready}")
 
-    _feed(700.0, 702.1, 702.4, 699.0)
+    _feed(700.0, 702.1, 702.7, 699.0)
     p7a, p7b = prep(chain=Chain(ask=0.45, bid=0.40)), prep(chain=Chain(ask=1.62, bid=0.0))
     check("K7 the contract: ask 0.45 refused; a one-sided quote refused",
           not p7a.ready and p7a.unmet == ["contract"] and not p7b.ready and p7b.unmet == ["contract"],
@@ -223,17 +262,29 @@ def main():
     finally:
         os.environ.pop("OT_PARK", None)
     f8 = os.path.join(CF, "park_signal.jsonl")
-    check("K8 no log door (r155): OT_PARK=log set, the READY trigger still fires the same CALL 702 @ 1.60, and no "
+    check("K8 no log door (r155): OT_PARK=log set, the READY trigger still fires the same CALL 703 @ 1.60, and no "
           "park_signal.jsonl row is written",
-          s8 is not None and s8.strategy_name == "PARK" and float(s8.strike) == 702
+          s8 is not None and s8.strategy_name == "PARK" and float(s8.strike) == 703
           and abs(s8.entry_premium - 1.60) < 1e-9 and not os.path.exists(f8) and not hasattr(config, "PARK_MODE"),
           f"{s8 and (s8.strategy_name, s8.strike, s8.entry_premium)} row file={os.path.exists(f8)}")
 
     from risk.risk_manager import RiskManager
     z1 = RiskManager(risk_per_trade=1050.0, paper_trading=True).size_for("long_debit", premium=1.62, grade="UNGRADED")
     z2 = RiskManager(risk_per_trade=2500.0, paper_trading=True).size_for("long_debit", premium=9.00, grade="UNGRADED")
-    check("K9 sized flat on the box's risk: $1,050 @ 1.62 -> 6; $2,500 @ 9.00 -> 2",
-          z1.allowed and z1.contracts == 6 and z2.allowed and z2.contracts == 2, f"{z1.contracts} {z2.contracts}")
+    from strategy import park_plan as _PPk
+    _r0 = config.RISK_PER_TRADE_USD
+    try:
+        config.RISK_PER_TRADE_USD = 1050.0
+        c9a = _PPk.cont_contracts("QQQ", 1.62)
+        config.RISK_PER_TRADE_USD = 200.0
+        c9b = _PPk.cont_contracts("QQQ", 5.00)
+        c9c = _PPk.cont_contracts("SPX", 9.00)
+    finally:
+        config.RISK_PER_TRADE_USD = _r0
+    check("K9 (r245) the plan sizes: round(RISK_PER_TRADE_USD / (ask x 100)) - $1,050 @ 1.62 -> 6, $200 @ 5.00 -> 1 (at "
+          "least 1) - and SPX exactly 1; the risk sizer's own rows unchanged ($1,050 @ 1.62 -> 6; $2,500 @ 9.00 -> 2)",
+          z1.allowed and z1.contracts == 6 and z2.allowed and z2.contracts == 2 and (c9a, c9b, c9c) == (6, 1, 1),
+          f"{z1.contracts} {z2.contracts} plan={(c9a, c9b, c9c)}")
 
     import execution.exit_engine as XE
     XE.is_hard_close_time = lambda: False
@@ -267,18 +318,16 @@ def main():
     d_arm = ev(ra, 1.60, 12, 5, bid=1.50)
     d_hold = ev(ra, 1.22, 12, 8, bid=1.18)
     d_out = ev(ra, 1.20, 12, 10, bid=1.15)
-    check("K10a the lock on the MARK: 1.21 holds; mark 1.60 (bid 1.50) arms; armed, mark 1.22 (bid 1.18) holds; "
-          "mark 1.20 exits park_lock",
-          not d_pre.should_exit and not d_arm.should_exit and not d_hold.should_exit and d_out.should_exit
-          and d_out.exit_reason.startswith("park_lock: mark 1.20"),
+    check("K10a (r245) the lock is RETIRED: 1.21, 1.60, 1.22 and 1.20 all HOLD (no stop, no target, no trail)",
+          not d_pre.should_exit and not d_arm.should_exit and not d_hold.should_exit and not d_out.should_exit,
           f"{d_pre.exit_reason!r} {d_arm.exit_reason!r} {d_hold.exit_reason!r} {d_out.exit_reason!r}")
 
     # r137 (LOCK.1): r291's "the bid arms, not the mark" is reversed - a mark at +70% with the bid at +50% ARMS.
     ra2 = rec("k10a2")
     d_m1 = ev(ra2, 1.70, 12, 20, bid=1.50)
     d_m2 = ev(ra2, 1.20, 12, 25, bid=1.25)
-    check("K10a2 mark 1.70 / bid 1.50 ARMS (mark rule); the next mark 1.20 / bid 1.25 exits park_lock",
-          not d_m1.should_exit and d_m2.should_exit and d_m2.exit_reason.startswith("park_lock"),
+    check("K10a2 (r245) mark 1.70 / bid 1.50 then mark 1.20 / bid 1.25: both HOLD (no lock)",
+          not d_m1.should_exit and not d_m2.should_exit,
           f"{d_m1.exit_reason!r} {d_m2.exit_reason!r}")
 
     # r291 (PARK.2): the restart re-arm, through the real store - log_entry, per-tick update_current_premium, then
@@ -295,10 +344,9 @@ def main():
     rb["current_delta"] = 0.5
     _mfe0, _best0 = rb.get("mfe_premium"), rb.get("max_premium_seen")     # as rehydrated, before evaluate() touches it
     d_b = ev(rb, 1.19, 13, 0, bid=1.25)
-    check("K10b a restart re-arms from the PERSISTED best mark: get_open_trades() row (mfe_premium NULL, "
-          "max_premium_seen 1.65) at mark 1.19 (bid 1.25) exits park_lock",
-          bool(_rows) and _mfe0 is None and float(_best0 or 0) == 1.65
-          and d_b.should_exit and d_b.exit_reason.startswith("park_lock"),
+    check("K10b (r245) a restart's rehydrated row (mfe_premium NULL, max_premium_seen 1.65) at mark 1.19 (bid 1.25) "
+          "HOLDS - nothing re-arms, there is no lock",
+          bool(_rows) and _mfe0 is None and float(_best0 or 0) == 1.65 and not d_b.should_exit,
           f"rows={len(_rows)} mfe={_mfe0!r} best={_best0!r} {d_b.exit_reason!r}")
     with sqlite3.connect(os.environ["OT_TRADES_DB"]) as _c:
         _c.execute("DELETE FROM trades WHERE trade_id='k10b-db'")
@@ -309,9 +357,9 @@ def main():
     d_c3 = ev(rec("k10c-none", current_delta=None), 0.6, 12, 0, bid=0.58)
     d_c4 = ev(rec("k10c-zero", current_delta=0.0), 0.6, 12, 0, bid=0.58)
     d_c5 = ev(rec("k10c-put", direction="short", option_side="put", current_delta=-0.25), 0.6, 12, 0, bid=0.58)
-    check("K10c the delta floor: 0.29 at 11:29 holds, 11:30 exits; None / 0.0 hold; a put at -0.25 exits",
-          not d_c1.should_exit and d_c2.should_exit and d_c2.exit_reason.startswith("park_delta_floor")
-          and not d_c3.should_exit and not d_c4.should_exit and d_c5.should_exit,
+    check("K10c (r245) the delta floor is RETIRED: 0.29 at 11:29 and 11:30, None, 0.0 and a put at -0.25 all HOLD",
+          not d_c1.should_exit and not d_c2.should_exit
+          and not d_c3.should_exit and not d_c4.should_exit and not d_c5.should_exit,
           f"{d_c1.exit_reason!r} {d_c2.exit_reason!r} {d_c3.exit_reason!r} {d_c4.exit_reason!r} {d_c5.exit_reason!r}")
 
     d_d = ev(rec("k10d", current_delta=0.35), 0.10, 12, 0, bid=0.09)
@@ -333,9 +381,9 @@ def main():
 
     from execution import position_manager as PM
     rl = PM.rules().get("PARK")
-    check("K11a admission: PARK is NOT cap-exempt (r137), one try, one open, window 11:01-11:03",
+    check("K11a admission: PARK is NOT cap-exempt (r137), one try, one open, window 10:31-12:34 (r245)",
           rl is not None and not rl.cap_exempt and rl.max_tries_per_session == 1 and rl.max_open_of_type == 1
-          and tuple(map(tuple, rl.window)) == ((11, 1), (11, 3)), f"{rl}")
+          and tuple(map(tuple, rl.window)) == ((10, 31), (12, 34)), f"{rl}")
     from database.trade_logger import get_trade_logger
     TL = get_trade_logger()
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -365,7 +413,7 @@ def main():
         return json.loads(p.stdout.strip().splitlines()[-1]) if p.returncode == 0 and p.stdout.strip() else p.stderr[-300:]
     m = [probe({}), probe({"OT_PARK": "log"}), probe({"OT_PARK": "OFF"}), probe({"OT_PARK": "yes"})]
     check("K12 config reads no OT_PARK (r155): no PARK_MODE / PARK_ENV_REFUSED with it unset, log, OFF or yes; "
-          "window 11:01-11:03", all(x == [False, False, [[11, 1], [11, 3]]] for x in m), f"{m}")
+          "window 10:31-12:34 (r245)", all(x == [False, False, [[10, 31], [12, 34]]] for x in m), f"{m}")
 
     src = open(os.path.join(ROOT, "main.py")).read()
     capped = src[src.index("    if _cap_hit:\n        if not _adm_ok:"):]

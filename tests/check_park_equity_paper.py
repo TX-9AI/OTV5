@@ -1,6 +1,17 @@
 #!/usr/bin/env python3
 """
-tests/check_park_equity_paper.py  v5.2
+tests/check_park_equity_paper.py  v5.3
+v5.3  2026-12-30  OTV5 r245 (PARK.11 CONT) — RE-POINTED (WA section 38.4): PARK IS LIVE ON SPX AND QQQ (the operator,
+      2026-12-30: "make it live on SPX ... then make live on SPX cash allowed"; relayed: "QQQ PARK goes LIVE"):
+      deploy/box_flags/SPX and QQQ carry no `park` line (the default, on). The six equities stay park = paper_only and
+      SOFI park = off, exactly as before. E1: the six equities read paper_only (differs names it), QQQ / SPX exist, load
+      ok and read park = on with no park(...) in differs, SOFI off. E2: the equities as before; QQQ / SPX in their own
+      interpreter read PARK ACTIVE, route LIVE on a live box (not walled, not in walled_setups), PAPER on a paper box,
+      Service words "trade", the [flags] line " · park=on runaway=on · ", a paper row still closes PAPER; SOFI DORMANT.
+      E3: is_index / PARK_INDEXES unchanged and the equity tape refill's _park_pair_symbol is QQQ on the equities and
+      "" on QQQ / SPX (as before); the CONT partner feed (_park_partner_symbol, NEW r245) is QQQ on the equities, SPX on
+      QQQ and QQQ on SPX. E4: no EQUITY box can send a live PARK order (the six PAPER, SOFI DORMANT) and QQQ / SPX route
+      LIVE. E5: the equities quote the 2026-12-13 ruling, QQQ and SPX the 2026-12-30 decision, SOFI 2026-12-21.
 v5.2  2026-12-21  OTV5 r210 (BOXF.10) — RE-POINTED, NOTHING DROPPED: SOFI IS A DATA-ONLY BOX (the operator, 2026-12-21:
       "Consider culling SOFI. We added it to test order fills on a cheap stock. Not to actually day trade it." / "I
       agree"): deploy/box_flags/SOFI reads park = off and runaway = off. E1 / E2 / E5 read the EIGHT trading roster files
@@ -54,6 +65,7 @@ DATA_ONLY = ("SOFI",)                                             # r210 (BOXF.1
 NINE = tuple(sorted(ROSTER + DATA_ONLY))
 RULING_SOFI = "Not to actually day trade it."
 RULING_ALL = "All boxes run the PARK setup, paper only until the edge is reconfirmed"
+RULING_LIVE = {"SPX": "make it live on SPX", "QQQ": "QQQ PARK goes LIVE"}     # r245 (2026-12-30)
 RULING = "PARK stays on paper until we see it start winning trades again. I want the setup turned back on for our non-index symbols"
 FAILED = []
 
@@ -82,6 +94,11 @@ try:
     out["start_line"] = BF.start_line(f, "c")
     out["is_index"] = PP.is_index(config.INSTRUMENT)
     out["indexes"] = list(config.PARK_INDEXES)
+    try:
+        from data import candle_feed as CF0
+        out["partner"] = CF0._park_partner_symbol()
+    except Exception as exc:
+        out["partner"] = "IMPORT %s" % type(exc).__name__
     try:
         from data import candle_feed as CF
         out["pair"] = CF._park_pair_symbol()
@@ -126,18 +143,24 @@ def main():
 
     # ── E1 the real files ───────────────────────────────────────────────────
     bad = {}
-    for s in ROSTER:
+    for s in NON_INDEX:
         f = BF.load(s)
         if not (os.path.isfile(BF.path_for(s)) and f.status == "ok" and not f.problems and f.values.get("park") == "paper_only"
                 and "park(paper_only, default on)" in f.differs):
+            bad[s] = (f.status, f.values, f.problems, f.differs)
+    for s in INDEXES:                                           # r245: LIVE - no park line, the default on
+        f = BF.load(s)
+        if not (os.path.isfile(BF.path_for(s)) and f.status == "ok" and not f.problems and f.values.get("park") == "on"
+                and not any(str(d).startswith("park(") for d in f.differs)):
             bad[s] = (f.status, f.values, f.problems, f.differs)
     for s in DATA_ONLY:                                         # r210: SOFI reads park = off (data-only)
         f = BF.load(s)
         if not (os.path.isfile(BF.path_for(s)) and f.status == "ok" and not f.problems and f.values.get("park") == "off"
                 and "park(off, default on)" in f.differs):
             bad[s] = (f.status, f.values, f.problems, f.differs)
-    check("E1 the eight trading roster box files (AMZN CVX GOOGL NFLX QQQ SPX TSLA UNH) exist and read park = paper_only, "
-          "status ok, nothing refused; SOFI (data-only, r210) reads park = off", not bad, f"{bad}")
+    check("E1 the eight trading roster box files exist, status ok, nothing refused: the six equities read park = "
+          "paper_only, QQQ and SPX (r245) park = on with no park line; SOFI (data-only, r210) reads park = off",
+          not bad, f"{bad}")
 
     # ── E2 / E3 each box in its own interpreter ─────────────────────────────
     e2, e3 = {}, {}
@@ -153,6 +176,14 @@ def main():
                and o["describe"] == "paper_only (walled on a live box)"
                and " · park=paper_only runaway=on · " in o["start_line"] and o["close_live_paper_row"] == "PAPER"
                and o["runaway"] == "active")
+        if s in INDEXES:                                        # r245: LIVE on its own account, never walled
+            ok2 = (o["park"] == "on" and o["source"] == os.path.relpath(BF.path_for(s), ROOT)
+                   and o["state"] == "active"
+                   and o["route_live"] == "LIVE" and o["walled_live"] is False and "PARK" not in o["walled_setups"]
+                   and o["route_paper"] == "PAPER" and o["walled_paper"] is False
+                   and o["describe"] == "trade"
+                   and " · park=on runaway=on · " in o["start_line"] and o["close_live_paper_row"] == "PAPER"
+                   and o["runaway"] == "active")
         if s in DATA_ONLY:                                      # r210: data-only - nothing asked, nothing routed
             ok2 = (o["park"] == "off" and o["source"] == os.path.relpath(BF.path_for(s), ROOT)
                    and o["state"] == "dormant" and o["runaway"] == "dormant"
@@ -164,32 +195,40 @@ def main():
                                            "runaway")}
         idx = s in INDEXES
         ok3 = (o["is_index"] is idx and o["indexes"] == ["SPX", "QQQ"]
-               and o["pair"] == ("" if idx else "QQQ"))
+               and o["pair"] == ("" if idx else "QQQ")
+               and o["partner"] == {"QQQ": "SPX", "SPX": "QQQ"}.get(s, "QQQ"))   # r245: the CONT partner feed
         if not ok3:
-            e3[s] = {k: o.get(k) for k in ("is_index", "indexes", "pair")}
-    check("E2 on each box (its own interpreter, the real file): PARK ACTIVE, an opening PARK order routes PAPER on a "
-          "LIVE box (walled) and PAPER on a paper box, Service words 'paper_only (walled on a live box)', the [flags] "
-          "line reads park=paper_only, a paper row closes PAPER on a live box; Runaway ACTIVE; on SOFI (r210) PARK and Runaway "
-          "DORMANT, both routes DORMANT", not e2, f"{e2}")
-    check("E3 the gates stay: is_index False and the QQQ pair subscribed on the seven equities, is_index True and no pair "
-          "on QQQ / SPX, PARK_INDEXES (SPX, QQQ)",
+            e3[s] = {k: o.get(k) for k in ("is_index", "indexes", "pair", "partner")}
+    check("E2 on each box (its own interpreter, the real file): on the six equities PARK ACTIVE, an opening PARK order "
+          "routes PAPER on a LIVE box (walled) and PAPER on a paper box, 'paper_only (walled on a live box)', "
+          "park=paper_only; on QQQ / SPX (r245) PARK ACTIVE, LIVE on a live box (not walled), 'trade', park=on; a paper "
+          "row closes PAPER on a live box; Runaway ACTIVE; on SOFI (r210) PARK and Runaway DORMANT", not e2, f"{e2}")
+    check("E3 the feeds: the equity refill's QQQ pair on the six equities and none on QQQ / SPX, is_index / "
+          "PARK_INDEXES (SPX, QQQ) unchanged; the CONT partner (r245) QQQ on the equities, SPX on QQQ, QQQ on SPX",
           not e3, f"{e3}")
 
     # ── E4 never LIVE ───────────────────────────────────────────────────────
     live = {s: RT.route("PARK", False, BF.load(s).values.get("park")) for s in NINE}
-    check("E4 no roster box can send a live PARK order: route(PARK, live box) over the nine real flags is never LIVE "
-          "(the eight PAPER, SOFI DORMANT)",
-          all(v != RT.LIVE for v in live.values()) and all(live[s] == RT.PAPER for s in ROSTER)
+    check("E4 no equity box can send a live PARK order: route(PARK, live box) over the real flags is PAPER on the six "
+          "equities, DORMANT on SOFI, and LIVE only on QQQ and SPX (r245)",
+          all(live[s] == RT.PAPER for s in NON_INDEX) and all(live[s] == RT.LIVE for s in INDEXES)
           and all(live[s] == RT.DORMANT for s in DATA_ONLY), f"{live}")
 
     # ── E5 the ruling quoted ────────────────────────────────────────────────
     miss = []
-    for s in NON_INDEX + ("QQQ",):
+    for s in NON_INDEX:
         try:
             txt = open(BF.path_for(s), encoding="utf-8").read()
         except OSError:
             txt = ""
-        if (RULING_ALL if s == "QQQ" else RULING) not in txt or "2026-12-13" not in txt:
+        if RULING not in txt or "2026-12-13" not in txt:
+            miss.append(s)
+    for s in INDEXES:                                           # r245: the 2026-12-30 decision
+        try:
+            txt = open(BF.path_for(s), encoding="utf-8").read()
+        except OSError:
+            txt = ""
+        if RULING_LIVE[s] not in txt or "2026-12-30" not in txt:
             miss.append(s)
     for s in DATA_ONLY:                                         # r210: SOFI quotes the 2026-12-21 ruling
         try:
@@ -198,15 +237,16 @@ def main():
             txt = ""
         if RULING_SOFI not in txt or "2026-12-21" not in txt:
             miss.append(s)
-    check("E5 the six equity files and QQQ quote the operator's 2026-12-13 ruling; SOFI its 2026-12-21 ruling",
+    check("E5 the six equity files quote the operator's 2026-12-13 ruling, QQQ and SPX the 2026-12-30 decision (r245); "
+          "SOFI its 2026-12-21 ruling",
           not miss, f"missing: {miss}")
 
     if FAILED:
         print(f"RED — {len(FAILED)} failed: {' '.join(FAILED)}")
         return 1
-    print("GREEN — PARK is asked on the eight trading roster boxes and routes PAPER on a paper box and on a live box (the "
-          "wall), never LIVE; SOFI (data-only, r210) asks nothing and routes DORMANT; the equity commitment gate and the "
-          "QQQ pair stay on the equities (E1-E5)")
+    print("GREEN — PARK is asked on the eight trading roster boxes: PAPER on the six equities on any box (the wall on a "
+          "live one), LIVE on QQQ and SPX (r245); SOFI (data-only, r210) asks nothing and routes DORMANT; the partner "
+          "feeds follow CONT (E1-E5)")
     return 0
 
 

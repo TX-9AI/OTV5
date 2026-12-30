@@ -1,6 +1,14 @@
 #!/usr/bin/env python3
 """
-tests/check_park_c8.py  v5.1
+tests/check_park_c8.py  v5.2
+v5.2  2026-12-30  OTV5 r245 (PARK.11 CONT) — RE-POINTED (WA section 38.4): C8 is RETIRED from PARK (plan-off: first_hour_extended
+      / c8_read stay in strategy/park_plan for the purge, the CONT plan never calls them). U1-U6, R1 and C1 (the pure rule,
+      the study replay, no parameter) are unchanged. W1-W5 now drive the CONT plan at 10:35:05 on a rest-break fixture
+      (the partner's bars in the store) with c8_read replaced by a recorder: W1 an "extended" QQQ long (10:29 already above
+      the first-hour high) FIRES, c8_read is never called, no c8_first_hour_extended / close_1059 / ib_high / ib_low row,
+      no shadow_park_sma50 row, no "[park] SKIP c8" line; W2 a QQQ long fires with no C8 condition; W3 no 10:59 bar
+      (none exists at 10:35) fires; W4 an "extended" QQQ short fires; W5 CVX (an equity, partner QQQ) fires with neither
+      the commitment nor the C8 condition (conditions are CONT's, in the spec's order).
 v5.1  2026-11-15  OTV5 r123 (HYG.27) — OT_RESTING_DB leaves the scratch env (r118 deleted execution/resting_orders.py, its only reader).
 v5.0  2026-11-08  OTV5 r93 (C8.1) — new. PARK SKIPS AN ENTRY THE FIRST HOUR HAS ALREADY OUTRUN (strategy/park_plan v5.7,
       strategy/park v5.3). The operator, 2026-11-08: "Yes, to both". The rule is the frozen, blind-passed C8 of
@@ -13,6 +21,7 @@ v5.0  2026-11-08  OTV5 r93 (C8.1) — new. PARK SKIPS AN ENTRY THE FIRST HOUR HA
   U4  put, close below the low -> extended; equal to the low -> not extended; a put is never read against the high
   U5  missing 10:59 bar / no 09:30-10:29 bar / no direction -> unknown (None), with the reason
   U6  closed bars only: an 11:00 bar (closing 11:01, the window's first minute) far outside the range changes nothing
+  (W1-W5 RE-POINTED at r245, see v5.2: C8 no longer decides; the CONT plan fires without calling it.)
   W1  wired, QQQ (an index): an extended long is refused at c8_first_hour_extended - no signal, unmet is exactly that,
       the condition and close_1059 / ib_high / ib_low rows are on the tick, one "[park] SKIP c8_first_hour_extended"
       line is logged - AND the r90 shadow_park_sma50 row is on the same skipped tick
@@ -175,51 +184,80 @@ def main():
     lg.addHandler(H())
     lg.setLevel(logging.INFO)
 
-    def run(sym, today, prev_close, px, hm_now="11:01"):
+    # ── r245 (PARK.11 CONT): a CONT-firing fixture (as tests/check_park_cont.py) ──
+    def cont_day(o, move_pct, direction="long", w=None, gap=0.0):
+        """{"HH:MM": (o, h, l, c, v)} 09:30-10:34 for one name: W (09:30 bar range) = w or 0.4% of o, the 10:30 close
+        o x (1 + move), then the rest-break: 10:31 a new extreme (reset), 10:32 / 10:33 rests, 10:34 THE TRIGGER."""
+        w = w if w is not None else o * 0.004
+        c = round(o * (1 + move_pct / 100.0), 4)
+        d = {"09:30": (o, o + w / 2, o - w / 2, o, 1.0)}
+        for i in range(1, 60):
+            hh, mm = 9 + (30 + i) // 60, (30 + i) % 60
+            p = o + (c - o) * i / 60.0
+            d["%02d:%02d" % (hh, mm)] = (p, p + .01, p - .01, p, 1.0)
+        d["10:30"] = (c, c + .05, c - .05, c, 1.0)
+        s = 1.0 if direction == "long" else -1.0
+        for k, (a, b, cl) in (("10:31", (.6, .1, .55)), ("10:32", (.5, .2, .3)), ("10:33", (.5, .2, .35)),
+                              ("10:34", (1.2, .5, 1.0))):
+            hi, lo = (c + s * a, c + s * b) if s > 0 else (c + s * b, c + s * a)
+            d[k] = (c + s * b, max(hi, lo), min(hi, lo), c + s * cl, 1.0)
+        return d, o - gap
+
+    def write2(sym, today, prev_close, partner, ptoday, pprev):
         write(sym, today, prev_close)
-        P = Park()
-        prep = P.prepare(price_now=px, now_et=hm_now, chain=Chain(sym, px), prior_close=None, day=day, symbol=sym)
-        write(sym, today, prev_close)
-        sig = Park().generate_signal(price_now=px, now_et=hm_now, chain=Chain(sym, px), prior_close=None, day=day,
-                                     symbol=sym)
+        c = sqlite3.connect(FEED)
+        rows = [(partner, "1m", ms(day, int(k[:2]), int(k[3:])), *v) for k, v in ptoday.items()]
+        rows.append((partner, "1m", ms(prev, 15, 59), pprev, pprev, pprev, pprev, 1.0))
+        c.executemany("INSERT INTO candles VALUES (?,?,?,?,?,?,?,?)", rows)
+        c.commit()
+        c.close()
+
+    called = []
+    _c8 = PP.c8_read
+
+    def run(sym, direction, o, partner, po, extend=False):
+        today, pc = cont_day(o, 0.40 if direction == "long" else -0.40, direction)
+        if extend:                       # the old C8 shape: a first-hour bar far beyond, the 10:30 close past it
+            k = "10:10"
+            b = today[k]
+            today[k] = (b[0], b[1] + (0.2 if direction == "long" else 0), b[2] - (0.2 if direction == "short" else 0),
+                        b[3], 1.0)
+        ptoday, ppc = cont_day(po, 0.40 if direction == "long" else -0.40, direction)
+        PP.c8_read = lambda *a, **k: called.append(sym)
+        try:
+            write2(sym, today, pc, partner, ptoday, ppc)
+            px = today["10:34"][3]
+            prep = Park().prepare(price_now=px, now_et="10:35:05", chain=Chain(sym, px), prior_close=None, day=day,
+                                  symbol=sym)
+            sig = Park().generate_signal(price_now=px, now_et="10:35:05", chain=Chain(sym, px), prior_close=None,
+                                         day=day, symbol=sym)
+        finally:
+            PP.c8_read = _c8
         return prep, sig
 
-    # QQQ long, first hour 700 -> 702.1 (inside a 702.5 high), 10:59 at 703.0 = above the high -> extended
+    C8ROWS = ("close_1059", "ib_high", "ib_low", "c8_first_hour_extended", "shadow_park_sma50")
     del logs[:]
-    prep, sig = run("QQQ", session(700.0, 702.1, 703.0, 703.0, ib_hi=702.5), 699.0, 703.0)
+    prep, sig = run("QQQ", "long", 700.0, "SPX", 7000.0, extend=True)
     ck = prep.tick.checks
-    check("W1 QQQ extended long: refused at c8_first_hour_extended, rows written, SKIP logged, shadow row on the same tick",
-          sig is None and prep.unmet == ["c8_first_hour_extended"]
-          and prep.conditions.get("c8_first_hour_extended", (0, 0, True))[2] is False
-          and all(k in ck for k in ("close_1059", "ib_high", "ib_low", "c8_first_hour_extended"))
-          and "shadow_park_sma50" in ck
-          and any("[park] SKIP c8_first_hour_extended QQQ long" in m for m in logs),
-          f"sig={sig is not None} unmet={prep.unmet} keys={sorted(ck)[:40]} logs={logs[-2:]}")
-    prep, sig = run("QQQ", session(700.0, 702.1, 702.3, 702.4, ib_hi=702.5), 699.0, 702.4)
-    check("W2 QQQ long not extended: fires, condition met",
-          sig is not None and prep.conditions.get("c8_first_hour_extended", (0, 0, False))[2] is True,
+    check("W1 (r245) QQQ 'extended' long: CONT FIRES, c8_read never called, no C8 / shadow rows, no SKIP line",
+          sig is not None and prep.ready and not prep.unmet and not called
+          and not any(k in ck for k in C8ROWS) and "c8_first_hour_extended" not in prep.conditions
+          and not any("SKIP c8" in m for m in logs),
+          f"sig={sig is not None} unmet={prep.unmet} called={called} keys={sorted(ck)[:40]} logs={logs[-2:]}")
+    prep, sig = run("QQQ", "long", 700.0, "SPX", 7000.0)
+    check("W2 (r245) QQQ long: fires, no C8 condition",
+          sig is not None and "c8_first_hour_extended" not in prep.conditions and not called,
           f"sig={sig is not None} unmet={prep.unmet}")
-    prep, sig = run("QQQ", session(700.0, 702.1, None, 703.0, ib_hi=702.5), 699.0, 703.0)
-    check("W3 QQQ no 10:59 bar: FAILS OPEN - fires, condition met (unknown)",
-          sig is not None and prep.conditions.get("c8_first_hour_extended", (0, 0, False))[2] is True
-          and prep.ready, f"sig={sig is not None} unmet={prep.unmet}")
-    prep, sig = run("QQQ", session(700.0, 697.9, 697.0, 697.0, ib_lo=697.5), 701.0, 697.0)
-    check("W4 QQQ extended short: refused at c8_first_hour_extended",
-          sig is None and prep.unmet == ["c8_first_hour_extended"], f"sig={sig is not None} unmet={prep.unmet}")
-    _cr = PP.commitment_read
-
-    def _met(t, cond, **k):
-        cond("pair_agrees", 1.0, True)
-        cond("commitment", 0, True)
-        return True
-    PP.commitment_read = _met
-    try:
-        prep, sig = run("CVX", session(230.0, 231.0, 232.0, 232.0, ib_hi=231.5), 229.0, 232.0)
-    finally:
-        PP.commitment_read = _cr
-    check("W5 CVX (equity, commitment held met) extended long: refused at c8_first_hour_extended",
-          sig is None and prep.unmet == ["c8_first_hour_extended"]
-          and list(prep.conditions).index("commitment") < list(prep.conditions).index("c8_first_hour_extended"),
+    prep, sig = run("QQQ", "long", 700.0, "SPX", 7000.0)
+    check("W3 (r245) QQQ with no 10:59 bar (none exists at 10:35): fires",
+          sig is not None and prep.ready and "close_1059" not in prep.tick.checks, f"sig={sig is not None} unmet={prep.unmet}")
+    prep, sig = run("QQQ", "short", 700.0, "SPX", 7000.0, extend=True)
+    check("W4 (r245) QQQ 'extended' short: CONT fires a put, C8 not asked",
+          sig is not None and sig.option_side == "put" and not called, f"sig={sig is not None} unmet={prep.unmet}")
+    prep, sig = run("CVX", "long", 230.0, "QQQ", 700.0, extend=True)
+    want = ["entry_window", "first_hour_move", "gap_filter", "partner_agrees", "rest_break", "not_late", "contract"]
+    check("W5 (r245) CVX (equity, partner QQQ) 'extended' long: fires; conditions are CONT's alone (no commitment, no C8)",
+          sig is not None and list(prep.conditions) == want and not called,
           f"sig={sig is not None} unmet={prep.unmet} conds={list(prep.conditions)}")
 
     # ── R: the study's own trades ──

@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_manifold_windows.py  v5.0
+tests/check_manifold_windows.py  v5.1
+v5.1  2026-12-30  OTV5 r245 (PARK.11 CONT) — RE-POINTED (WA section 38.4): the SPX box subscribes the CONT partner's (QQQ) 1m
+      bars and tools/manifold_health v5.2 reports them as its PAIR row, so the SPX fixture also holds a current QQQ 1m bar
+      (8 s old, as SPX's own). Every assertion unchanged.
 v5.0  2026-10-25  OTV5 r7 (SPLIT.1) — HEADER RESET AT THE LINEAGE SPLIT. Every entry below this line is the predecessor's history (cited by its own prefix); from here each change to this file counts v5.1, v5.2, ...
 
 v1.1  2026-10-05  OTV4TEST r252 (BOX.18) - the fixture is SPX's board, so the box instrument is PINNED to SPX
@@ -86,6 +89,7 @@ def _build_feed(path, prints_rows=0):
         bar("SPX", iv, age)
         bar("SPX_EXT", iv, age)                   # a live extended subscription
         bar("VIX", iv, age)
+    bar("QQQ", "1m", 8)                           # r245: the CONT partner's 1m row on the SPX box
     for iv, age in (("1m", 4868), ("5m", 5108), ("15m", 5708), ("1h", 9308)):
         bar("VIX_EXT", iv, age)                   # pre-market, segregated
     c.commit()

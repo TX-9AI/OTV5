@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-tests/check_sofi_data_only.py  v5.0
+tests/check_sofi_data_only.py  v5.1
+v5.1  2026-12-30  OTV5 r245 (PARK.11 CONT; the operator 2026-12-30: PARK live on SPX and QQQ) — D7 / D8 RE-POINTED (WA
+      section 38.4): deploy/box_flags/QQQ and SPX drop `park = paper_only` (their r245 sha256 pinned: QQQ 5814bc2eb636ce0e,
+      SPX 1e54ff5c90b09da5; both load park = on, runaway = on); the six equity files stay byte-identical to r209 and
+      paper_only. D8: on a LIVE box QQQ and SPX route Runaway LIVE and PARK LIVE; SPX keeps its counts (1 / 1). SOFI
+      (D1-D6) unchanged.
 v5.0  2026-12-21  OTV5 r210 (BOXF.10) — new. SOFI IS A DATA-ONLY BOX: NO ENTRIES IN ANY MODE, PAPER INCLUDED; IT STILL
       WAKES AND RECORDS. The operator, 2026-12-21: "Consider culling SOFI. We added it to test order fills on a cheap
       stock. Not to actually day trade it." and "I agree" to the plan: SOFI stops trading entirely (no Runaway, no PARK,
@@ -72,8 +77,8 @@ R209_SHA = {                                                    # sha256[:16] of
     "CVX": "ca94317bd48eeeaa",
     "GOOGL": "bdf34699dfdd5f89",
     "NFLX": "55c30834ec1b1de9",
-    "QQQ": "908c76559688e664",
-    "SPX": "982ce1fa2f482763",
+    "QQQ": "5814bc2eb636ce0e",      # r245 (was 908c76559688e664 at r209): park = paper_only dropped (LIVE)
+    "SPX": "1e54ff5c90b09da5",      # r245 (was 982ce1fa2f482763 at r209): park = paper_only dropped (LIVE)
     "TSLA": "a0e6824d1324075a",
     "UNH": "f8c425bd1d43b1ba",
 }
@@ -357,7 +362,8 @@ def main():
             want_counts = {"park_contracts": 1, "runaway_contracts": 1} if s == "SPX" else {}
             o = child(s)
             ok = (sha == R209_SHA[s] and f.status == "ok" and not f.problems
-                  and f.values == {"park": "paper_only", "runaway": "on"} and dict(f.counts) == want_counts
+                  and f.values == {"park": "on" if s in ("QQQ", "SPX") else "paper_only", "runaway": "on"}
+                  and dict(f.counts) == want_counts
                   and not o.get("err") and o["states"].get("PARK") == "active" and o["states"].get(RN) == "active")
             if not ok:
                 bad[s] = (sha, f.values, dict(f.counts), o.get("err") or {k: o["states"].get(k) for k in ("PARK", RN)})
@@ -370,8 +376,8 @@ def main():
         for s, f in (("QQQ", qqq), ("SPX", spx)):
             got[s] = (RT.route(RN, False, f.values.get("runaway")), RT.route("PARK", False, f.values.get("park")),
                       dict(f.counts))
-        ok = got == {"QQQ": ("LIVE", "PAPER", {}),
-                     "SPX": ("LIVE", "PAPER", {"park_contracts": 1, "runaway_contracts": 1})}
+        ok = got == {"QQQ": ("LIVE", "LIVE", {}),                                  # r245: PARK live on QQQ
+                     "SPX": ("LIVE", "LIVE", {"park_contracts": 1, "runaway_contracts": 1})}  # r245: and on SPX
         return ok, f"{got}"
     guard("D8", d8)
 

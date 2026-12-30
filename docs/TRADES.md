@@ -1,5 +1,7 @@
 # TRADES — the specs
 
+**`TRADES.md` v5.44 · 2026-12-30 · r245 (PARK.11 CONT; the operator 2026-12-30: "change the spec on the park trade ... make it live on SPX") — section 9 opens with THE CONT SPEC, which supersedes every older PARK rule below it: the 10:31 first-hour read (>= 0.20%), the 0.25 W gap filter, the partner (SPX <-> QQQ, equities QQQ), the rest-break trigger by the 12:29 bar, the order on the minute after the trigger (more than 3 minutes late = skip), ATM, QQQ / equities $0.50-$5.00 and round(OT_RISK_USD / (ask x 100)) contracts, SPX exactly 1 contract with no band, out at 15:45 only (no stop, no lock, no delta floor, no trail); every CONT row tagged `park_rules=CONT` (trades.notes; plan check `park_rules`). Section 0: PARK's window 10:31-12:34; LIVE on SPX and QQQ (no `park` line on either), paper on the equities.**
+
 **`TRADES.md` v5.43 · 2026-12-26 · r227 (HALF.2; study L-123; the operator 2026-12-26 "yes") — the close paragraph: on a listed 13:00 early close Runaway may open under its normal rules (09:35-10:30), PARK and every other setup open nothing, and every open position is flattened at 12:00:00 ET at the mark through the hard close. Full days unchanged.**
 
 **`TRADES.md` v5.42 · 2026-12-13 · r198 (RUN.14) — Runaway (its AS RUNNING block and the pre-fork doctrine): the arm is ONE 1m close beyond the 50 (single close, as traded; REC-20261208-2) plus the live price beyond at the firing tick, and the ATR floor reads CLOSED 5m bars only (REC-20261127-3; the operator 2026-12-08 "Agree" to both).**
@@ -105,7 +107,7 @@ is its `docs/PLAN_SPEC.md` section.
 |---|---|---|---|---|---|
 | Runaway | `RunawayContinuation` | ON | none (its end is fixed; r68) | 09:35-10:30 | PLAN_SPEC §30 |
 | Liquidity hunt | `LiquidityHunt` | OFF | none (RETIRED r153, TRIM.2: dormant, `OT_HUNT` not read) | 09:35-10:30 | PLAN_SPEC §37 |
-| PARK | `PARK` | ON | box flag `park` (default on; `park = off` in `deploy/box_flags/SYM` stops it on that box, r155; `park = paper_only` paper-walls it on a live box, r161 — QQQ carries it; `docs/ROUTING.md`) | 11:01-11:03 | section 9 below |
+| PARK | `PARK` | ON | box flag `park` (default on; `park = off` in `deploy/box_flags/SYM` stops it on that box, r155; `park = paper_only` paper-walls it on a live box, r161 — QQQ carries it; r245: SPX and QQQ have no line, LIVE; `docs/ROUTING.md`) | 10:31-12:34 | section 9 below |
 | OGAP | `OGAP` | OFF | none (RETIRED r153, TRIM.2: dormant; the box flag `ogap` is gone) | 09:46-10:32 | section 10 below |
 
 A window's end is exclusive: 10:30 means the last entry is 10:29. A switch is ACTIVE at
@@ -809,6 +811,36 @@ and blocks neither.
 ---
 
 ## 9. PARK — `park.py` (the spec) + `park_plan.py` (the plan)
+
+**r245 (PARK.11) — THE CONT SPEC. THIS SUPERSEDES EVERY OLDER PARK RULE IN THIS SECTION.** The operator, 2026-12-30:
+*"change the spec on the park trade ... make it live on SPX. It will paper trade the other symbols ... stick with the one
+contract maximum on SPX ... update our PARK strategy & plan files, give them a version bump ... then make live on SPX cash
+allowed."* The rules (verbatim: "CONT strategy rules", 2026-12-30), as `strategy/park.py` v5.7 states them and
+`strategy/park_plan.py` v5.16 reads them, every bar a closed 1m bar of the box's own feed store:
+
+1. **First hour, read at 10:31:** move = (10:30 1m close - 09:30 1m open) / 09:30 open. >= +0.20% calls, <= -0.20% puts,
+   else no PARK today.
+2. **Gap filter:** gap = 09:30 open - prior close (the vendor's official close first, r236); W = high - low of the
+   09:30-09:44 1m bars. |gap| >= 0.25 W: no puts on a gap up, no calls on a gap down. A smaller gap: no restriction.
+   W from fewer than 10 of its 15 bars: no PARK (fails closed).
+3. **The partner agrees:** SPX <-> QQQ (SPY is not in the fleet; SPX stands in for it), every equity pairs with QQQ.
+   The partner moved >= 0.20% the same way in its own first hour, read from this box's store (r245 subscribes the
+   partner's 1m bars on the index boxes too). No partner bars: no PARK, said once a day, never guessed.
+4. **The rest-break:** from the 10:31 bar, a call needs at least 2 consecutive closes at or below the high since 10:30,
+   then the next close above it is the trigger (a put mirrors on the low). The trigger bar must start by 12:29 (close
+   by 12:30), else no PARK today.
+5. **The order:** on the minute after the trigger bar closes, through the existing one-shot entry (one order led to the
+   predicted mark, never above the mark for PARK, r218; never a stale quote). More than 3 minutes after the trigger bar
+   closed: skipped. ATM: QQQ and equities the strike nearest the trigger close rounded to the dollar; SPX the nearest
+   listed strike. QQQ / equities: ask $0.50-$5.00 and round(OT_RISK_USD / (ask x 100)) contracts, at least 1 (the box's own risk;
+   the operator 2026-12-30 replaced the spec's fixed $500). SPX: exactly 1 contract, no
+   price band (a hard cap in `main._apply_park_cont_size`, above the box flag count).
+6. **The exit:** 15:45 ET (`park_close_15:45_ET`, a patient exit at the mark). No stop, no target, no trail: the X1
+   stop, the +60% / +20% lock and the delta floor are retired. The daily catastrophic cap and every account guard stay.
+
+One PARK per symbol per day; none on a 13:00 half day. Lanes: LIVE on SPX and on QQQ (the operator, 2026-12-30: QQQ PARK goes live), paper on the
+equity boxes. Every CONT entry writes `park_rules=CONT` first in `trades.notes`, and every PARK plan row carries the
+plan check `park_rules` with that note; a PARK row without it was traded under the older rules below.
 
 **OTV4TEST r288 (PARK.1), 2026-10-18.** The operator's friend's 11:00 continuation, renamed PARK.
 The operator, 2026-10-17 18:21 ET: *"Trade it, don't just log it. Paper is free. Call it PARK

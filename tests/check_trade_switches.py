@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-tests/check_trade_switches.py  v5.7
+tests/check_trade_switches.py  v5.8
+v5.8  2026-12-30  OTV5 r245 (PARK.11 CONT) — S9 RE-POINTED (WA section 38.4): PARK's window is 10:31-12:34 (CONT). Every other check unchanged.
 v5.7  2026-11-15  OTV5 r123 (HYG.27) — OT_RESTING_DB leaves the scratch env (r118 deleted execution/resting_orders.py, its only reader).
 v5.6  2026-11-14  OTV5 r110 (WS.3 TRIM) — Breakout left ENTRY_WINDOWS (dormant, off the roster): S8 reads its end from config.BREAKOUT_WINDOW (still 10:30, read by its own module) and pins it absent from ENTRY_WINDOWS; S11 reads Breakout's end from BREAKOUT_WINDOW too. What each check pins is unchanged.
 v5.5  2026-11-09  OTV5 r103 (RETIRE.5 step 2) — S0 adds the GEX fly (strategy.gex_pin_butterfly, OT_GEX_BUTTERFLY); S9 pins PARK's window and the fly's row removed (was the fly's 13:00-15:00). Every other check unchanged.
@@ -146,8 +147,8 @@ def main():
           and acts["breakout"] == "10:30" and ends_ok_brk, f"{ends} {acts} brk_off_roster={ends_ok_brk}")
     # S9 — unchanged rows
     keep = {k: tuple(map(tuple, C.ENTRY_WINDOWS[k])) for k in ("PARK",)}
-    check("S9 PARK keeps its window (11:01-11:03); the TCS row (r88) and the GEX fly row (r103) are removed",
-          keep["PARK"] == ((11, 1), (11, 3)) and "TrendCreditSpread" not in C.ENTRY_WINDOWS
+    check("S9 PARK's window is 10:31-12:34 (r245 CONT); the TCS row (r88) and the GEX fly row (r103) are removed",
+          keep["PARK"] == ((10, 31), (12, 34)) and "TrendCreditSpread" not in C.ENTRY_WINDOWS
           and "GEXPinButterfly" not in C.ENTRY_WINDOWS, str(keep))
 
     import subprocess
