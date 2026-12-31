@@ -1,6 +1,16 @@
 #!/usr/bin/env python3
 """
-tests/check_park_mark_cap.py  v5.0
+tests/check_park_mark_cap.py  v5.1
+v5.1  2026-12-31  OTV5 r247 (PARK.12) — RE-POINTED, NOT DROPPED (WA section 38.4): the operator 2026-12-31 "I think the mark
+      cap is a defect" - r218's mark cap is removed; a PARK one-shot posts the led price capped at the LIVE ASK
+      (lead_entry.ask_cap / ASK_CAP_STRATEGIES; the new rule's own gate is tests/check_park_ask_cap.py A1-A10). K1: mark_cap
+      and MARK_CAP_STRATEGIES are gone, ask_cap brings a buy over the ask down to the ask and leaves one at / under it;
+      K2: the 12-22 replay's led 1.48 posts the ask 1.45; K3 / K4: the tight 3.40 / 3.42 fire posts the ask 3.42 (never
+      the mark 3.41; "PARK ASK CAP"), live and paper; 3.40 / 3.50 (TIGHT, led 3.60) posts the ask 3.50 (was the mark 3.45);
+      K5 (Runaway) and K6 (one shot, rests at 3.42 on a static book, TIMEOUT, spent) assert what they did - K6b reads the
+      spent reason by its prefix ONE_SHOT_GONE_TIMEOUT (r247's fallback appends why it did not post: this fixture's
+      signal carries no CONT late-window deadline, so no fallback; the fallback's own gate is check_park_ask_cap); K7
+      pins the ask cap where the mark cap stood.
 v5.0  2026-12-24  OTV5 r218 (PARK.8; REC-20261222-4) — new. A PARK ENTRY NEVER POSTS ABOVE THE MARK. The operator,
       2026-10-30: "we ladder in from aggressive to mark & never worse than mark". 12-22 QQQ's paper PARK (667P) posted
       BUY 7 @ 1.48 on a 1.44 / 1.45 quote through r188's lead limit (r185 TIGHT: ask 1.45 + q90 0.029): over the ask
@@ -100,23 +110,23 @@ def fire(paper, bid, ask, strategy="PARK"):
 
 
 def k1():
-    a = LE.mark_cap(book(bid=3.40, ask=3.42), 3.45, "SOFI", "buy")
-    b = LE.mark_cap(book(bid=3.40, ask=3.42), 3.40, "SOFI", "buy")
-    c = LE.mark_cap(book(bid=1.44, ask=1.45), 1.48, "QQQ", "buy")
-    d = LE.mark_cap(book(bid=3.40, ask=3.42), 3.38, "SOFI", "sell")
-    e = LE.mark_cap(book(bid=0.0, ask=-1.0), 3.45, "SOFI", "buy")
-    f = LE.mark_cap(book(), None, "SOFI", "buy")
-    g = LE.mark_cap(book(bid=3.40, ask=3.50), 3.47, "SOFI", "buy")
-    check("K1a a buy over the postable mark comes down to it (3.40 / 3.42 mark 3.41: 3.45 -> 3.41)",
-          a == (3.41, True, 3.41), f"{a}")
-    check("K1b a buy at / under the mark is unchanged (3.40 stays 3.40, capped False)", b == (3.40, False, 3.41), f"{b}")
-    check("K1c a half-tick mark rounds UP to the tick, never above the ask (1.44 / 1.45: 1.48 -> 1.45)",
-          c == (1.45, True, 1.45), f"{c}")
-    check("K1d a sell under the mark comes UP to it (3.38 -> 3.41)", d == (3.41, True, 3.41), f"{d}")
+    a = LE.ask_cap(book(bid=3.40, ask=3.42), 3.45)
+    b = LE.ask_cap(book(bid=3.40, ask=3.42), 3.40)
+    c = LE.ask_cap(book(bid=1.44, ask=1.45), 1.48)
+    e = LE.ask_cap(book(bid=0.0, ask=-1.0), 3.45)
+    f = LE.ask_cap(book(), None)
+    g = LE.ask_cap(book(bid=3.40, ask=3.50), 3.47)
+    check("K1a r247: a buy over the ask comes down to the ask (3.40 / 3.42: 3.45 -> 3.42, never the mark 3.41)",
+          a == (3.42, True, 3.42), f"{a}")
+    check("K1b a buy at / under the ask is unchanged (3.40 stays 3.40, capped False)", b == (3.40, False, 3.42), f"{b}")
+    check("K1c 1.44 / 1.45: 1.48 -> the ask 1.45", c == (1.45, True, 1.45), f"{c}")
+    check("K1d (r247: the mark cap's sell side went with it) mark_cap and MARK_CAP_STRATEGIES are gone",
+          not hasattr(LE, "mark_cap") and not hasattr(LE, "MARK_CAP_STRATEGIES"))
     check("K1e an unusable quote / no limit is returned unchanged", e == (3.45, False, None) and f == (None, False, None),
           f"{e} {f}")
-    check("K1f a wide quote: 3.47 on 3.40 / 3.50 -> the mark 3.45", g == (3.45, True, 3.45), f"{g}")
-    check("K1g MARK_CAP_STRATEGIES == ('PARK',)", getattr(LE, "MARK_CAP_STRATEGIES", None) == ("PARK",))
+    check("K1f a wide quote: 3.47 on 3.40 / 3.50 is under the ask - unchanged (the mark 3.45 is no ceiling)",
+          g == (3.47, False, 3.50), f"{g}")
+    check("K1g ASK_CAP_STRATEGIES == ('PARK',)", getattr(LE, "ASK_CAP_STRATEGIES", None) == ("PARK",))
 
 
 def k2():
@@ -124,10 +134,10 @@ def k2():
     bk = book(sym=".QQQ261222P667", bid=1.44, ask=1.45, q_rx=now - 0.17, known=now - 0.05, delta=-0.57, gamma=0.0,
               u=667.10, u_rx=now, u_at_q=667.10, v=0.007)
     lim, why, cls = LE.lead_limit(bk, now, "QQQ")
-    cap = LE.mark_cap(bk, lim, "QQQ", "buy")
+    cap = LE.ask_cap(bk, lim)
     check("K2a 12-22 QQQ 667P 11:01:05: lead_limit still prices 1.48 on 1.44 / 1.45 (r185 TIGHT; r188 unchanged)",
           lim == 1.48 and cls == "POST" and "TIGHT" in why, f"{lim} {cls} {why}")
-    check("K2b ... and the PARK mark cap posts 1.45 (the 1.445 mark up to the tick, never over the ask)",
+    check("K2b ... and the PARK ask cap posts the ask 1.45 (r247; never over the ask)",
           cap[0] == 1.45 and cap[1] and cap[0] <= bk.ask, f"{cap}")
 
 
@@ -136,22 +146,25 @@ def k3():
     b, r = fire(False, 3.40, 3.42)
     want_led = LE.lead_limit(book(bid=3.40, ask=3.42), CLOCK.time(), "SOFI")[0]
     line = " ".join(x for x in _LINES if "BUY 1 order" in x)
-    check("K3a the tight quote's led price is over the mark (the fixture bites: lead_limit > 3.41)",
-          want_led is not None and want_led > 3.41, f"{want_led}")
-    check("K3b LIVE PARK: exactly ONE LIMIT order, at the postable mark 3.41", r == (None, "", 0)
-          and H.posts(b) == [3.41] and b.types == ["Limit"] and len(b.working()) == 1, f"{r} {H.posts(b)} {b.types}")
-    check("K3c the post line says PARK MARK CAP", "PARK MARK CAP 3.41" in line, line[-300:])
+    check("K3a the tight quote's led price is over the ask (the fixture bites: lead_limit > 3.42)",
+          want_led is not None and want_led > 3.42, f"{want_led}")
+    check("K3b LIVE PARK: exactly ONE LIMIT order, at the live ask 3.42 (r247; never the mark 3.41)", r == (None, "", 0)
+          and H.posts(b) == [3.42] and b.types == ["Limit"] and len(b.working()) == 1, f"{r} {H.posts(b)} {b.types}")
+    check("K3c the post line says PARK ASK CAP (and no MARK CAP)", "PARK ASK CAP 3.42" in line and "MARK CAP" not in line,
+          line[-300:])
 
 
 def k4():
     setup()
     fire(True, 3.40, 3.42)
     pr = [round(x.limit, 4) for x in EE._RESTING.values()]
-    check("K4a PAPER PARK posts the same ONE price 3.41", pr == [3.41], f"{pr}")
+    check("K4a PAPER PARK posts the same ONE price 3.42 (the ask)", pr == [3.42], f"{pr}")
     setup()
     fire(True, 3.40, 3.50)
     pr = [round(x.limit, 4) for x in EE._RESTING.values()]
-    check("K4b PAPER PARK on a wide quote (3.40 / 3.50) posts <= the mark 3.45", len(pr) == 1 and pr[0] <= 3.45, f"{pr}")
+    want = LE.lead_limit(book(bid=3.40, ask=3.50), CLOCK.time(), "SOFI")[0]
+    check("K4b PAPER PARK on 3.40 / 3.50 (2.9%: r185 TIGHT, led over the ask) posts min(led, ask) = the ask 3.50, "
+          "never the mark 3.45", len(pr) == 1 and want > 3.50 and pr[0] == 3.50, f"{pr} led {want}")
 
 
 def k5():
@@ -159,8 +172,9 @@ def k5():
     b, r = fire(False, 3.40, 3.42, "RunawayContinuation")
     want = LE.lead_limit(book(bid=3.40, ask=3.42), CLOCK.time(), "SOFI")[0]
     line = " ".join(x for x in _LINES if "BUY 1 order" in x)
-    check("K5 Runaway unchanged: lead_limit's price exactly, over the mark, no MARK CAP",
-          H.posts(b) == [want] and want > 3.41 and "MARK CAP" not in line, f"{H.posts(b)} want {want} {line[-200:]}")
+    check("K5 Runaway unchanged: lead_limit's price exactly, over the ask, no cap",
+          H.posts(b) == [want] and want > 3.42 and "MARK CAP" not in line and "ASK CAP" not in line,
+          f"{H.posts(b)} want {want} {line[-200:]}")
 
 
 def k6():
@@ -168,7 +182,7 @@ def k6():
     b = H.CountingBroker()
     sig = None
     with H.bind(b, EE):
-        CLOCK.market = H.Market(b, [(0, 3.40, 3.42)])            # a static book: the capped 3.41 never fills
+        CLOCK.market = H.Market(b, [(0, 3.40, 3.42)])            # a static book (no touch): the capped 3.42 never fills
         sig = H.signal(H.contract(3.40, 3.42), "PARK")
         EE.EntryEngine(paper_trading=False)._place_single_leg(sig, 1)
     for _ in range(3):                                          # the plan keeps asking every 15 s tick (45 s)
@@ -183,25 +197,28 @@ def k6():
     CLOCK.sleep(15.0)
     with H.bind(b, EE):
         EE.EntryEngine(paper_trading=False)._place_single_leg(sig, 1)
-    check("K6a the capped PARK order rests and is never re-priced while the fire keeps asking (one post 3.41, no cancel "
-          "at 45 s)", rest45 == ([3.41], 0), f"{rest45}")
+    check("K6a the capped PARK order rests and is never re-priced while the fire keeps asking (one post 3.42, no cancel "
+          "at 45 s)", rest45 == ([3.42], 0), f"{rest45}")
     check("K6b at 60 s it is cancelled ONE_SHOT_GONE_TIMEOUT, the fire SPENT, and a further ask posts nothing",
-          why == "ONE_SHOT_GONE_TIMEOUT" and b.n["delete"] == 1 and H.posts(b) == [3.41], f"{why} {b.n} {H.posts(b)}")
+          why.startswith("ONE_SHOT_GONE_TIMEOUT") and b.n["delete"] == 1 and H.posts(b) == [3.42],
+          f"{why} {b.n} {H.posts(b)}")
 
 
 def k7():
     src = open(os.path.join(ROOT, "execution", "entry_engine.py")).read()
     body = src[src.index("def _oneshot_entry("):src.index("def resting_block(")]
     i_none = body.find('logger.info("[oneshot] %s BUY not posted - %s", occ, lwhy)')
-    i_cap = body.find("if pid[0] in _LE.MARK_CAP_STRATEGIES:")
+    i_cap = body.find("if pid[0] in _LE.ASK_CAP_STRATEGIES:")
     i_post = body.find("key = _lr.intent_key(")
-    check("K7a mark_cap is applied in _oneshot_entry for MARK_CAP_STRATEGIES, after the None refusal, before the post",
-          0 < i_none < i_cap < i_post and "_LE.mark_cap(book, limit, INSTRUMENT, \"buy\")" in body,
+    check("K7a r247: ask_cap is applied in _oneshot_entry for ASK_CAP_STRATEGIES, after the None refusal, before the post; "
+          "no mark_cap call is left",
+          0 < i_none < i_cap < i_post and "_LE.ask_cap(book, limit)" in body and "mark_cap" not in body,
           f"{i_none} {i_cap} {i_post}")
     le = open(os.path.join(ROOT, "execution", "lead_entry.py")).read()
     ce = open(os.path.join(ROOT, "configure.sh")).read() if os.path.exists(os.path.join(ROOT, "configure.sh")) else ""
     check("K7b no env / config / configure.sh key for the cap",
-          not re.search(r"os\.environ[^\n]*MARK_CAP|getenv[^\n]*MARK_CAP", le + body) and "MARK_CAP" not in ce)
+          not re.search(r"os\.environ[^\n]*_CAP_STRAT|getenv[^\n]*_CAP_STRAT", le + body) and "ASK_CAP" not in ce
+          and "MARK_CAP" not in ce)
 
 
 def run(fn):
@@ -222,7 +239,7 @@ def main():
     if FAILED:
         print(f"RED — {len(FAILED)} failed: {sorted(set(FAILED))}")
         return 1
-    print("GREEN — a PARK one-shot never posts above the mark; Runaway and the one shot unchanged")
+    print("GREEN — a PARK one-shot posts the led price capped at the live ask (r247); Runaway and the one shot unchanged")
     return 0
 
 

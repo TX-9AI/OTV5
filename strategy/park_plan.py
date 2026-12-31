@@ -1,5 +1,18 @@
 """
-strategy/park_plan.py  v5.16
+strategy/park_plan.py  v5.17
+v5.17 2026-12-31  OTV5 r247 (PARK.12) — A SPENT PARK FIRE STOPS RE-FIRING FOR THE REST OF THE SESSION. 12-31 QQQ: after the
+      one-shot was cancelled ONE_SHOT_GONE_RAN at 11:02:28 ET the plan logged "[park] FIRE ..." every tick until the
+      180 s late skip, and each one wrote a TAKE row and a new plan_ledger TRIGGERED row that the next closed "superseded
+      - never filled" (24 rows 11:02:28-11:04:58; no order sent). ParkPlan.prepare, once every rule has cleared and the
+      contract is picked (the trigger logic unchanged), asks NEW _spent_why(day, sym): the session's latch, else
+      execution/entry_engine.fire_spent("PARK") (the engine's own spent record, read from the module already loaded;
+      never imported here). Spent -> ONE INFO line "[park] SPENT <direction> - ... no re-fire, no new ledger row for the
+      rest of the session", latched per (day, symbol) in NEW _SPENT_SAID (the engine forgets an unasked spent pin after
+      45 s; the plan does not), and from then a HOLD row naming it (DEBUG; HOLD opens no ledger row), never ready, so
+      Park.generate_signal returns no signal; the normal not_late refusal follows as before. A resting (unspent) order
+      (the first or the one fallback) is still tended by the plan's asks, unchanged. NEW late_epoch(day, trigger) and
+      ParkPreparation.late_epoch -> signal.park_late_epoch: the trigger close + PARK_LATE_S as an epoch, the deadline of
+      entry_engine's one PARK fallback order (r247; the same 180 s late skip).
 v5.16 2026-12-30  OTV5 r245 (PARK.11 CONT; the operator 2026-12-30: "change the spec on the park trade ... make it live on
       SPX ... update our PARK strategy & plan files, give them a version bump") — THE PLAN READS THE OPERATOR'S CONT SPEC;
       THE 11:00 TRADE'S READS NO LONGER DECIDE. ParkPlan.prepare, in the spec's order, every bar a CLOSED 1m bar of this
@@ -894,6 +907,19 @@ def late_seconds(trigger_hm: str, now_hms) -> Optional[float]:
     return (h * 3600 + m * 60 + s) - (th * 3600 + tm * 60 + 60)
 
 
+def late_epoch(day, trigger_hm: str) -> Optional[float]:
+    """r247 (PARK.12) - the epoch of the late skip: the trigger bar's close (its start + 1 minute, ET on `day`) +
+    config.PARK_LATE_S - the instant late_seconds() passes PARK_LATE_S. None when unreadable."""
+    try:
+        from datetime import datetime as _dt
+        from utils.time_utils import ET as _ET
+        th, tm = (int(x) for x in str(trigger_hm).split(":")[:2])
+        t0 = _ET.localize(_dt(day.year, day.month, day.day, th, tm))   # pytz: localize, never tzinfo= (LMT)
+        return t0.timestamp() + 60.0 + float(config.PARK_LATE_S)
+    except Exception:                                           # noqa: BLE001
+        return None
+
+
 def one_contract(symbol: str) -> bool:
     """SPX (config.PARK_ONE_CONTRACT): exactly 1 contract, no price band."""
     return str(symbol or "").strip().upper() in tuple(s.upper() for s in config.PARK_ONE_CONTRACT)
@@ -945,6 +971,22 @@ def in_band(symbol: str, ask) -> bool:
 
 
 _PARTNER_SAID: set = set()
+_SPENT_SAID: dict = {}     # r247 (PARK.12): (day, symbol) -> why - a spent PARK fire, latched for the session
+
+
+def _spent_why(day, sym: str) -> str:
+    """r247 (PARK.12) - '' or why this session's PARK fire is SPENT: the latch, else the entry engine's own spent record
+    (execution/entry_engine.fire_spent, read only when that module is already loaded - a plan never imports the
+    engine). Never raises."""
+    try:
+        w = _SPENT_SAID.get((day, sym))
+        if w:
+            return w
+        import sys as _sys
+        ee = _sys.modules.get("execution.entry_engine")
+        return str(ee.fire_spent("PARK") or "") if ee is not None and hasattr(ee, "fire_spent") else ""
+    except Exception:                                           # noqa: BLE001
+        return ""
 
 # r245 (PARK.11) — THE RULE-SET TAG. The setup keeps the name PARK; every CONT PARK entry writes this into trades.notes
 # (signal.notes -> entry_engine._book_fill) and every PARK plan tick carries it as a note, so history never pools the
@@ -956,7 +998,7 @@ class ParkPreparation:
     """What the search found. `ready` is True ONLY when every bar cleared."""
     __slots__ = ("tick", "spec", "conditions", "unmet", "ready", "direction", "side", "move_pct", "gap",
                  "spot", "contract", "premium", "price_now", "bid", "ask", "stop", "contracts", "trigger",
-                 "partner", "symbol")
+                 "partner", "symbol", "late_epoch")
 
     def __init__(self, tick, spec):
         self.tick, self.spec = tick, spec
@@ -971,6 +1013,7 @@ class ParkPreparation:
         self.trigger = None                     # r245: the rest-break's trigger bar "HH:MM"
         self.partner = ""
         self.symbol = ""
+        self.late_epoch = None                  # r247: the trigger close + PARK_LATE_S, epoch (the fallback's deadline)
 
     def cond(self, name, current, met, note: str = ""):
         required = self.spec.CONDITIONS.get(name, "")
@@ -1000,12 +1043,13 @@ class ParkPreparation:
             underlying_stop=0.0,                 # no structure stop: CONT has none
             underlying_target=0.0,
             strike=c.strike, expiry=getattr(c, "expiry", ""),
-            entry_premium=float(self.premium),   # THE MARK (PARK.4); the one-shot leads it, capped (r218)
+            entry_premium=float(self.premium),   # THE MARK (PARK.4); the one-shot leads it, capped at the ask (r247)
             contract=c,
             entry_delta=getattr(c, "delta", None),
             stop_loss_pct=1.0,                   # no premium stop (stop_premium = 0)
         )
         sig.park_contracts = int(self.contracts)     # r245: main._apply_park_cont_size books exactly this
+        sig.park_late_epoch = self.late_epoch        # r247: the one fallback order never posts past this (late skip)
         sig.notes = (PARK_RULES_TAG + (" | " + sig.notes if getattr(sig, "notes", "") else ""))   # r245: the rule set
         logger.info("[park] FIRE %s — %s", self.direction, self.trade_line())
         return self.tick.take(sig)
@@ -1210,6 +1254,16 @@ class ParkPlan:
         # r177 (ROUND.1) — the mark snapped TOWARD THE FILL SIDE, a buy UP to the underlying's tick, never above the ask.
         from execution.tick_size import snap_fill
         prep.premium = snap_fill((bid + ask) / 2.0, "buy", symbol=sym, bid=bid, ask=ask)
+        # r247 (PARK.12) — a SPENT fire (the one shot ran, died or was skipped) never fires again this session
+        sp = _spent_why(day, sym)
+        if sp:
+            if (day, sym) not in _SPENT_SAID:
+                _SPENT_SAID[(day, sym)] = sp
+                logger.info("[park] SPENT %s - the one-shot for the %s trigger is over (%s); no re-fire, no new ledger "
+                            "row for the rest of the session", direction, rb["trigger"], sp)
+            t.hold("the fire is SPENT (%s) - one shot, no re-fire this session" % sp)
+            return prep
+        prep.late_epoch = late_epoch(day, rb["trigger"])   # r247: the same 180 s late skip, as an epoch
         prep.ready = True
         t.anchor(trigger=rb["close"])
         return prep

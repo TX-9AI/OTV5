@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-tests/check_paper_liquid.py  v5.16
+tests/check_paper_liquid.py  v5.17
+v5.17 2026-12-31  OTV5 r247 (PARK.12) — L5c RE-PINNED, NOT WEAKENED: r247 changes entry_engine.py on purpose (the PARK ask
+      cap in place of r218's mark cap, NEW fire_spent, and the one PARK fallback - FALLBACK_STRATEGIES / FALLBACK_ON,
+      _park_fallback, its branch in _oneshot_entry and _cancel; tests/check_park_ask_cap A1-A14). L5c's question is
+      unchanged: entry_engine.py still passes no post_n / kind to paper_fill; the pin is now R247_EE 64af31432a3c4a30
+      (R240_EE kept).
 v5.16  2026-12-30  OTV5 r245 (PARK.11 CONT) — L6a RE-PINNED, NOT WEAKENED: exit_engine's only body change is _evaluate_park (the X1
       stop, the lock and the delta floor removed; the 15:45 close and the EOD backstop kept) and _park_stop_read's docstring;
       no live close path, place_exit_order or the 15:55 cross changes. The pin is now R245_XE 05add2c29b59d81d (R239_XE kept).
@@ -149,6 +154,7 @@ R218_EE = "a0670845c6e9ec75"   # r218 (PARK.8): the PARK mark cap in _oneshot_en
 R219_EE = "ca1811c802ee723b"   # r219 (ENTRY.14): the MATRIX_FAIL re-entry
 R227_EE = "0d5bac24fd639126"   # r227 (HALF.2): the half-day per-setup order gate (_half_day_open)
 R240_EE = "77267982ce4370d1"   # r240 (FILL.6): a rapid shot keeps the walk's timing ledger entry (record only)
+R247_EE = "64af31432a3c4a30"   # r247 (PARK.12): the PARK ask cap, fire_spent and the one PARK fallback
 R214_XE = "5df8fe16fb49216b"   # r214 (EXIT.21): exit_engine.py less its docstring and _paper_close_strict - replace + cap
 R216_XE = "d3b12b7257dca1dd"   # r216 (LEAD.5): + the led close (_exit_limit, _led_close_px) and the row-move replace
 R216B_XE = "d3c7d505d3997d1d"  # r216b (LEAD.6): + the index stop one tick under the bid (_stop_close_px, _snap_bid)
@@ -369,8 +375,8 @@ def l5():
     check("L5c entry_engine.py passes no post_n / kind to paper_fill and, but for its header docstring and r204's "
           "log-only LOG.8 notice, is byte-identical to r227's pin (every paper and live entry path; r204 ENTRY.9 "
           "re-pinned it from r201's, r205 ARMED from r204's)",
-          "post_n" not in src and "kind=\"exit\"" not in src and got == R240_EE,
-          f"digest {got} pinned {R240_EE} (r240; r227 was {R227_EE}, r219 was {R219_EE}, r218 was {R218_EE}, r211 was {R211_EE}, r209 was {R209_EE}, r208 {R208_EE}, r205 {R205_EE}, r204 {R204_EE}, r201 "
+          "post_n" not in src and "kind=\"exit\"" not in src and got == R247_EE,
+          f"digest {got} pinned {R247_EE} (r247; r240 was {R240_EE}, r227 was {R227_EE}, r219 was {R219_EE}, r218 was {R218_EE}, r211 was {R211_EE}, r209 was {R209_EE}, r208 {R208_EE}, r205 {R205_EE}, r204 {R204_EE}, r201 "
           f"{R201['execution/entry_engine.py']})")
     S.setup()
     m0 = S.last_id()

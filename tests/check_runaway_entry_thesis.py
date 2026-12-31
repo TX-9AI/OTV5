@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_runaway_entry_thesis.py  v5.3
+tests/check_runaway_entry_thesis.py  v5.4
+v5.4  2026-12-31  OTV5 r247 (PARK.12) — E5 RE-POINTED, NOT WEAKENED: PARK's TIMEOUT still spends the fire, but r247's one
+      PARK fallback appends why it did not post to the spent reason (this fixture's signal carries no CONT late-window
+      deadline, so no fallback is posted); E5 reads PARK's reason by its prefix ONE_SHOT_GONE_TIMEOUT, exactly one spent
+      pin. Every Runaway assertion is unchanged; the fallback's own gate is tests/check_park_ask_cap.py.
 v5.3  2026-12-20  OTV5 r209 (ENTRY.12) — E1 RE-POINTED, NOT DROPPED: on the fresh 3.45 / 3.55 quote the staged fire posts the
       LIVE formula (runaway_plan.live_limit: min(mid + 0.5 x half, ask - 1 tick) = 3.52) in the same call, "capped no",
       still with one read_book + one fresh and zero rest_quote; the stale half (4.7 s: nothing posts, ASKCAP_REFUSED,
@@ -363,7 +367,7 @@ def main():
     ok5 = (res5["timeout"][0] == 1 and not res5["timeout"][1] and res5["timeout"][2] == 0
            and res5["again"] == (2, 1) and res5["one working"] == (2, 1)
            and res5["ran"][0] == 1 and not res5["ran"][1] and res5["ran"][2]
-           and res5["park"] == ["ONE_SHOT_GONE_TIMEOUT"])
+           and len(res5["park"]) == 1 and str(res5["park"][0]).startswith("ONE_SHOT_GONE_TIMEOUT"))
     check("E5 (C) a Runaway TIMEOUT / RAN cancel does NOT spend the fire: the next fire posts again (one working order "
           "at a time); PARK's TIMEOUT still spends", ok5, f"{res5}")
 

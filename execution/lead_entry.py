@@ -1,5 +1,16 @@
 """
-execution/lead_entry.py  v5.5
+execution/lead_entry.py  v5.6
+v5.6  2026-12-31  OTV5 r247 (PARK.12; the operator 2026-12-31: "I think the mark cap is a defect") — A PARK ENTRY IS THE
+      LED ONE-SHOT, CAPPED AT THE LIVE ASK; THE r218 MARK CAP GOES. 12-31 QQQ 11:02 ET 661P: led 1.72 on 1.65 / 1.67 (r185
+      TIGHT: arrival ask 1.685 + q90 0.033, ceiling 1.92 = the ask + 15%), r218 posted the mark 1.66, the quote ran 1.68
+      -> 1.84 and the order was cancelled ONE_SHOT_GONE_RAN after 13 s. The standing entry rule (12-10: one order, led to
+      the predicted mark, capped at the ask, no chase) and the CONT spec (buy at the ask; the L-142 backtest's fills)
+      both put the ceiling at the ask, not the mark. MARK_CAP_STRATEGIES and mark_cap() are removed (no other caller).
+      NEW ASK_CAP_STRATEGIES ("PARK",) and ask_cap(book, limit): a buy over the fresh quote's ask comes down to the ask;
+      at / under it is unchanged. The shared lead_limit is NOT bounded by the ask on a TIGHT quote (led_price's ceiling
+      is the ask + CEIL_PCT 15% of the premium, a guard only), so the cap is needed for PARK; on a wide quote lead_limit
+      already caps at the ask / ask - 1 tick and ask_cap never binds. lead_limit, led_price, every constant and
+      Runaway's price are unchanged.
 v5.5  2026-12-24  OTV5 r218 (PARK.8; REC-20261222-4; the operator 2026-10-30: "we ladder in from aggressive to mark &
       never worse than mark") — A PARK ENTRY NEVER POSTS ABOVE THE MARK. 12-22 QQQ's paper PARK posted BUY 7 @ 1.48 on a
       1.44 / 1.45 quote (r185 TIGHT: arrival ask 1.45 + q90 0.029): over the ask and $0.035 over the 1.445 mark. NEW
@@ -84,6 +95,7 @@ ENTRY ORDERS ONLY, for every plan whose plan file says PRICING = "mark" (Runaway
                       under the fresh ask (never >= the ask), except a spread of <= CAP_AT_ASK_TICKS (2) ticks, where the
                       cap is the ask (a 1-2 tick index quote can still fill); then the WIDE CAP <= the FRESH mid +
                       WIDE_CAP_FRAC (0.5) x half_spread, down to the tick, on > 2-tick spreads. The caps win over the floor.
+   PARK (r247 ASK_CAP_STRATEGIES): the price above, then min(it, the fresh ask) - ask_cap(); never above the ask.
 3. LET IT REST (the operator, 2026-12-10: "Lead it and let it rest. Don't chase it. Don't cancel it unless it's not
    coming back"). entry_engine posts exactly ONE order and never re-prices or re-posts it; it is cancelled only when it
    is not coming back: ONE_SHOT_GONE_THESIS (the plan stopped asking), _WINDOW (the entry window ended), _TIMEOUT (60 s),
@@ -435,34 +447,24 @@ def q90_for(symbol: str, now=None) -> float:
     return q
 
 
-MARK_CAP_STRATEGIES = ("PARK",)   # r218 (PARK.8): these plans' one-shot entry never posts worse than the mark
+ASK_CAP_STRATEGIES = ("PARK",)    # r247 (PARK.12): these plans' one-shot BUY is the led price, never above the live ask
 
 
-def mark_cap(book, limit, symbol: str = "", side: str = "buy"):
-    """r218 (PARK.8) - (price, capped, mark_px). mark_px = the POSTABLE mark of the fresh quote: tick_size.snap_fill(mid,
-    side) on the quote's own tick (r177 ROUND.1's mark rung - a buy up to the tick, never above the ask; a sell down,
-    never below the bid). A buy above mark_px comes down to it; a sell below it comes up to it; anything else is
-    returned unchanged (capped False). An unusable quote or no limit -> (limit, False, None): the caller's own refusal
-    paths decide. Pure, never raises."""
+def ask_cap(book, limit):
+    """r247 (PARK.12) - (price, capped, ask). A buy limit above the fresh quote's ask comes down to the ask (capped
+    True); at / under it, unchanged (capped False). The ask is a listed price (the venue's own quote), so the result is
+    on the tick. An unusable quote or no limit -> (limit, False, None): the caller's own refusal paths decide. Pure,
+    never raises."""
     try:
-        from execution.entry_ladder import _increment
-        from execution.tick_size import snap_fill
         if limit is None:
             return limit, False, None
         b, a = float(book.bid), float(book.ask)
         if a <= 0 or b < 0 or a < b:
             return limit, False, None
-        sd = "sell" if str(side or "").lower() == "sell" else "buy"
-        mid = (a + b) / 2.0
-        inc = _increment(symbol, mid, b, a)
-        inc = float(inc) if inc and float(inc) > 0 else 0.01
-        m = round(snap_fill(mid, sd, inc=inc, bid=b, ask=a), 4)
         lim = float(limit)
-        if sd == "buy" and lim > m + 1e-9:
-            return m, True, m
-        if sd == "sell" and lim < m - 1e-9:
-            return m, True, m
-        return lim, False, m
+        if lim > a + 1e-9:
+            return round(a, 4), True, a
+        return lim, False, a
     except Exception:                                          # noqa: BLE001
         return limit, False, None
 

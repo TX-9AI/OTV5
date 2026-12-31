@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """
-tests/check_mark_rapid.py  v5.6
+tests/check_mark_rapid.py  v5.7
+v5.7  2026-12-31  OTV5 r247 (PARK.12) — M1b AND M3b RE-PINNED, NOT DROPPED: the r218 mark cap is removed (the operator
+      2026-12-31 "I think the mark cap is a defect"); a PARK entry still posts exactly ONE order after the 1 s stream wait,
+      now at its led price capped at the live ask (lead_entry.ask_cap): on 3.40 / 3.50 (2.9%, r185 TIGHT, led 3.60) the
+      post is the ask 3.50 (was the mark 3.45). _park(bid, ask) = ask_cap(_led).
+      Every Runaway and exit assertion unchanged; the cap's own gate is tests/check_park_ask_cap.py.
 v5.6  2026-12-24  OTV5 r218 (PARK.8) — M1b AND M3b RE-PINNED, NOT DROPPED: a PARK entry still posts exactly ONE order
       after the 1 s stream wait, now at its led price capped at the postable mark (lead_entry.mark_cap: the fresh mid up
       to the tick, never above the ask; the operator 2026-10-30 "never worse than mark"): 3.45 on 3.40 / 3.50 (the led
@@ -385,8 +390,8 @@ def m1():
     _setup()
     b = CountingBroker()
     enter(b, [(0, 3.40, 3.50)], strategy="PARK", start_et=_dt.datetime(2026, 12, 4, 11, 1, 5, tzinfo=_ET))
-    check("M1b a PARK entry likewise posts ONE order, at the led price capped at the mark (r218: 3.45)",
-          posts(b) == [_park(3.40, 3.50)] and _park(3.40, 3.50) == 3.45, f"posts {posts(b)}")
+    check("M1b a PARK entry likewise posts ONE order, at the led price capped at the ask (r247: led over the ask -> 3.50)",
+          posts(b) == [_park(3.40, 3.50)] and _park(3.40, 3.50) == 3.50 < _led(3.40, 3.50), f"posts {posts(b)}")
     _setup()
     b = CountingBroker()
     r = enter(b, [(0, 3.40, 3.55), (5.0, 3.41, 3.47)], touch="buy")   # r188: the ask comes down to the mark-led 3.48
@@ -443,8 +448,8 @@ def m3():
             EE.EntryEngine(paper_trading=False)._place_single_leg(signal(contract(3.40, 3.50), "PARK"), 1)   # r204
         finally:
             EE.EntryEngine._walk_budget_s = _wb
-    check("M3b the same row turning fresh at 0.5 s (inside the 1 s wait) posts its led price capped at the mark, 3.45 "
-          "(PARK: the stream wait; r218 mark cap)", posts(b)[:1] == [_park(3.40, 3.50)] and _park(3.40, 3.50) == 3.45,
+    check("M3b the same row turning fresh at 0.5 s (inside the 1 s wait) posts its led price capped at the ask "
+          "(PARK: the stream wait; r247 ask cap)", posts(b)[:1] == [_park(3.40, 3.50)] and _park(3.40, 3.50) == 3.50,
           f"posts {posts(b)}")
 
     _setup()
@@ -548,9 +553,9 @@ def _led(bid, ask):
 
 
 def _park(bid, ask):
-    """r218 (PARK.8): a PARK entry's post = the led price capped at the postable mark."""
+    """r247 (PARK.12): a PARK entry's post = the led price capped at the live ask (r218's mark cap removed)."""
     from types import SimpleNamespace as _NS
-    return LE.mark_cap(_NS(bid=bid, ask=ask), _led(bid, ask), "SOFI", "buy")[0]
+    return LE.ask_cap(_NS(bid=bid, ask=ask), _led(bid, ask))[0]
 
 
 def _paper_out(bid, ask, reason, mark):

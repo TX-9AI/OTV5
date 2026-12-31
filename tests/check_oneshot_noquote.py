@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """
-tests/check_oneshot_noquote.py  v5.6
+tests/check_oneshot_noquote.py  v5.7
+v5.7  2026-12-31  OTV5 r247 (PARK.12) — Q4 RE-PINNED, NOT WEAKENED: r247 changes _oneshot_entry on purpose (r218's PARK mark
+      cap replaced by the ask cap - lead_entry.ask_cap for ASK_CAP_STRATEGIES; the one PARK fallback's pricing branch
+      (signal.park_fallback: the fresh ask) and r.fallback; tests/check_park_ask_cap A1-A14). Q4's behaviour assertion is
+      unchanged (no fresh quote, no staged price -> no broker session / account / place_order reached); _oneshot_entry
+      (less the lines tagged "r204 (") is pinned to r247's digest R247_ONESHOT (R219_ONESHOT kept for the record);
+      enter() stays r227's.
 v5.6  2026-12-26  OTV5 r227 (HALF.2) — Q4 RE-PINNED, NOT WEAKENED: r227 changes EntryEngine.enter on purpose (its order gate is now
       "entries_open() and not _half_day_open(strategy)": on a 13:00 half day RunawayContinuation may post; tests/check_half_day_runaway
       H1-H6). Q4's behaviour assertion is unchanged (no fresh quote, no staged price -> no broker session / account /
@@ -82,6 +88,7 @@ R208_ONESHOT = "4723348ad65b82f5"                       # r208 (ENTRY.11): + the
 R209_ONESHOT = "ddedf6ffbe945c78"                       # r209 (ENTRY.12): the staged branch posts the live formula
 R218_ONESHOT = "4a83918f03d479aa"                       # r218 (PARK.8): the PARK mark cap after the price
 R219_ONESHOT = "ba573e0ad182ab12"                       # r219 (ENTRY.14): the MATRIX_FAIL re-entry branch
+R247_ONESHOT = "d045e3637b6440fa"                       # r247 (PARK.12): the ask cap + the one PARK fallback branch
 R227_ENTER = "808ff8f8134e10f4"                         # r227 (HALF.2): enter's order gate asks _half_day_open after entries_open()
 
 
@@ -272,9 +279,9 @@ for nm, want in R203.items():
     seg = ast.get_source_segment(src, fn[0]) if fn else ""
     seg = "".join(ln for ln in seg.splitlines(True) if "r204 (" not in ln)
     dig[nm] = hashlib.sha256(seg.encode()).hexdigest()[:16]
-    ok_d = ok_d and dig[nm] == (R219_ONESHOT if nm == "_oneshot_entry" else R227_ENTER)
+    ok_d = ok_d and dig[nm] == (R247_ONESHOT if nm == "_oneshot_entry" else R227_ENTER)
 check("Q4 still no order off a stale quote: live _place_single_leg -> (None, '', 0) with no broker session / account "
-      "reached; enter is r227's (re-pinned) but for the lines tagged 'r204 ('; _oneshot_entry is r219's (re-pinned)",
+      "reached; enter is r227's (re-pinned) but for the lines tagged 'r204 ('; _oneshot_entry is r247's (re-pinned)",
       ret == (None, "", 0) and not BROKER and ok_d, f"ret={ret} broker={BROKER} digests={dig} want={R203}")
 
 # ── Q5 ─────────────────────────────────────────────────────────────────────────

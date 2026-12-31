@@ -1,5 +1,14 @@
 """
-execution/entry_engine.py  v5.36
+execution/entry_engine.py  v5.37
+v5.37 2026-12-31  OTV5 r247 (PARK.12; the operator 2026-12-31: "I think the mark cap is a defect") — A PARK ONE-SHOT POSTS
+      THE LED PRICE CAPPED AT THE LIVE ASK, NOT THE MARK. _oneshot_entry's r218 block (for lead_entry.MARK_CAP_STRATEGIES:
+      limit = mark_cap(...), "PARK MARK CAP") is replaced, at the same place (after the limit-is-None refusal, before the
+      post), by lead_entry.ask_cap for NEW lead_entry.ASK_CAP_STRATEGIES ("PARK"): limit = min(the led price, the fresh
+      book's ask); the post line says "PARK ASK CAP <ask> (the live ask <ask>; led <led>)" when it binds. 12-31 QQQ 661P on
+      1.65 / 1.67: led 1.72 (r185 TIGHT; its own ceiling is the ask + 15%, 1.92), r218 posted 1.66 and missed; now 1.67.
+      NEW fire_spent(strategy) (reads _SPENT only, a pin seen within PIN_IDLE_S, never raises) for strategy/park_plan's
+      one-SPENT-line latch. Runaway's path (staged and unstaged), the one order, the stale-quote guard, r185 TIGHT /
+      map-led pricing, THESIS / WINDOW / TIMEOUT / RAN, the spent fire and one-per-session are unchanged.
 v5.36 2026-12-29  OTV5 r240 (FILL.6; REC-20261228-9; record only) — A RAPID-SHOT FILL BOOKS ITS ENTRY TIMING. Since 12-21
       six Runaway rows carried NULL entry_fire_ts (and submit / fill / latency / steps): CVX 12-21, TSLA 12-21, CVX 12-23,
       TSLA 12-28, QQQ 12-28, SPX 12-28 - every one filled on RAPID SHOT 2 or 3. _rapid_shot cancels the missed shot
@@ -2544,6 +2553,13 @@ def _oneshot_entry(eng, signal, contracts: int):
         lwhy = f"LIVE limit {_cl:.2f} (staged row {_m0:.2f}: {lwhy})"   # r209: the live price, the staged one beside it
         if _cap:
             lwhy = f"{lwhy}; CAPPED at the live ask {_cl:.2f} (matrix {_m0:.2f})"
+    elif getattr(signal, "park_fallback", None) is not None:   # r247 (PARK.12): the ONE fallback, at the fresh ask
+        staged = None
+        _fb = signal.park_fallback
+        book, fwhy = _fb.book, str(_fb.fwhy)
+        now = time.time()
+        limit, scls = float(book.ask), "POST"
+        lwhy = f"FALLBACK at the fresh ask {float(book.ask):.2f} (quote age {float(_fb.age):.3f} s); {_fb.first}"
     else:
         staged = None
         book, fwhy = _lead_book(contract, pid[0])               # r205: the stream (r204's fire-time REST is gone)
@@ -2569,11 +2585,11 @@ def _oneshot_entry(eng, signal, contracts: int):
             _NOQUOTE[rk] = {"why": f"re-entry not better: {_rd}", "occ": occ}
             return None, "", 0
         lwhy = f"{lwhy}; RE-ENTRY after MATRIX_FAIL: {_rd}"
-    if pid[0] in _LE.MARK_CAP_STRATEGIES:                      # r218 (PARK.8): never worse than the mark
+    if pid[0] in _LE.ASK_CAP_STRATEGIES:                       # r247 (PARK.12): the led price, never above the live ask
         _lim0 = float(limit)
-        limit, _mcap, _mpx = _LE.mark_cap(book, limit, INSTRUMENT, "buy")
-        if _mcap:
-            lwhy = f"{lwhy}; {pid[0]} MARK CAP {float(limit):.2f} (the mark {_mpx:.2f}; led {_lim0:.2f})"
+        limit, _acap, _apx = _LE.ask_cap(book, limit)
+        if _acap:
+            lwhy = f"{lwhy}; {pid[0]} ASK CAP {float(limit):.2f} (the live ask {_apx:.2f}; led {_lim0:.2f})"
     from execution import ladder_registry as _lr
     key = _lr.intent_key((_PF.PAPER_KEY_PREFIX if eng.paper_trading else "") + occ, "open", "single")
     r = _SN(pid=pid, rk=rk, key=key, live=not eng.paper_trading, placed=None, oid="", limit=float(limit),
@@ -2581,6 +2597,7 @@ def _oneshot_entry(eng, signal, contracts: int):
             t_post=None, last_ask=now_m, posted_m=now_m, ran_since=None, bid=book.bid, ask=book.ask, why=f"{fwhy}; {lwhy}",
             booking=None, session=None, account=None, post_fill=getattr(eng, "_post_fill_hook", None), rec=None)
     r.reentry = _re is not None                                 # r219: the one re-entry (no shots, no ledger)
+    r.fallback = getattr(signal, "park_fallback", None) is not None   # r247: the one PARK fallback (never a third)
     if _mv is not None:                                         # r205: this move's post n (1..ARMED_MAX_POSTS)
         _st = staged or _SN()
         r.shots = list(getattr(_st, "shots", None) or []) or None   # the pre-staged follow-ups (rapid shots)
@@ -2717,6 +2734,23 @@ def spent_note(paper: bool, signal) -> str:
                 f"no position recorded")
     except Exception:                                          # noqa: BLE001
         return ""
+
+
+def fire_spent(strategy: str) -> str:
+    """r247 (PARK.12) - '' or the reason a fire of `strategy` is SPENT on this box now (_SPENT holds a pin of that
+    strategy, paper or live, seen within PIN_IDLE_S - the same idle rule _oneshot_entry applies, so an old pin (an
+    earlier session's) is never read as today's: the one shot ran, died or was skipped - by design never re-posted).
+    strategy/park_plan reads it to stop re-firing a spent PARK for the rest of the session. Reads _SPENT only; never
+    raises."""
+    try:
+        now_m = time.monotonic()
+        for k, v in list(_SPENT.items()):
+            if (len(k) > 1 and k[1] == str(strategy or "") and isinstance(v, dict)
+                    and now_m - float(v.get("seen", float("-inf"))) <= PIN_IDLE_S):
+                return str(v.get("why") or "spent")
+    except Exception:                                          # noqa: BLE001
+        pass
+    return ""
 
 
 def noquote_note(paper: bool, signal) -> str:
@@ -2920,6 +2954,78 @@ def _settle_priors(eng, r, wait: bool):
     return None
 
 
+# r247 (PARK.12; the operator 2026-12-31: "If we miss on leading the mark, get a fresh millisecond quote while you're
+# canceling the first order & bid the ask") - a PARK first order cancelled for RAN / TIMEOUT, its cancel confirmed with
+# nothing filled and nothing working, posts ONE fallback BUY at the fresh ask (the stream's freshest quote under the
+# stale-quote guard, else one REST snapshot), the same contracts, inside the CONT late window (signal.park_late_epoch);
+# it rests and is judged like the first; when it ends unfilled the fire is SPENT - never a third order. A fill or a
+# partial in the cancel race is booked and nothing else posts. Runaway never comes here.
+FALLBACK_STRATEGIES = ("PARK",)
+FALLBACK_ON = ("RAN", "TIMEOUT")
+
+
+def _park_fallback(eng, r, tag: str):
+    """r247 (PARK.12) - post the ONE fallback for r (its first order is cancelled, confirmed unfilled, not spent): the
+    late window first, then the fresh quote (_lead_book: the stream under lead_entry.fresh; none -> one
+    lead_entry.rest_quote snapshot), then _oneshot_entry with signal.park_fallback (limit = that quote's ask). Not posted
+    for any reason -> the fire is SPENT (logged). Returns a fill's (price, oid, qty), else None. Never raises."""
+    sig0 = r.signal
+    why, book, fwhy = "", None, ""
+    try:
+        late = getattr(sig0, "park_late_epoch", None)
+        if late is None:
+            why = "no late-window deadline on the fire"
+        elif time.time() > float(late):
+            why = f"past the CONT late window ({time.time() - float(late):.0f} s after the trigger close + 180 s)"
+        if not why:
+            book, fwhy = _lead_book(r.contract, str(r.pid[0]))
+            if book is None:
+                q, lat = _LE.rest_quote(r.occ)
+                if q is not None:
+                    book = _LE.snapshot_book(None, r.sym, q[0], q[1], time.time())
+                    fwhy = f"REST snapshot in {float(lat):.3f} s (stream: {fwhy})"
+                else:
+                    why = f"no fresh quote (stream: {fwhy}; REST: {lat})"
+        if not why and time.time() > float(late):
+            why = "past the CONT late window after the quote read"
+        if not why:
+            b, a = float(book.bid), float(book.ask)
+            if a <= 0 or b < 0 or a < b:
+                why = f"unusable quote {b:.2f} / {a:.2f}"
+    except Exception as exc:                                   # noqa: BLE001
+        why = f"fallback error {type(exc).__name__}: {exc}"
+    if why:
+        logger.info("[oneshot] %s FALLBACK not posted - %s; the fire is SPENT (one shot, no re-post)", r.occ, why)
+        _SPENT[r.rk] = {"seen": time.monotonic(), "why": f"{tag}; FALLBACK not posted: {why}"}
+        eng._timing_end(sig0)
+        return None
+    now = time.time()
+    try:
+        age = max(0.0, now - max(float(getattr(book, "q_rx", now) or now), float(getattr(book, "known", 0.0) or 0.0)))
+    except (TypeError, ValueError):
+        age = float("nan")
+    sig = copy.copy(sig0)
+    sig.park_fallback = _SN(book=book, fwhy=fwhy, age=age, first=f"FIRST led @ {r.limit:.2f} missed ({tag})")
+    logger.info("[oneshot] %s FALLBACK @ the fresh ask %.2f on %.2f / %.2f (quote age %.3f s; %s) - %d contract(s), "
+                "the one fallback", r.occ, float(book.ask), float(book.bid), float(book.ask), age, fwhy,
+                int(r.contracts))
+    hook = getattr(eng, "_post_fill_hook", None)
+    eng._post_fill_hook = r.post_fill
+    try:
+        got = _oneshot_entry(eng, sig, int(r.contracts))
+    except Exception as exc:                                   # noqa: BLE001
+        logger.warning("[oneshot] %s FALLBACK failed: %s", r.occ, exc)
+        got = None
+    finally:
+        eng._post_fill_hook = hook
+    got = got if got is not None and got[0] is not None else None
+    if got is None and _RESTING.get(r.rk) is None:
+        if r.rk not in _SPENT:
+            _SPENT[r.rk] = {"seen": time.monotonic(), "why": f"{tag}; FALLBACK not posted (refused at the post)"}
+        eng._timing_end(sig0)
+    return got
+
+
 def _cancel(eng, r, gone: str, defer_miss: bool = False):
     """Cancel the resting order (ONE_SHOT_GONE_<gone>), resolve the race, spend the fire. r205c defer_miss (a rapid shot
     replacing r): the miss record and the quote path wait until the next shot is out (_owed_miss)."""
@@ -2962,8 +3068,16 @@ def _cancel(eng, r, gone: str, defer_miss: bool = False):
             _paper_record(r, _paper_outcome(r, None, t_end), reason=tag)
         eng._timing_outcome(sig, _SN(filled=False, net_price=None, order_id=r.oid, quantity=0, detail=tag,
                                      working_order_id=None, fill_ids=None))
-    if not defer_miss:                                          # r240 (FILL.6): a rapid shot carries the walk's timing
-        eng._timing_end(sig)
+    _fbk = (str(r.pid[0]) in FALLBACK_STRATEGIES and gone in FALLBACK_ON and not getattr(r, "fallback", False)
+            and not getattr(r, "reentry", False)
+            and not (r.live and fill.working_order_id))          # r247: only once the cancel is CONFIRMED unfilled
+    if not defer_miss and not _fbk:                             # r240 (FILL.6): a rapid shot carries the walk's timing
+        eng._timing_end(sig)                                    # r247: so does the PARK fallback (one walk, one ledger)
+    if _fbk:                                                    # r247 (PARK.12): FIRST missed -> ONE fallback at the ask
+        _end(eng, r, tag, spent=False)
+        logger.info("[oneshot] %s FIRST led @ %.2f missed (%s, %.0f s after its post) -> cancel confirmed unfilled; "
+                    "quote path: %s", r.occ, r.limit, tag, t_end - r.t_post, path)
+        return _park_fallback(eng, r, tag)
     _fail = False
     _reent = bool(getattr(r, "reentry", False))                 # r219 (ENTRY.14): the one re-entry ended unfilled
     if gone in ("RAN", "SHOT") and str(r.pid[0]) == "RunawayContinuation" and not _reent:   # r205: outran the matrix
@@ -2978,6 +3092,9 @@ def _cancel(eng, r, gone: str, defer_miss: bool = False):
     if _reent:
         spent = True                                            # r219: the re-entry was the last post of the day
         tag = tag + " RE-ENTRY"
+    elif getattr(r, "fallback", False):
+        spent = True                                            # r247: the fallback was the last order; no third
+        tag = tag + " FALLBACK missed"
     else:
         spent = False if _fail else _spends(r, gone)            # r204 (ENTRY.9 C); r219: a 3rd miss no longer spends
     _end(eng, r, tag + (" MATRIX_FAIL" if _fail else ""), spent=spent)

@@ -1,5 +1,7 @@
 # TRADES — the specs
 
+**`TRADES.md` v5.46 · 2026-12-31 · r247 (PARK.12; the operator 2026-12-31: "I think the mark cap is a defect" and "If we miss on leading the mark, get a fresh millisecond quote while you're canceling the first order & bid the ask") — section 9, CONT rule 5: the one-shot posts the led price capped at the live ask (r218's mark cap removed); a first order cancelled RAN / TIMEOUT, its cancel confirmed with nothing filled, posts ONE fallback at the fresh ask inside the 3-minute late window, never a third; a fill or partial in the cancel race is booked and nothing more posts; a spent fire stops re-firing (one SPENT line, no new ledger row) for the rest of the session.**
+
 **`TRADES.md` v5.45 · 2026-12-30 · r246 (FADE.3; lead L-120; the operator 2026-12-30: paper-trade the 15:45 fade on SPX, "built respecting the strategy/plan separation") — NEW section 11, FADE: every full session at 15:45 ET on SPX, the 15:44 close vs the prior close, up -> PUT / down -> CALL debit spread, 15 wide, long the nearest $5 strike, 0DTE SPXW, 1 spread, held to the 16:00 cash settlement; PAPER ONLY on every box (box flag `fade = paper_only` on SPX only, never live: `order_router.NEVER_LIVE`); the decision is the r217 record's own code; every L-143f forward-prereg record field is written (record only). Section 0's roster gains its row.**
 
 **`TRADES.md` v5.44 · 2026-12-30 · r245 (PARK.11 CONT; the operator 2026-12-30: "change the spec on the park trade ... make it live on SPX") — section 9 opens with THE CONT SPEC, which supersedes every older PARK rule below it: the 10:31 first-hour read (>= 0.20%), the 0.25 W gap filter, the partner (SPX <-> QQQ, equities QQQ), the rest-break trigger by the 12:29 bar, the order on the minute after the trigger (more than 3 minutes late = skip), ATM, QQQ / equities $0.50-$5.00 and round(OT_RISK_USD / (ask x 100)) contracts, SPX exactly 1 contract with no band, out at 15:45 only (no stop, no lock, no delta floor, no trail); every CONT row tagged `park_rules=CONT` (trades.notes; plan check `park_rules`). Section 0: PARK's window 10:31-12:34; LIVE on SPX and QQQ (no `park` line on either), paper on the equities.**
@@ -833,8 +835,13 @@ allowed."* The rules (verbatim: "CONT strategy rules", 2026-12-30), as `strategy
    then the next close above it is the trigger (a put mirrors on the low). The trigger bar must start by 12:29 (close
    by 12:30), else no PARK today.
 5. **The order:** on the minute after the trigger bar closes, through the existing one-shot entry (one order led to the
-   predicted mark, never above the mark for PARK, r218; never a stale quote). More than 3 minutes after the trigger bar
-   closed: skipped. ATM: QQQ and equities the strike nearest the trigger close rounded to the dollar; SPX the nearest
+   predicted mark, capped at the live ask - r247; r218's cap at the mark is removed; never a stale quote). If it misses
+   (cancelled ONE_SHOT_GONE_RAN or _TIMEOUT) and the cancel is CONFIRMED with nothing filled and nothing working: ONE
+   fallback order at the fresh ask (the freshest streamed quote under the stale-quote guard, else one REST snapshot), the
+   same contracts, only while inside the 3-minute late window; it rests and is judged like the first; unfilled, the fire
+   is SPENT - never a third order. A fill or a partial in the cancel race is booked and nothing more posts. A spent fire
+   never fires again that session (one `[park] SPENT` line, HOLD rows, no new plan_ledger row). More than 3 minutes
+   after the trigger bar closed: skipped. ATM: QQQ and equities the strike nearest the trigger close rounded to the dollar; SPX the nearest
    listed strike. QQQ / equities: ask $0.50-$5.00 and round(OT_RISK_USD / (ask x 100)) contracts, at least 1 (the box's own risk;
    the operator 2026-12-30 replaced the spec's fixed $500). SPX: exactly 1 contract, no
    price band (a hard cap in `main._apply_park_cont_size`, above the box flag count).
