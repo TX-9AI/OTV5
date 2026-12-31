@@ -1,5 +1,12 @@
 """
-utils/box_flags.py  v5.6
+utils/box_flags.py  v5.7
+v5.7  2026-12-30  OTV5 r246 (FADE.3) — NEW lane key `fade` (setup FADE, the 15:45 trend fade, strategy/fade.py), DEFAULT
+      OFF, allowed off | paper_only ONLY: the setup ships paper-walled (a setup under evaluation stays paper on every
+      box, cash boxes included) and deploy/box_flags/SPX is the only file that says `fade = paper_only`; `fade = on`
+      is REFUSED like any bad value (that lane reads off, named on the [flags] line), so no file can send FADE live.
+      Taking it live later is this key's lane: the FADE.4 land (a live two-leg spread entry, which OTV5 does not have
+      yet) widens `allowed` to LANES and drops FADE from execution/order_router.NEVER_LIVE; after that, `fade = on` in
+      the SPX file is the switch. Every other key and the parser are unchanged.
 v5.6  2026-12-17  OTV5 r207 (BOXF.9; REC-20261217-7; the operator 2026-12-17: "Make 1 contract the default for SPX trades on
       paper & cash. With the option to increase it later." / "SPX will be number of contracts. Make sure the cash risk
       limit doesn't conflict with or override it." / "When we start to scale, we'll go to 2, 3, 4...") — r206's CAPS
@@ -127,6 +134,8 @@ SCHEMA: Dict[str, Key] = {
                                                  # r161 (LANE.1): or paper_only (the paper wall on a live box)
     "runaway": Key("runaway", "RunawayContinuation", LANES, ON),   # r207 (BOXF.9): on every box unless its file says
                                                  # off or paper_only (the paper wall on a live box), exactly as park
+    # r246 (FADE.3): the 15:45 trend fade, default off; off | paper_only only until FADE.4 (a live spread entry) lands
+    "fade": Key("fade", "FADE", (OFF, PAPER_ONLY), OFF),
 }
 
 

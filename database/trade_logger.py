@@ -1,5 +1,10 @@
 """
-database/trade_logger.py  v5.15
+database/trade_logger.py  v5.16
+v5.16 2026-12-30  OTV5 r246 (FADE.3) — NEW log_closed_paper(record): one paper trade written WHOLE and CLOSED in a single
+      INSERT (status closed, paper_trade 1 forced, lineage stamped, the caller's entry_time / exit_time kept, unknown
+      keys dropped as log_entry does); a trade_id already present is refused (False), never replaced. strategy/fade
+      books its settled spread with it, so a FADE row is never open for any manager, recovery, reconcile or cap read.
+      No column, schema or other method changes.
 v5.15 2026-12-27  OTV5 r231 (SCHEMA.3; REC-20261129-4 + REC-20261129-2) — THE MIGRATION CANNOT LEAVE A COLUMN
       MISSING IN SILENCE. _ensure_db ran every ALTER TABLE ADD COLUMN (39 on a fresh trades.db, e.g. after a configure.sh
       mode switch) at SQLite's 5 s default busy timeout and swallowed EVERY OperationalError as "already exists", so a
@@ -933,6 +938,27 @@ class TradeLogger:
                 values
             )
         logger.info(f"Trade logged: {record.get('trade_id', '')[:8]} entry")
+
+    def log_closed_paper(self, record: TradeRecord) -> bool:
+        """r246 (FADE.3) — ONE PAPER TRADE WRITTEN WHOLE AND CLOSED (a setup booked at its settlement, strategy/fade):
+        a single INSERT with status 'closed' and paper_trade 1 forced, so the row is never open for any manager,
+        recovery, reconcile or cap read. The caller's entry_time / exit_time are kept (the fill's and the settlement's
+        instants). Unknown keys are dropped as log_entry drops them. Plain INSERT: a trade_id already present is
+        refused (returns False) - a second booking of the same trade can never replace the first. Never raises."""
+        try:
+            rec = dict(record)
+            rec["status"], rec["paper_trade"], rec["lineage"] = "closed", 1, LINEAGE
+            cols = [k for k in rec.keys() if k in self._columns()]
+            with self._db() as conn:
+                conn.execute("INSERT INTO trades (%s) VALUES (%s)" % (", ".join(cols), ", ".join("?" * len(cols))),
+                             [rec[k] for k in cols])
+            logger.info(f"Trade logged: {str(rec.get('trade_id', ''))[:20]} closed paper (settled)")
+            return True
+        except sqlite3.IntegrityError:
+            return False
+        except Exception as exc:                                # noqa: BLE001
+            logger.warning("log_closed_paper %s failed: %s", record.get("trade_id"), exc)
+            return False
 
     def log_exit(self, trade_id: str, exit_price: float,
                   pnl_usd: float, exit_reason: str, excursion: Optional[dict] = None):

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-tests/check_plan_states.py  v5.16
+tests/check_plan_states.py  v5.17
+v5.17  2026-12-30  OTV5 r246 (FADE.3) — RE-POINTED, NOTHING DROPPED: plan_state gains the FLAG row FADE (box flag `fade`,
+      default off), so S1's ruled roster on the default (QQQ) box names FADE dormant. Every other assertion unchanged.
 v5.16  2026-11-25  OTV5 r160 (BOXF.5) — DEFAULT BOX FLAGS: deploy/box_flags/QQQ reads `park = off` (the
       operator 2026-11-25: QQQ is a cash box from Mon 2026-11-30, Runaway only), so this run pins utils/box_flags._EFFECTIVE
       to a missing file (DEFAULTS) at import and in every fresh() interpreter, as check_park_flag does: the fixture never
@@ -175,7 +177,8 @@ def main():
     ruled_active = ["CondorManagement", "CreditRoll",
                     "PARK", "RunawayContinuation"]  # r110 (WS.3 TRIM): Breakout is dormant; r153 (TRIM.2): the Hunt and OGAP
     ruled_log = []                                         # r88 (RETIRE.3): the TCS, the last LOG plan, is removed
-    ruled_dormant = ["Breakout", "IronCondorStrategy", "LiquidityHunt", "OGAP"]   # r110: Breakout; r153: Hunt, OGAP
+    ruled_dormant = ["Breakout", "FADE", "IronCondorStrategy", "LiquidityHunt", "OGAP"]   # r110: Breakout; r153: Hunt,
+    #                                                                     OGAP; r246: FADE (flag `fade` default off, QQQ)
     st = fresh("import json\nfrom strategy import plan_state as S\n"
                "print(json.dumps({n: S.state(n) for n in S.TABLE}))")
     act = sorted(k for k, v in st.items() if v == "active")

@@ -1,5 +1,14 @@
 """
-execution/paper_fill.py  v5.3
+execution/paper_fill.py  v5.4
+v5.4  2026-12-30  OTV5 r246 (FADE.3) — A TWO-LEG DEBIT SPREAD IS ONE PAPER ORDER. NEW spread_debit_fill(long_quote,
+      short_quote, limit): buy the long leg and sell the short leg as one order, each leg at its far touch (the strict
+      rule per leg: a buy at the ask, a sell at the bid) - the spread's natural debit = long ask - short bid, the
+      worst case, never the mid and never better; it fills when that debit is above 0 and at or below the limit (limit
+      None = posted at the natural debit), at the natural debit (never above the limit). Unusable quotes (missing, NaN,
+      ask <= 0, bid < 0, bid > ask) or a debit <= 0 do not fill, named. NEW record_spread(): the one paper_orders row
+      for it (both legs in option_symbol "+LONG -SHORT", posted = the limit, bid / ask at post = the spread's natural
+      bid (long bid - short ask) / ask, filled, seconds 0, the caller's detail). Used only by strategy/fade (FADE, paper
+      only); every single-leg path above is unchanged.
 v5.3  2026-12-16  OTV5 r203 (PAPER.4) — A PAPER CLOSE FILLS NO LATER THAN ITS 3rd POST, AT THAT POST'S OWN PRICE (the
       liquid-chain model). The operator, 2026-12-16: "These chains are liquid... It probably would've closed on the very
       first mark posting... I guarantee we would probably get it by the second or the third. There's no way we would
@@ -361,3 +370,65 @@ def record(kind: str, side: str, posted: float, quote_at_post, quote_why: str, o
         })
     except Exception as exc:                                   # noqa: BLE001
         _warn_once("record", exc)
+
+
+# ── r246 (FADE.3): the two-leg debit spread, one paper order ──────────────────────────────────────────────────────
+def _leg(q):
+    try:
+        b, a = float(q[0]), float(q[1])
+    except (TypeError, ValueError, IndexError):
+        return None
+    if not (b == b and a == a) or a <= 0 or b < 0 or b > a + STRICT_EPS:
+        return None
+    return b, a
+
+
+def spread_debit_fill(long_quote, short_quote, limit=None) -> SimpleNamespace:
+    """r246 (FADE.3) THE PAPER FILL OF A TWO-LEG DEBIT SPREAD (buy long, sell short; ONE order). long_quote /
+    short_quote = (bid, ask). Natural debit = long ask - short bid (each leg at its far touch, the strict rule);
+    fills when 0 < debit <= limit (limit None: posted at the debit) at the debit. -> filled, fill_price, posted,
+    spread_bid, spread_ask, fill_bid, fill_ask, seconds, detail. Never raises."""
+    lq, sq = _leg(long_quote), _leg(short_quote)
+    out = SimpleNamespace(filled=False, fill_price=None, posted=limit, spread_bid=None, spread_ask=None, fill_bid=None,
+                          fill_ask=None, seconds=None, t_post=0.0, detail="")
+    if lq is None or sq is None:
+        out.detail = "paper spread NOT filled: unusable leg quote (long %s, short %s)" % (long_quote, short_quote)
+        return out
+    debit = round(lq[1] - sq[0], 4)
+    out.spread_bid, out.spread_ask = round(lq[0] - sq[1], 4), debit
+    try:
+        posted = debit if limit is None else round(float(limit), 4)
+    except (TypeError, ValueError):
+        posted = None
+    out.posted = posted
+    if debit <= 0:
+        out.detail = "paper spread NOT filled: natural debit %.2f <= 0" % debit
+        return out
+    if posted is None or not (posted == posted) or debit > posted + STRICT_EPS:
+        out.detail = "paper spread NOT filled: natural debit %.2f above the limit %s" % (debit, posted)
+        return out
+    out.filled, out.fill_price, out.seconds = True, debit, 0.0
+    out.fill_bid, out.fill_ask = out.spread_bid, out.spread_ask
+    out.detail = ("paper spread fill @ %.2f (limit %.2f; long ask %.2f - short bid %.2f, each leg at its far touch)"
+                  % (debit, posted, lq[1], sq[0]))
+    return out
+
+
+def record_spread(kind: str, strategy: str, symbol: str, long_sym, short_sym, outcome, trade_id: str = "",
+                  post_epoch: float = 0.0, reason: str = "", detail: str = "") -> None:
+    """r246 (FADE.3): the one paper_orders row of a spread order (spread_debit_fill's outcome). Never raises."""
+    try:
+        from database.trade_logger import get_trade_logger
+        from utils.time_utils import ts_for_db
+        get_trade_logger().log_paper_order({
+            "ts": ts_for_db(), "symbol": str(symbol or ""), "kind": str(kind), "strategy": str(strategy or ""),
+            "option_symbol": "+%s -%s" % (long_sym or "?", short_sym or "?"), "trade_id": str(trade_id or "") or None,
+            "reason": str(reason or "")[:120] or None, "pricing": "spread_natural", "side": "buy",
+            "order_id": None, "n": 1, "posted": outcome.posted, "bid_at_post": outcome.spread_bid,
+            "ask_at_post": outcome.spread_ask, "quote_why": "legs at/before the instant", "filled": 1 if outcome.filled
+            else 0, "seconds_to_fill": outcome.seconds, "fill_bid": outcome.fill_bid, "fill_ask": outcome.fill_ask,
+            "deadline_s": 0.0, "post_epoch": float(post_epoch or 0.0),
+            "detail": str(detail or outcome.detail or "")[:16000],
+        })
+    except Exception as exc:                                   # noqa: BLE001
+        _warn_once("record_spread", exc)

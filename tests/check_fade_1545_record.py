@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """
-tests/check_fade_1545_record.py  v5.0
+tests/check_fade_1545_record.py  v5.1
+v5.1  2026-12-30  OTV5 r246 (FADE.3) — F1 re-pointed, not dropped: the record's importers are main plus the paper-traded
+      FADE that reuses its decision code read-only (strategy/fade.py, strategy/fade_plan.py, utils/fade_gate.py); every
+      other F1 clause and F2-F7 unchanged.
 v5.0  2026-12-23  OTV5 r217 (FADE.1) — new. RECORD ONLY: THE "15:45 TREND FADE" SPX 0DTE DEBIT SPREAD IS WRITTEN DOWN EVERY
       FULL SESSION ON THE SPX BOX, BY THE STUDY'S RULE AND PRICING, AND NEVER TRADED (utils/fade_record v5.0, main v5.63;
       lead L-120, study FADE_1545_L120_20261223).
 
   F1  STATIC: utils/fade_record imports no broker / order / stream / execution / strategy / risk module, opens the feed
       store once and only ?mode=ro, writes no SQL, reads no env but OT_COUNTERFACTUAL_DIR and no config but INSTRUMENT;
-      nothing but main imports it; main_loop calls _fade_record_pass exactly twice: right after _runaway_depth_pass(_hc_ctx)
+      nothing but main (and r246's FADE: strategy/fade, fade_plan, utils/fade_gate) imports it; main_loop calls _fade_record_pass exactly twice: right after _runaway_depth_pass(_hc_ctx)
       in the hard-close branch and right after _iv_rank_pass() in the observing branch
   F2  THE STUDY'S NUMBERS: four real sessions from the study (12-22 call, 10-15 put, 09-17 put with B != A, 11-25 call
       settling past the short strike) replayed from their stored quotes give the study's strikes, cost (long ask - short
@@ -217,10 +220,11 @@ def f1():
     ob = ("_iv_rank_pass()                                 # r200 (IVR.1): record only, a background refresh\n"
           "                _fade_record_pass()" in m)
     check("F1  static: no broker / order / stream import, ?mode=ro once, no SQL write, env OT_COUNTERFACTUAL_DIR only, "
-          "config INSTRUMENT only, main the only importer, wired twice (hard-close after the close work; observing "
+          "config INSTRUMENT only, main (+ r246 FADE) the only importers, wired twice (hard-close after the close work; observing "
           "after _iv_rank_pass)",
           not bad and "?mode=ro" in src and src.count("sqlite3.connect(") == 1 and not sql_w
-          and envs == {"OT_COUNTERFACTUAL_DIR"} and cfg == {"INSTRUMENT"} and importers == ["main.py"]
+          and envs == {"OT_COUNTERFACTUAL_DIR"} and cfg == {"INSTRUMENT"}
+          and sorted(importers) == ["main.py", "strategy/fade.py", "strategy/fade_plan.py", "utils/fade_gate.py"]
           and len(calls) == 2 and hc and ob,
           f"bad={bad} sql={sql_w} env={envs} cfg={cfg} importers={importers} calls={len(calls)} hc={hc} ob={ob}")
 

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-tests/check_round_fill_side.py  v5.3
+tests/check_round_fill_side.py  v5.4
+v5.4  2026-12-30  OTV5 r246 (FADE.3) — R6's ROUND_ALLOW names strategy/fade's _dollars (the settled paper trade's record
+      dollars to the cent: P&L, cost, max loss / profit; FADE posts no order but its paper spread). Nothing dropped.
 v5.3  2026-12-29  OTV5 r242 (TICK.4) — R1 RE-POINTED, NOT WEAKENED: its "penny >= $3 (nickel)" list cases named QQQ, which
       r242 makes an all-penny class (config.PENNY_ALL: 0.01 at any premium on the fallback). Those four cases now name
       CVX (a penny class, the nickel at $3 and up - the same rule, unchanged), and QQQ's own cases are added at the
@@ -299,6 +301,7 @@ ROUND_ALLOW = {
     ("strategy/iron_condor_strategy.py", "plan.min_price_seen"),
     ("strategy/shadow_rules.py", "(int(ts) - t0) / 60000"),              # minutes
     ("execution/lead_matrix.py", "(s_rest - float(u)) / step"),          # r216: a matrix ROW index (underlying steps)
+    ("strategy/fade.py", "float(usd)"),                                  # r246: FADE's record dollars (P&L, cost), cents
 }
 FLOOR_ALLOW = {("execution/tick_size.py", "snap_fill"), ("strategy/ogap_plan.py", "contracts_for")}
 GONE = ("_snap_mark_in_our_favour", "_snap_in_our_favour", "_snap_toward_mark", "round_to_increment",

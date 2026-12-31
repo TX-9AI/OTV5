@@ -1,5 +1,11 @@
 """
-main.py  v5.72
+main.py  v5.73
+v5.73  2026-12-30  OTV5 r246 (FADE.3; lead L-120, the operator 2026-12-30: FADE paper-traded on SPX, the strategy/plan
+      separation) — NEW _fade_pass(state): strategy/fade.run(state.paper_trading) - the 15:45 trend fade's decision
+      (strategy/fade_plan, the record's own code), its one paper spread order and its settlement booking; a no-op on
+      every box but SPX and wherever the box flag `fade` is not paper_only. Called right after each
+      _fade_record_pass() (the hard-close branch: 15:45:05 decide + book; the observing branch: the 16:00 settlement and
+      a late box's catch-up). Paper only: it reaches no broker, entry, exit or position path. Nothing else changes.
 v5.72  2026-12-30  OTV5 r245 (PARK.11 CONT; the operator 2026-12-30: "make it live on SPX ... stick with the one contract
       maximum on SPX") — NEW _apply_park_cont_size, called in _execute_entry_signal after _apply_box_count: a PARK signal
       books exactly the plan's count (signal.park_contracts: round(OT_RISK_USD / (ask x 100)) on QQQ / equities) and SPX
@@ -5459,6 +5465,16 @@ def _fade_record_pass() -> None:
         logger.debug("[fade1545] pass skipped: %s", exc)
 
 
+def _fade_pass(state) -> None:
+    """r246 (FADE.3) — PAPER ONLY: strategy/fade.run (decide at 15:45:05, one paper spread order, book at the 16:00
+    settlement). SPX box with box flag fade = paper_only only; elsewhere a no-op. Never raises."""
+    try:
+        from strategy import fade as _fade
+        _fade.run(getattr(state, "paper_trading", True))
+    except Exception as exc:                                    # noqa: BLE001
+        logger.debug("[fade] pass skipped: %s", exc)
+
+
 def _balance_start(state) -> None:
     """r228 (BAL.1) — a LIVE box's START balance-continuity verdict (utils/balance_continuity.start_check). Never
     raises; a paper box never calls the broker for it."""
@@ -6978,6 +6994,7 @@ def main_loop(state: BotState):
                 _overnight_record_pass()                        # r197 (OVN.1): record only, pre-open, once a day
                 _iv_rank_pass()                                 # r200 (IVR.1): record only, a background refresh
                 _fade_record_pass()                             # r217 (FADE.1): record only, SPX; settle + catch-up
+                _fade_pass(state)                               # r246 (FADE.3): paper only, SPX; settle + catch-up
                 _balance_close_pass(state)                      # r228 (BAL.1): LIVE only, the close read once a day
                 if _rehearsal_disabled():
                     _rehearsal_note(state)
@@ -7087,6 +7104,7 @@ def main_loop(state: BotState):
                 _park_shadow_pass()                             # r196 (PARK.SHADOW): record only, after the close work
                 _runaway_depth_pass(_hc_ctx)                    # r197 (RUN.13): record only, after the close work
                 _fade_record_pass()                             # r217 (FADE.1): record only, SPX; 15:45 / 15:55
+                _fade_pass(state)                               # r246 (FADE.3): paper only, SPX; decide + book 15:45:05
                 _preempt_step(state, (_hc_ctx or {}).get("df_1m"), closed_out=True)   # r191 (PRE.7): the 15:40 branch
                 _hard_close_observe(state, pos_mgr, _hc_ctx)    # r197 (DER.1): a FLAT box keeps deriving to 16:00
                 time.sleep(POLL_INTERVAL_SECONDS)

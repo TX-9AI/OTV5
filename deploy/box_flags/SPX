@@ -6,3 +6,4 @@
 # Each line below is the EXACT contract count per entry for its setup, paper, cash and the wall alike: the OT_RISK_USD risk sizer neither resizes it nor refuses it (a $5,500 contract against $5,000 still buys N). The daily loss cap still halts new entries and a broker buying-power reject still refuses an order. To scale, edit N (2, 3, 4...) here and land.
 park_contracts = 1  # SPX: PARK is exactly 1 contract per entry; scale by editing N (2, 3, 4...)
 runaway_contracts = 1  # SPX: Runaway is exactly 1 contract per entry (the tick path and the armed matrix); scale by editing N (2, 3, 4...)
+fade = paper_only  # OTV5 r246 (FADE.3): the 15:45 trend fade is paper-traded on SPX only, walled on this live box (a setup under evaluation stays paper on every box; docs/ROUTING.md). Default off everywhere else.

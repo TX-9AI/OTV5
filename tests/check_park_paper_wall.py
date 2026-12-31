@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_park_paper_wall.py  v5.7
+tests/check_park_paper_wall.py  v5.8
+v5.8  2026-12-30  OTV5 r246 (FADE.3) — RE-POINTED (WA section 38.4): the new lane key `fade` (FADE; off on QQQ, paper_only in
+      the real SPX file) appears on the [flags] values part and the [route] start line (sorted first), and on SPX the
+      live box walls FADE too (walled_setups gains FADE). W1 (and W12's SPX child) expect exactly that; every other
+      assertion unchanged.
 v5.7  2026-12-30  OTV5 r245 (PARK.11 CONT) — RE-POINTED (WA section 38.4): PARK is the CONT plan and is LIVE on QQQ and SPX
       (their real files carry no `park` line); the wall stays the lane of every `park = paper_only` box (the six
       equities), so W1-W10 keep proving it on their fixture files. The fixture is a CONT day (_feed: SYM 09:30 open
@@ -470,13 +474,17 @@ def main():
             MN.logger.removeHandler(_h)
             MN.get_alert_manager = s_am
         route_lines = [c for c in caps if c.startswith("[route]")]
+        _FV = "paper_only" if SYM == "SPX" else "off"           # r246: the real SPX file says fade = paper_only
         ok1 = (RT is not None and PS.state("PARK") == PS.ACTIVE and RT.route("PARK", False) == RT.PAPER
                and RT.route("PARK", True) == RT.PAPER and RT.walled("PARK", False) and not RT.walled("PARK", True)
-               and RT.walled_setups(False) == ("OGAP", "PARK") and RT.walled_setups(True) == ()
+               and RT.walled_setups(False) == (("FADE", "OGAP", "PARK") if _FV == "paper_only" else ("OGAP", "PARK"))
+               and RT.walled_setups(True) == ()
                and RT.route("RunawayContinuation", False) == RT.LIVE
                and " · park=paper_only (walled on a live box)" in b_live
-               and " · park=paper_only runaway=on · " in line                      # v5.6 (r207): + runaway
-               and route_lines == [f"[route] {SYM} LIVE box: park=paper_only -> PAPER (walled on a live box) "
+               and f" · fade={_FV} park=paper_only runaway=on · " in line          # v5.6 (r207): + runaway; r246: + fade
+               and route_lines == [f"[route] {SYM} LIVE box: fade={_FV} -> "
+                                   + ("PAPER (walled on a live box)" if _FV == "paper_only" else "DORMANT")
+                                   + " · park=paper_only -> PAPER (walled on a live box) "
                                    "· runaway=on -> LIVE (execution/order_router; docs/ROUTING.md)"])
         d1 = f"state={PS.state('PARK')} live={b_live[-120:]} line={line[-160:]} route={route_lines}"
     except Exception as exc:                                    # noqa: BLE001

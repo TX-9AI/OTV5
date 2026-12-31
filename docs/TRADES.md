@@ -1,5 +1,7 @@
 # TRADES — the specs
 
+**`TRADES.md` v5.45 · 2026-12-30 · r246 (FADE.3; lead L-120; the operator 2026-12-30: paper-trade the 15:45 fade on SPX, "built respecting the strategy/plan separation") — NEW section 11, FADE: every full session at 15:45 ET on SPX, the 15:44 close vs the prior close, up -> PUT / down -> CALL debit spread, 15 wide, long the nearest $5 strike, 0DTE SPXW, 1 spread, held to the 16:00 cash settlement; PAPER ONLY on every box (box flag `fade = paper_only` on SPX only, never live: `order_router.NEVER_LIVE`); the decision is the r217 record's own code; every L-143f forward-prereg record field is written (record only). Section 0's roster gains its row.**
+
 **`TRADES.md` v5.44 · 2026-12-30 · r245 (PARK.11 CONT; the operator 2026-12-30: "change the spec on the park trade ... make it live on SPX") — section 9 opens with THE CONT SPEC, which supersedes every older PARK rule below it: the 10:31 first-hour read (>= 0.20%), the 0.25 W gap filter, the partner (SPX <-> QQQ, equities QQQ), the rest-break trigger by the 12:29 bar, the order on the minute after the trigger (more than 3 minutes late = skip), ATM, QQQ / equities $0.50-$5.00 and round(OT_RISK_USD / (ask x 100)) contracts, SPX exactly 1 contract with no band, out at 15:45 only (no stop, no lock, no delta floor, no trail); every CONT row tagged `park_rules=CONT` (trades.notes; plan check `park_rules`). Section 0: PARK's window 10:31-12:34; LIVE on SPX and QQQ (no `park` line on either), paper on the equities.**
 
 **`TRADES.md` v5.43 · 2026-12-26 · r227 (HALF.2; study L-123; the operator 2026-12-26 "yes") — the close paragraph: on a listed 13:00 early close Runaway may open under its normal rules (09:35-10:30), PARK and every other setup open nothing, and every open position is flattened at 12:00:00 ET at the mark through the hard close. Full days unchanged.**
@@ -109,6 +111,7 @@ is its `docs/PLAN_SPEC.md` section.
 | Liquidity hunt | `LiquidityHunt` | OFF | none (RETIRED r153, TRIM.2: dormant, `OT_HUNT` not read) | 09:35-10:30 | PLAN_SPEC §37 |
 | PARK | `PARK` | ON | box flag `park` (default on; `park = off` in `deploy/box_flags/SYM` stops it on that box, r155; `park = paper_only` paper-walls it on a live box, r161 — QQQ carries it; r245: SPX and QQQ have no line, LIVE; `docs/ROUTING.md`) | 10:31-12:34 | section 9 below |
 | OGAP | `OGAP` | OFF | none (RETIRED r153, TRIM.2: dormant; the box flag `ogap` is gone) | 09:46-10:32 | section 10 below |
+| FADE | `FADE` | OFF (SPX: paper) | box flag `fade` (default off; off \| paper_only only until FADE.4; `deploy/box_flags/SPX` says paper_only, r246; never live: `order_router.NEVER_LIVE`) | 15:45:05-15:59:00 (decision), settles 16:00 | section 11 below |
 
 A window's end is exclusive: 10:30 means the last entry is 10:29. A switch is ACTIVE at
 `1` or `active` (r303 below). The ORB trade, VOLT, the sweep credit spread, the ATP butterfly and ORCS are REMOVED (r76,
@@ -976,6 +979,59 @@ restart seeds the peak from the persisted best mark once (now the walk's own bas
 +$137 [−87, +421]. Gate `tests/check_ogap.py` (O1-O11 and the five-day replay R1-R5, which reproduces his backtest's
 QQQ rows on 10-30, 11-02, 11-04, 11-05 and 11-09 to the dollar, fed his ask / bid series through the pure walk);
 `tests/check_ogap_mark.py` (M1-M14, r136) pins every mark-basis read.
+
+## 11. FADE — `fade.py` (the spec) + `fade_plan.py` (the plan)
+
+**OTV5 r246 (FADE.3), 2026-12-30. PAPER ONLY.** Lead L-120, study `FADE_1545_L120_20261223` (PASS for A, B and C on
+its primary-independent read); the operator's scope A2 = variant A; the operator, 2026-12-30: "I would like it built
+respecting the strategy/plan separation, even though the design is very simple". The record of the same rule (r217
+FADE.1, r221 FADE.2, `utils/fade_record.py`) is untouched and keeps writing; FADE's decision IS that record's entry
+function, so the paper trade is the trade the record writes.
+
+| condition | what must be true | category |
+|---|---|---|
+| `full_session` | a full trading session: no 13:00 half day, no holiday | FOUNDATIONAL |
+| `spx_box` | the SPX box, box flag `fade = paper_only` (every other box: off, never asked) | FOUNDATIONAL |
+| `decision_time` | 15:45:05-15:59:00 ET; the store flushed past 15:45:00, else forced at 15:50:05 with what is there | FOUNDATIONAL |
+| `direction` | SPX 15:44 1m close vs the prior session's last 1m close before its bell: above -> PUT debit spread, below -> CALL debit spread, equal -> no trade | FOUNDATIONAL |
+| `strikes` | long = the nearest $5 strike (half up), short 15 points further OTM; 0DTE SPXW | FOUNDATIONAL |
+| `quotes` | each leg's last valid quote at/before 15:45:00, at most 300 s old, the stream live across 15:45 | FEASIBILITY |
+| `debit` | long ask - short bid at 15:45:00 (the worst case), above 0 | FEASIBILITY |
+| `one_per_day` | one FADE per session (`trade_id` `FADE-<yyyymmdd>-SPX`) | FEASIBILITY |
+
+**The order.** ONE paper order for the spread, posted at the plan's debit limit and filled by
+`execution/paper_fill.spread_debit_fill` (each leg at its far touch: long ask - short bid, never better); one
+`paper_orders` row (both legs). Exactly 1 spread. **No exit**: held to the 16:00 cash settlement. Nothing is open in
+`trades` meanwhile.
+
+**The settlement.** Intrinsic, clamped to [0, 15], at the OFFICIAL SPX close (the vendor Summary's day close); if it is
+not published by 16:03:05, SPX's 15:59 1m close (`exit_reason` `fade_settled_official` / `fade_settled_spx1559`). One
+trades row written whole and closed (`TradeLogger.log_closed_paper`): strategy FADE, `paper_trade` 1, both legs
+(`long_strike`, `short_strike`, `long_symbol`, `short_symbol`, `spread_width` 15, `net_debit`), entry 15:45:00 / exit
+16:00:00 ET, notes `fade_rule=fade_1545_v1 variant=A | paper_only (FADE.3 r246) | ... | gate {json} | settle_rec {json}`.
+A late box settles at the next morning's pass. Its P&L is paper: in the paper totals, never in a live box's cap or books.
+
+**The plan rows** (strategy FADE): TAKE (side, strikes, the four leg quotes, spread bid / ask, `debit_limit`, the
+`fade_rule` note), DECLINE (equal; a stale / missing leg; no coverage; debit <= 0), NO PLAN (no 15:44 bar / no prior
+close bar). One `[fade] DECISION <day> ...` INFO line a day (dtp's daily brief reads it).
+
+**Record only, deciding nothing (the L-143f forward test; `utils/fade_gate.py`).** Every field of the frozen
+`FORWARD_PREREG.md` "Daily FADE record fields" list (~/reviews/studies/FADE_GATE_L143_20261230/forward), by its name and
+its definition (that study's `features.py` / A0 / A0b): trade (`K_long`, `K_short`, the leg quotes and their ts, `debit`,
+`debit_pct`, `long_dist`), implied (`call_mids_1545` / `put_mids_1545`, `p_impl_digital`, `p_impl_long`, `p_impl_debit`,
+`atm_strike_1545`, `strad1545`, `sigma_15`, `BE`, `z_need`), morning (`spx0934`, `strad0935`, `em` / `em_src`, `vix0934`),
+gap (`open_0930` ... `gap_fill`, `GAP_ATR`), snap (`snap_pts`, `snap_sig`, `snap_sig15`, `gapo_sig`), move (`EM_RATIO`,
+`vwap` weighted by QQQ volume, `VWAP_SIG`, `PB_O`, `bbw`, `RSI_O`, `CLV`), vol (`rv`, `iv_em`, `rv_iv`, `coil_ratio`,
+`lasthr_range_frac`), volume (QQQ: `VOLDAY`, `VOLLATE`; `spy_*` null - the SPX box stores no SPY bars), GEX (`gex_ratio`,
+`gex_age_s`), book-keeping (`schema_version` l143f_v1, `computed_at_utc`, `source`, `na` naming every null). On every
+plan row (one plan_check each), the DECISION line (`gate={json}`) and the trade's notes (`| gate {json}`); the outcome
+block at the settlement (`| settle_rec {json}`: `settle` = the 15:59 close, `payoff`, `pnl`, `ev_usd` net of $3.56, `win`,
+`z_real`, `mid1555`, plus `trade_settle_px` / `trade_settle_src`). Causal: 1m bars starting <= 15:44, quotes <= 15:45:00
+(09:35:00 for the morning straddle), daily bars of earlier sessions.
+
+**Never live.** `fade = on` is refused by the key; `order_router.NEVER_LIVE` turns any LIVE answer into PAPER; neither
+file imports a broker, order, entry, exit or position module. Going live is FADE.4 (a live two-leg spread entry), then
+the lane line. Gate `tests/check_fade_paper.py` P1-P10.
 
 ## Not specced, deliberately
 

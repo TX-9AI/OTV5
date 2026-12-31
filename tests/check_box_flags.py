@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_box_flags.py  v5.4
+tests/check_box_flags.py  v5.5
+v5.5  2026-12-30  OTV5 r246 (FADE.3) — RE-POINTED, NOTHING DROPPED: the real schema gains the lane key `fade` (FADE, off |
+      paper_only, default off), so F7's real-schema values include fade=off: "park paper_only"'s start line reads
+      " · fade=off park=paper_only runaway=on · " and "runaway paper_only"'s values {fade: off, park: on, runaway:
+      paper_only}. Every other assertion unchanged.
 v5.4  2026-12-17  OTV5 r207 (BOXF.9) — RE-POINTED, NOTHING DROPPED: r206's CAPS roster is COUNTS (utils/box_flags: the exact
       contract count `park_contracts` / `runaway_contracts`, count_value), so F3 / F4 / F5 read COUNTS keys exactly as
       they read CAPS keys (F4: a whole number >= 1); F11 compares the show tool's "counts" with the loader's. NEW lane
@@ -247,8 +251,8 @@ def main():
                     "park duplicate": r_dup.values.get("park") == "off" and "duplicate" in " ".join(r_dup.problems),
                     "park paper_only": (r_pap.values.get("park") == "paper_only" and not r_pap.problems   # r161
                                         and r_pap.differs == ("park(paper_only, default on)",)
-                                        and " · park=paper_only runaway=on · " in BF.start_line(r_pap, "c")),   # r207
-                    "runaway paper_only": (r_rpap.values == {"park": "on", "runaway": "paper_only"}           # r207
+                                        and " · fade=off park=paper_only runaway=on · " in BF.start_line(r_pap, "c")),   # r207, r246
+                    "runaway paper_only": (r_rpap.values == {"park": "on", "runaway": "paper_only", "fade": "off"}   # r207, r246
                                            and not r_rpap.problems
                                            and r_rpap.differs == ("runaway(paper_only, default on)",)),
                     "stray ogap": (r_ogap.values.get("park") == "on"

@@ -1,5 +1,8 @@
 """
-strategy/plan_state.py  v5.15
+strategy/plan_state.py  v5.16
+v5.16  2026-12-30  OTV5 r246 (FADE.3) — NEW row FADE ("", FLAG, HOUR): the 15:45 trend fade's state is its box flag `fade`
+      (utils/box_flags v5.7, default off): paper_only -> ACTIVE (asked; the router walls it), off / unset / bad ->
+      DORMANT (never asked, writes nothing). Only deploy/box_flags/SPX says paper_only. Every other row unchanged.
 v5.15  2026-12-17  OTV5 r207 (BOXF.9) — A SWITCHED PLAN WITH A LANE KEY: RunawayContinuation keeps its OT_RUNAWAY switch
       (active / log / off, unset = active) and gains utils/box_flags' `runaway` lane (default on). state() reads the lane
       FIRST: off (or a bad / unreadable flag, fail closed) is DORMANT, named on the [plans] line as a flagged plan's;
@@ -119,6 +122,7 @@ TABLE: Dict[str, Tuple[str, str, str]] = {
     "LiquidityHunt":            ("",                  DORMANT, HOUR),        # r153 (TRIM.2): retired, no switch
     "PARK":                     ("",                  FLAG,    HOUR),        # r155 (M4): box flag `park` (default on)
     "OGAP":                     ("",                  DORMANT, HOUR),        # r153 (TRIM.2): retired, no flag key
+    "FADE":                     ("",                  FLAG,    HOUR),        # r246 (FADE.3): box flag `fade` (default off)
     "IronCondorStrategy":       ("",                  DORMANT, CONDITION),   # no entry of its own (r249)
     "CondorManagement":         ("",                  ACTIVE,  CONDITION),
     "CreditRoll":               ("",                  ACTIVE,  CONDITION),

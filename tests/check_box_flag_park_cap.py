@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_box_flag_park_cap.py  v5.2
+tests/check_box_flag_park_cap.py  v5.3
+v5.3  2026-12-30  OTV5 r246 (FADE.3) — RE-POINTED: deploy/box_flags/SPX gains `fade = paper_only`, so P1's values are {park: on,
+      runaway: on, fade: paper_only}, its differs may name fade(...), and the start line reads " · fade=paper_only park=on
+      runaway=on · ". The count, its parse and every other assertion unchanged.
 v5.2  2026-12-30  OTV5 r245 (PARK.11 CONT; the operator 2026-12-30: "make it live on SPX") — RE-POINTED (WA section 38.4):
       deploy/box_flags/SPX has no `park` line (PARK on: LIVE on the live box). P1 pins values {park: on, runaway: on}, no
       park(...) in differs and the start line's "park=on runaway=on"; P2's live drive reaches the BOX's engine (not the
@@ -196,9 +199,9 @@ def main():
         shown = {b["symbol"]: b.get("counts") for b in doc["boxes"]}
         want = {"park_contracts": 1, "runaway_contracts": 1}
         ok = (spx.status == "ok" and not spx.problems and spx.counts == want
-              and spx.values == {"park": "on", "runaway": "on"}
+              and spx.values == {"park": "on", "runaway": "on", "fade": "paper_only"}
               and "park_contracts(1, default none)" in spx.differs and not any(d.startswith("park(") for d in spx.differs)
-              and LINE_RX.match(line) is not None and " · park=on runaway=on · differs: " in line
+              and LINE_RX.match(line) is not None and " · fade=paper_only park=on runaway=on · differs: " in line
               and c == 1 and shown == {"SPX": want}
               and "park_contracts" in doc.get("counts_schema", {}))
         return ok, f"spx={spx} line={line!r} count_for={c} shown={shown} rc={r.returncode} {r.stderr[-200:]}"

@@ -1,5 +1,10 @@
 """
-execution/order_router.py  v5.0
+execution/order_router.py  v5.1
+v5.1  2026-12-30  OTV5 r246 (FADE.3) — NEW NEVER_LIVE = ("FADE",): a setup with no live entry path yet. route() turns a
+      LIVE answer for it into PAPER, whatever the flag says (on a live box `on` would otherwise mean the broker), so the
+      table can never send it live; its box flag `fade` already allows only off | paper_only (utils/box_flags v5.7).
+      FADE.4 (a live two-leg spread entry) is the land that removes it from here and widens the key; until then the
+      routing map is unchanged for every other setup. docs/ROUTING.md prints it.
 v5.0  2026-11-26  OTV5 r161 (LANE.1) — new. THE ONE ROUTING DECISION BETWEEN PAPER ORDERS AND LIVE ORDERS. The operator,
       2026-11-25: "There should be a clean routing map between paper orders & live orders that is cleanly separated";
       "I want park paperwalled until we enable it on the cash side, which is potentially January, if ever"; "Be
@@ -48,6 +53,10 @@ ON, OFF, PAPER_ONLY = "on", "off", "paper_only"
 # open rows still close paper). A name here is never sent to the broker.
 PAPER_ALWAYS: Tuple[str, ...] = ("OGAP",)
 
+# r246 (FADE.3): setups with no live entry path. route() never answers LIVE for one of these (LIVE -> PAPER); the
+# box flag key already refuses `on`. FADE.4 (a live two-leg spread entry) removes FADE from here.
+NEVER_LIVE: Tuple[str, ...] = ("FADE",)
+
 # (flag, paper_box) -> route. The ONE table; docs/ROUTING.md prints it and check_order_routing compares them.
 TABLE = {
     (ON, True): PAPER,
@@ -95,7 +104,10 @@ def route(setup: str, paper_box, flag=None) -> str:
         f = lane(setup) if flag is None else str(flag)
         if str(setup or "") in PAPER_ALWAYS and f == ON:
             f = PAPER_ONLY
-        return TABLE.get((f, paper_box is True), DORMANT)
+        r = TABLE.get((f, paper_box is True), DORMANT)
+        if r == LIVE and str(setup or "") in NEVER_LIVE:            # r246 (FADE.3): never the broker
+            return PAPER
+        return r
     except Exception:                                           # noqa: BLE001
         return DORMANT
 

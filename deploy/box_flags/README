@@ -1,4 +1,7 @@
-deploy/box_flags/README  v5.3
+deploy/box_flags/README  v5.4
+v5.4  2026-12-30  OTV5 r246 (FADE.3) — NEW lane key `fade` (setup FADE, the 15:45 trend fade): default off, allowed off |
+      paper_only ONLY (`fade = on` is refused and reads off) until FADE.4 lands a live two-leg spread entry. Only
+      deploy/box_flags/SPX says `fade = paper_only` (paper-traded on the live SPX box). docs/ROUTING.md sections 1b, 2b.
 v5.3  2026-12-17  OTV5 r207 (BOXF.9) — CONTRACT COUNTS replace r206's caps: "park_contracts = N" and "runaway_contracts = N"
       (N a whole number >= 1) make that setup's order EXACTLY N contracts per entry on this box, paper, cash and the
       wall alike: the OT_RISK_USD risk sizer neither resizes it nor refuses it. No line = the risk sizer, as before.
@@ -26,7 +29,7 @@ ONE FILE PER BOX, NAMED FOR ITS SYMBOL (deploy/box_flags/QQQ, deploy/box_flags/S
     roster. A file overrides it for one box; a file never restates it (a line equal to the default is refused at land,
     so a default changed in SCHEMA reaches every box). A box with no file runs on the defaults.
   - Format: blank lines, "# comment" lines, and "key = value  # reason" lines. One key per line, lowercase.
-  - Lane keys (r207): park, runaway. Counts (r207; r206's caps): park_contracts = N, runaway_contracts = N (N >= 1;
+  - Lane keys (r207): park, runaway; r246: fade (off | paper_only only, default off). Counts (r207; r206's caps): park_contracts = N, runaway_contracts = N (N >= 1;
     default none = the risk sizer). A count is the exact order size; it never changes a lane. Scale by editing N.
   - Values: on | off | paper_only (r161). on = the box's own account (cash on a live box); paper_only = paper on every
     box (the paper wall on a live box); off = never asked. A bad value reads off. docs/ROUTING.md is the map.

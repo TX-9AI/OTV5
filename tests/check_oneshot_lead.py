@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """
-tests/check_oneshot_lead.py  v5.8
+tests/check_oneshot_lead.py  v5.9
+v5.9  2026-12-30  OTV5 r246 (FADE.3) — O13j's version pin follows paper_fill to v5.4 (the two-leg spread fill added beside
+      the single-leg paths); its content pins are unchanged.
 v5.8  2026-12-20  OTV5 r209 (ENTRY.12) — O14d RE-POINTED, NOT WEAKENED: _observer_slice's test is now
       `if _RP.ARMED or _RP.AUDIT:` (a pointer fire's candle audit keeps the slice calling fire_armed after a new tick
       disarms the matrix); still a dict test when nothing is staged or pending. Every other assertion unchanged.
@@ -633,7 +635,7 @@ def o13():
           "return r.limit, r.oid, r.contracts" not in ee and "net_price=r.limit" not in ee
           and "return float(o.limit), o.oid" not in ee and "return o.fill_price, r.oid, r.contracts" in ee
           and "fill_price=float(o.posted)" not in xe and "fill_price=px" in xe
-          and '"posted": float(posted)' in pf and "execution/paper_fill.py  v5.3" in pf)
+          and '"posted": float(posted)' in pf and "execution/paper_fill.py  v5.4" in pf)
 
 
 # ── O14 ── (r187 LEAD.3: a resting fill is booked within one ~2 s observer slice, not the 15 s tick)

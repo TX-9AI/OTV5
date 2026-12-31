@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_sofi_data_only.py  v5.1
+tests/check_sofi_data_only.py  v5.2
+v5.2  2026-12-30  OTV5 r246 (FADE.3) — D1 / D2 / D7 RE-POINTED (WA section 38.4): the new lane key `fade` (default off) is in
+      every box's values and start line (" · fade=off park=off runaway=off · " on SOFI); deploy/box_flags/SPX gains
+      `fade = paper_only` (its sha256 pinned 274e499b9a7467f3; values fade = paper_only); every other file and assertion
+      unchanged. D9: SCHEMA keys are exactly (fade, park, runaway).
 v5.1  2026-12-30  OTV5 r245 (PARK.11 CONT; the operator 2026-12-30: PARK live on SPX and QQQ) — D7 / D8 RE-POINTED (WA
       section 38.4): deploy/box_flags/QQQ and SPX drop `park = paper_only` (their r245 sha256 pinned: QQQ 5814bc2eb636ce0e,
       SPX 1e54ff5c90b09da5; both load park = on, runaway = on); the six equity files stay byte-identical to r209 and
@@ -38,7 +42,7 @@ v5.0  2026-12-21  OTV5 r210 (BOXF.10) — new. SOFI IS A DATA-ONLY BOX: NO ENTRI
       pinned) and load park = paper_only, runaway = on, PARK and Runaway ACTIVE; only SPX holds counts (1 / 1)
   D8  QQQ AND SPX CASH SETTINGS UNTOUCHED: on a LIVE box QQQ and SPX route Runaway LIVE (cash) and PARK PAPER (the
       wall), SPX counts {park_contracts: 1, runaway_contracts: 1}, QQQ none
-  D9  A BOX FLAG, NOT A KNOB: SCHEMA keys are exactly (park, runaway); no config.py / configure.sh / module env read
+  D9  A BOX FLAG, NOT A KNOB: SCHEMA keys are exactly (fade (r246), park, runaway); no config.py / configure.sh / module env read
       names a data-only switch; SOFI is the only box file with a lane at off
 Born red on r209 (ba47238): SOFI reads park = paper_only, runaway on (D1-D5 fail).
 NOT RUN (exit 2), never FAIL, when the imports cannot load (e.g. a bare python3).
@@ -78,7 +82,8 @@ R209_SHA = {                                                    # sha256[:16] of
     "GOOGL": "bdf34699dfdd5f89",
     "NFLX": "55c30834ec1b1de9",
     "QQQ": "5814bc2eb636ce0e",      # r245 (was 908c76559688e664 at r209): park = paper_only dropped (LIVE)
-    "SPX": "1e54ff5c90b09da5",      # r245 (was 982ce1fa2f482763 at r209): park = paper_only dropped (LIVE)
+    "SPX": "274e499b9a7467f3",      # r246: + fade = paper_only (r245 1e54ff5c90b09da5: park = paper_only dropped, LIVE;
+                                    # r209 982ce1fa2f482763)
     "TSLA": "a0e6824d1324075a",
     "UNH": "f8c425bd1d43b1ba",
 }
@@ -194,7 +199,7 @@ def main():
     # ── D1 the file ─────────────────────────────────────────────────────────
     def d1():
         txt = open(BF.path_for("SOFI"), encoding="utf-8").read()
-        ok = (sofi.status == "ok" and not sofi.problems and sofi.values == {"park": "off", "runaway": "off"}
+        ok = (sofi.status == "ok" and not sofi.problems and sofi.values == {"park": "off", "runaway": "off", "fade": "off"}
               and not sofi.counts and set(sofi.differs) == {"park(off, default on)", "runaway(off, default on)"}
               and RULING in txt and "2026-12-21" in txt)
         return ok, f"{sofi.status} {sofi.values} {sofi.counts} {sofi.problems} {sofi.differs}"
@@ -213,7 +218,7 @@ def main():
             ok = (o["source"] == os.path.relpath(BF.path_for("SOFI"), ROOT) and all(v == "dormant" for v in st.values())
                   and o["routes"] == {"PARK": ["DORMANT", "DORMANT"], RN: ["DORMANT", "DORMANT"]}
                   and "PARK" not in o["walled_live"] and RN not in o["walled_live"]
-                  and " · park=off runaway=off · " in o["start_line"])
+                  and " · fade=off park=off runaway=off · " in o["start_line"])
             if not ok:
                 bad[str(ev)] = {"states": st, "routes": o["routes"], "walled": o["walled_live"], "line": o["start_line"]}
         return (not bad and "PARK" in entry and RN in entry), f"{bad} entry={entry}"
@@ -362,7 +367,8 @@ def main():
             want_counts = {"park_contracts": 1, "runaway_contracts": 1} if s == "SPX" else {}
             o = child(s)
             ok = (sha == R209_SHA[s] and f.status == "ok" and not f.problems
-                  and f.values == {"park": "on" if s in ("QQQ", "SPX") else "paper_only", "runaway": "on"}
+                  and f.values == {"park": "on" if s in ("QQQ", "SPX") else "paper_only", "runaway": "on",
+                                   "fade": "paper_only" if s == "SPX" else "off"}
                   and dict(f.counts) == want_counts
                   and not o.get("err") and o["states"].get("PARK") == "active" and o["states"].get(RN) == "active")
             if not ok:
@@ -398,7 +404,7 @@ def main():
                     if envrx.search(open(pp, encoding="utf-8", errors="replace").read()):
                         hits.append(os.path.relpath(pp, ROOT) + " (env read)")
         offs = sorted(s for s in BF.files() if BF.load(s).values.get("runaway") == "off")
-        return (not hits and sorted(BF.SCHEMA) == ["park", "runaway"] and offs == ["SOFI"]), \
+        return (not hits and sorted(BF.SCHEMA) == ["fade", "park", "runaway"] and offs == ["SOFI"]), \
             f"hits={hits} schema={sorted(BF.SCHEMA)} runaway-off={offs}"
     guard("D9", d9)
 

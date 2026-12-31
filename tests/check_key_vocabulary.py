@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_key_vocabulary.py  v5.3
+tests/check_key_vocabulary.py  v5.4
+v5.4  2026-12-30  OTV5 r246 (FADE.3) — RE-POINTED (WA section 38.4): box_flags SCHEMA gains the setup FADE, whose name is
+      strategy/fade.Fade.name; V7's names include it. FADE has no exit evaluator by design (it is booked whole at its
+      settlement and is never an open record), so the routing and decay-exempt clauses stay on the two setups that open
+      positions (PARK, RunawayContinuation). Every other check unchanged.
 v5.3  2026-12-30  OTV5 r245 (PARK.11 CONT) — RE-POINTED (WA section 38.4): _evaluate_park writes only park_close_ (the lock and
       the delta floor are retired), so V1's CORE set drops park_lock and park_delta_floor; the stem table keeps them (old
       rows still carry those reasons). Every other check unchanged.
@@ -322,7 +326,9 @@ try:
     import utils.box_flags as BF
     from strategy.park import Park
     from strategy.runaway_continuation import RunawayContinuationStrategy as RunawayContinuation
-    names = {Park.name, RunawayContinuation.name}
+    from strategy.fade import Fade                              # r246: booked whole at settlement, never open
+    opens = {Park.name, RunawayContinuation.name}
+    names = opens | {Fade.name}
     schema_setups = {row.setup for row in BF.SCHEMA.values()}
     eng = XEM.ExitEngine.__new__(XEM.ExitEngine)
     calls = []
@@ -331,7 +337,7 @@ try:
         setattr(eng, meth, (lambda m: (lambda *a, **k: calls.append(m) or XEM.ExitDecision()))(meth))
     eng._seed_trail_from_record = lambda rec: None
     routed = {}
-    for nm in sorted(names):
+    for nm in sorted(opens):
         calls.clear()
         rec = dict(_rec, strategy=nm, trade_id="route_" + nm)
         eng._evaluate_route(rec, 1.0)
@@ -340,7 +346,7 @@ try:
     exempt = tuple(getattr(_cfg, "_DECAY_EXEMPT_DEFAULT", ()) or ())
     ok7 = (schema_setups <= names and "strategy_name=self.name" in _src
            and routed.get("PARK") == ["_evaluate_park"] and routed.get("RunawayContinuation") == ["_evaluate_orb"]
-           and names <= set(exempt))
+           and opens <= set(exempt) and Fade.name == "FADE")
     d7 = "schema %s, names %s, routed %s, decay-exempt default %s" % (sorted(schema_setups), sorted(names), routed,
                                                                      exempt)
 except Exception as exc:                                        # noqa: BLE001

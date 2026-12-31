@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """
-tests/check_park_equity_paper.py  v5.3
+tests/check_park_equity_paper.py  v5.4
+v5.4  2026-12-30  OTV5 r246 (FADE.3) — RE-POINTED: the [flags] start line's values part now names the new lane key `fade`
+      first (sorted): " · fade=off park=paper_only runaway=on · " on the equities, " · fade=off park=on runaway=on · " on
+      QQQ and " · fade=paper_only park=on runaway=on · " on SPX. Every other assertion unchanged.
 v5.3  2026-12-30  OTV5 r245 (PARK.11 CONT) — RE-POINTED (WA section 38.4): PARK IS LIVE ON SPX AND QQQ (the operator,
       2026-12-30: "make it live on SPX ... then make live on SPX cash allowed"; relayed: "QQQ PARK goes LIVE"):
       deploy/box_flags/SPX and QQQ carry no `park` line (the default, on). The six equities stay park = paper_only and
@@ -174,7 +177,7 @@ def main():
                and o["route_live"] == "PAPER" and o["walled_live"] is True and "PARK" in o["walled_setups"]
                and o["route_paper"] == "PAPER" and o["walled_paper"] is False
                and o["describe"] == "paper_only (walled on a live box)"
-               and " · park=paper_only runaway=on · " in o["start_line"] and o["close_live_paper_row"] == "PAPER"
+               and " · fade=off park=paper_only runaway=on · " in o["start_line"] and o["close_live_paper_row"] == "PAPER"
                and o["runaway"] == "active")
         if s in INDEXES:                                        # r245: LIVE on its own account, never walled
             ok2 = (o["park"] == "on" and o["source"] == os.path.relpath(BF.path_for(s), ROOT)
@@ -182,13 +185,13 @@ def main():
                    and o["route_live"] == "LIVE" and o["walled_live"] is False and "PARK" not in o["walled_setups"]
                    and o["route_paper"] == "PAPER" and o["walled_paper"] is False
                    and o["describe"] == "trade"
-                   and " · park=on runaway=on · " in o["start_line"] and o["close_live_paper_row"] == "PAPER"
+                   and (" · fade=%s park=on runaway=on · " % ("paper_only" if s == "SPX" else "off")) in o["start_line"] and o["close_live_paper_row"] == "PAPER"
                    and o["runaway"] == "active")
         if s in DATA_ONLY:                                      # r210: data-only - nothing asked, nothing routed
             ok2 = (o["park"] == "off" and o["source"] == os.path.relpath(BF.path_for(s), ROOT)
                    and o["state"] == "dormant" and o["runaway"] == "dormant"
                    and o["route_live"] == "DORMANT" and o["route_paper"] == "DORMANT"
-                   and " · park=off runaway=off · " in o["start_line"])
+                   and " · fade=off park=off runaway=off · " in o["start_line"])
         if not ok2:
             e2[s] = {k: o.get(k) for k in ("park", "source", "state", "route_live", "walled_live", "route_paper",
                                            "walled_paper", "describe", "start_line", "close_live_paper_row",
