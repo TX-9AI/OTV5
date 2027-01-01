@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_paper_strict.py  v5.11
+tests/check_paper_strict.py  v5.12
+v5.12 2027-01-01  OTV5 r248 (EOD.4) — P4a RE-PINS ONE live-close digest: _post_mark (its hand-built-record escape no longer
+      serves a mark-priced close of an unstamped record that names its option_symbol and carries a mark: nothing posts
+      this pass, _exit_quote_stale "unpriced pass: no quote stamp"; the 15:55 cross still crosses; tests/check_eod_chain_pass
+      G3 / G6). The other 28 digests are untouched; every assertion is unchanged.
 v5.11  2026-12-29  OTV5 r242 (TICK.4) — P4a RE-PINS ONE digest: execution/tick_size.py (the no-venue-rule fallback prices
       config.PENNY_ALL at 0.01 at any premium; a failed venue-rule fetch is retried after FETCH_RETRY_S instead of never).
       The other 28 digests are untouched; every assertion is unchanged (tests/check_tick_penny_all K1-K7).
@@ -384,7 +388,7 @@ LIVE_DIGESTS = {   # r179 f15ed5e: sha256(source)[:16]. A deliberate later LIVE 
     "ExitEngine._exit_limit": "0aad118bb1d3a90f",   # r216b (LEAD.6) the index stop (r216 a5e2b058118409c6, r214 1327533387211c81)
     "ExitEngine._mark_close_loop": "ade8d83a55875f1d",   # r214 (EXIT.21) ctl (was 055a772ffe3950ea)
     "ExitEngine._place": "d85b962ea8577f39",   # r214 (EXIT.21) replace branch (was 083fff7ad374d5f9)
-    "ExitEngine._post_mark": "2aa6378cf19ddabd",
+    "ExitEngine._post_mark": "75ff63373d34221a",   # r248 (EOD.4) the unpriced-pass tripwire (was 2aa6378cf19ddabd)
     "ExitEngine._round_to_tick": "7c770a7b9dd717e1",
     "ExitEngine._stop_escalation": "ba92795047e35848",
     "ExitEngine._submit_live_close": "a0db5f30bcef481c",

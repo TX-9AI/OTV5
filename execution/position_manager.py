@@ -1,5 +1,9 @@
 """
-execution/position_manager.py  v5.49
+execution/position_manager.py  v5.50
+v5.50  2027-01-01  OTV5 r248 (EOD.4; record only; REC-20261231-8) — _fetch_current_premium clears the record-only quote
+      (_q_bid / _q_ask / _q_iv, r195) beside _unstamp_mark at the top of every pricing pass, so trades.exit_bid /
+      exit_ask / exit_iv are this pass's quote or NULL, never one an earlier pass left (the chain-less 15:45 pass
+      wrote a 16 s old quote). Pricing, the exit ladder's stash and every decision are unchanged.
 v5.49  2026-12-15  OTV5 r200 (LOG.7 (c); label only; REC-20261214-2) — _execute_exit books exit_reason through
       exit_engine.booked_reason(record, reason): the latched runaway_fizzle a floor finished (12-14 GOOGL 25f428e0 read
       runaway_floor_35), else the decided reason unchanged; one INFO "Exit <id> booked as <fizzle> - the latched exit
@@ -1307,6 +1311,11 @@ class PositionManager:
         except (TypeError, ValueError, AttributeError):
             pass
         _unstamp_mark(record)          # r139 (EXIT.17): a mark is stamped by the pass that priced it, or not at all
+        for _qk in ("_q_bid", "_q_ask", "_q_iv"):   # r248 (EOD.4): the record-only quote is this pass's, or none
+            try:
+                record.pop(_qk, None)
+            except AttributeError:
+                pass
 
         if chain is not None:
             try:

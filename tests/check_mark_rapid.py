@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_mark_rapid.py  v5.7
+tests/check_mark_rapid.py  v5.8
+v5.8  2027-01-01  OTV5 r248 (EOD.4) — M5 RE-POINTED, NOT DROPPED: _paper_out's record is hand-built (its stamp popped, the
+      quote set by hand) and now names no option_symbol, so _post_mark keeps its escape for it; r248's tripwire refuses an
+      unstamped MARK close of a record that names its contract (tests/check_eod_chain_pass G3). Every price and
+      assertion is unchanged.
 v5.7  2026-12-31  OTV5 r247 (PARK.12) — M1b AND M3b RE-PINNED, NOT DROPPED: the r218 mark cap is removed (the operator
       2026-12-31 "I think the mark cap is a defect"); a PARK entry still posts exactly ONE order after the 1 s stream wait,
       now at its led price capped at the live ask (lead_entry.ask_cap): on 3.40 / 3.50 (2.9%, r185 TIGHT, led 3.60) the
@@ -563,6 +567,7 @@ def _paper_out(bid, ask, reason, mark):
     r["_exit_bid"], r["_exit_ask"] = bid, ask
     r.pop("_mark_legs", None)
     r.pop("_mark_epoch", None)
+    r["option_symbol"] = ""     # r248 (EOD.4): a hand-built record (no stamp, no contract) keeps _post_mark's escape
     return _paper_posted(lambda: XE.ExitEngine(paper_trading=True).place_exit_order(r, reason, mark))
 
 

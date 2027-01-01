@@ -1,5 +1,14 @@
 """
-execution/exit_engine.py  v5.51
+execution/exit_engine.py  v5.52
+v5.52  2027-01-01  OTV5 r248 (EOD.4; REC-20261231-8, the operator 2026-12-31: "Build the fix tonight & deploy it") —
+      _post_mark's hand-built-record escape (no _mark_legs, no _mark_epoch: the tick's mark used as is) no longer
+      serves a MARK-PRICED close (_mark_priced: PARK, Runaway) of a record that names its option_symbol: such a record
+      was priced by a pass with no quote stamp (the chain-less 15:45 pass: paper the previous tick's mark, about 16 s
+      old), so when it carries a mark _exit_quote_stale = "unpriced pass: no quote stamp" and nothing posts this pass
+      (no mark at all is today's no-mark close, unchanged); the next pass re-reads
+      (MARK.2's 2 s rule). A live close still crosses at the 15:55 cross (the stale reason never holds a market
+      close); a record with no option_symbol (a hand-built test record) and every ladder-priced close keep the
+      escape. Exits still post at the mark.
 v5.51  2026-12-30  OTV5 r245 (PARK.11 CONT; the operator's spec 2026-12-30: "Sell at 3:45 pm. No stop, no profit target, no
       trailing exit.") — _evaluate_park IS THE 15:45 CLOSE ALONE (then the EOD backstop): the X1 underlying stop (step 0,
       r166), the +60% / +20% mark lock (r137) and the |delta| <= 0.30 floor (PARK.X) no longer close a PARK. The exit is
@@ -5712,6 +5721,12 @@ class ExitEngine:
         legs = record.get("_mark_legs")
         ep = record.get("_mark_epoch")
         if not legs and ep is None:
+            # r248 (EOD.4): a mark close of a real contract priced with no quote stamp is a stale mark - nothing posts
+            if mark_price is not None and self._mark_priced(record) and record.get("option_symbol"):
+                record["_exit_quote_stale"] = "unpriced pass: no quote stamp"
+                logger.info(f"[mark] {str(record.get('trade_id', ''))[:8]}: close not priced - unpriced pass: no "
+                            f"quote stamp (the tick's mark {mark_price} has no quote time); the next pass re-reads")
+                return None
             return mark_price
         try:
             from data.options_chain import OT_CHAIN_STALE_S as _limit

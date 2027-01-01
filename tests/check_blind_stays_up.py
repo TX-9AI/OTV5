@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-tests/check_blind_stays_up.py  v5.1
+tests/check_blind_stays_up.py  v5.2
+v5.2  2027-01-01  OTV5 r248 (EOD.4) — B2 RE-POINTED, NOT WEAKENED: the 15:45 manage pass now calls
+      run_analysis(state, chain=getattr(state, "hard_close_chain", None)), so "the main analysis call" is the
+      run_analysis call with a chain keyword OTHER than handle_hard_close's chain; the 15:40 pass keeps its own test.
+      Every assertion is unchanged.
 v5.1  2026-12-04  OTV5 r181 (PAPER.1) — this check's paper fixtures pin the pre-r181 INSTANT paper fill
       (execution/paper_fill.INSTANT = True, set right after the sys.path insert): since r181 a paper order fills only
       when the market reaches its price (tests/check_paper_strict.py). Every assertion is unchanged.
@@ -94,7 +98,8 @@ def b2(src):
         body_src = ast.unparse(h)
         tick = "_blind_tick(" in body_src
         no_err = "errors_this_hour" not in body_src
-        is_main = any(any(k.arg == "chain" for k in c.keywords) for c in calls)
+        is_main = any(any(k.arg == "chain" and "hard_close_chain" not in ast.unparse(k.value) for k in c.keywords)
+                      for c in calls)                           # r248: the 15:45 pass passes handle_hard_close's chain
         ends_continue = isinstance(h.body[-1], ast.Continue)
         first = t.handlers.index(h) == 0 or all("Exception" not in _handler_names(x) for x in t.handlers[:t.handlers.index(h)])
         if is_main:

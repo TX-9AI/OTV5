@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""check_chain_ordering.py — v5.5
+"""check_chain_ordering.py — v5.6
+v5.6  2027-01-01  OTV5 r248 (EOD.4) — C1 RE-POINTED, NOT WEAKENED: the 15:45 hard-close pass now calls
+      run_analysis(state, chain=getattr(state, "hard_close_chain", None)) (the chain handle_hard_close fetched), which
+      sits earlier in main_loop than the main tick's call; C1 measures the main tick's run_analysis(state, chain=...)
+      call, skipping that one. The fetch-before-run claim is unchanged.
 v5.5  2026-11-25  OTV5 r160 (BOXF.5) — DEFAULT BOX FLAGS: deploy/box_flags/QQQ reads `park = off` (the
       operator 2026-11-25: QQQ is a cash box from Mon 2026-11-30, Runaway only), so this run pins utils/box_flags._EFFECTIVE
       to a missing file (DEFAULTS) as check_park_flag does: the fixture never reads the real deploy/box_flags/<SYM>. What
@@ -40,6 +44,7 @@ an engine that was never registered.
          says "ran, found nothing" instead of leaving a missing-table mystery.
 """
 import ast
+import re
 import os
 import sqlite3
 import sys
@@ -94,7 +99,11 @@ def main():
         l for l in ast.unparse(_loop).split("\n")
         if not l.strip().startswith("#"))
     i_fetch = stripped.find("fetch_chain()")
-    i_run = stripped.find("run_analysis(state, chain=")
+    # r248 (EOD.4): the hard-close branch's pass passes handle_hard_close's chain (fetched inside that function); the
+    # claim is about the MAIN tick's call, so that one is skipped.
+    i_run = next((m.start() for m in re.finditer(re.escape("run_analysis(state, chain="), stripped)
+                  if not stripped.startswith("run_analysis(state, chain=getattr(state, 'hard_close_chain'", m.start())),
+                 -1)
     check("C1 the chain is fetched BEFORE run_analysis is called",
           i_fetch != -1 and i_run != -1 and i_fetch < i_run,
           f"fetch@{i_fetch} run@{i_run}")

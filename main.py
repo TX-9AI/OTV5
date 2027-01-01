@@ -1,5 +1,11 @@
 """
-main.py  v5.73
+main.py  v5.74
+v5.74  2027-01-01  OTV5 r248 (EOD.4; REC-20261231-8, the operator 2026-12-31: "Build the fix tonight & deploy it") — THE
+      15:45-15:50 MANAGE PASS GETS THE CHAIN. handle_hard_close keeps the chain it fetched (state.hard_close_chain, set
+      every call, None when nothing is open or the fetch failed) and returns it; the hard-close branch's held-position
+      manage pass is run_analysis(state, chain=state.hard_close_chain), so ctx["chain"] is that same object and
+      manage_open_position prices every held record off it (it used to be None: paper took the previous tick's mark,
+      live a REST read every tick). No threshold, knob or other path changes.
 v5.73  2026-12-30  OTV5 r246 (FADE.3; lead L-120, the operator 2026-12-30: FADE paper-traded on SPX, the strategy/plan
       separation) — NEW _fade_pass(state): strategy/fade.run(state.paper_trading) - the 15:45 trend fade's decision
       (strategy/fade_plan, the record's own code), its one paper spread order and its settlement booking; a no-op on
@@ -2123,6 +2129,7 @@ class BotState:
         self.orb_reset_done:   bool = False     # ORB reset once per session
         self.orb_range_established_today: bool = False  # today's ORB range ESTABLISHED
         self.hard_close_alerted: bool = False   # alerted once on a failed 15:45 flatten
+        self.hard_close_chain = None            # r248 (EOD.4): the chain handle_hard_close fetched this tick
         self.last_reconcile_slot: Optional[str] = None  # last intraday broker-reconcile slot done
         # r63 — the derived engines, built ONCE per process. [] when the
         # derived store will not open, which is a normal degraded state and
@@ -6559,9 +6566,10 @@ def handle_hard_close(state: BotState):
     it into an overnight orphan).
     """
     pos_mgr = get_position_manager(state.paper_trading)
+    state.hard_close_chain = None          # r248 (EOD.4): this call's chain, never an earlier tick's
     if not pos_mgr.has_open_position():
         state.hard_close_alerted = False   # nothing open — clear any prior page
-        return
+        return None
 
     instrument = os.environ.get("OT_INSTRUMENT", INSTRUMENT)
     # v3.4: fetch the chain ONCE for the hard-close so flatten_all can get real
@@ -6574,6 +6582,8 @@ def handle_hard_close(state: BotState):
     except Exception as e:
         logger.warning(f"Hard close: chain fetch failed ({e}); "
                        f"paper marks may be unavailable this pass — will retry")
+    # r248 (EOD.4): the held-position manage pass (15:45-15:50) prices off THIS chain - it ran chain-less before
+    state.hard_close_chain = chain
     # r149 (EOD.1) — the tick's spot, for the resting best-case price.
     _spot = None
     try:
@@ -6589,7 +6599,7 @@ def handle_hard_close(state: BotState):
         else:
             logger.info("HARD CLOSE complete — all positions flat.")
         state.hard_close_alerted = False
-        return
+        return chain
 
     logger.error(
         f"HARD CLOSE INCOMPLETE [{instrument}]: {len(failed)} still open "
@@ -6598,6 +6608,7 @@ def handle_hard_close(state: BotState):
     if not state.hard_close_alerted:
         get_alert_manager().send_hard_close_failure_alert(instrument, failed)
         state.hard_close_alerted = True
+    return chain
 
 
 def _check_blindness(state: BotState):
@@ -7085,7 +7096,8 @@ def main_loop(state: BotState):
                 from utils.time_utils import eod_close_due as _ecd     # r149
                 if pos_mgr.has_open_position() and not _ecd(False):  # held debits managed until 15:50
                     try:
-                        _hc_ctx = run_analysis(state)
+                        # r248 (EOD.4): the chain handle_hard_close fetched this tick - the pass stamps marks again
+                        _hc_ctx = run_analysis(state, chain=getattr(state, "hard_close_chain", None))
                         _blind_clear(state, pos_mgr)
                         pos_mgr.manage_open_position(
                             chain=_hc_ctx.get("chain"),
